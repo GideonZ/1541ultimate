@@ -442,9 +442,12 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
                     c64->lock_ownership();
                     bool stopped = c64->begin_stopped_session();
                     SubsysResultCode_e retval = C64_CRT::save_crt(f);
+                    fm->fclose(f);
+                    if (retval == SSRET_OK) {
+                        retval = C64_CRT::save_store(cmd->path.c_str(), buffer);
+                    }
                     c64->end_stopped_session(stopped);
                     c64->unlock_ownership();
-                    fm->fclose(f);
                     if (retval != SSRET_OK) {
                         cmd->user_interface->popup(SubsysCommand::error_string(retval), BUTTON_OK);
                     }
