@@ -299,7 +299,9 @@ int FTPDaemon::listen_task()
             continue;
         }
 
-        listen(sockfd, 2);
+        // Beyond FTPD_MAX_SESSIONS this loop accepts and refuses, so the queue empties as
+        // fast as it fills; see TCP_LISTEN_BACKLOG in lwipopts.h.
+        listen(sockfd, FTPD_MAX_SESSIONS);
 
         while (enabled) {
             clilen = sizeof(cli_addr);

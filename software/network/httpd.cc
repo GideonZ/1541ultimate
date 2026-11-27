@@ -7,6 +7,9 @@
 #include "httpd.h"
 #include "init_function.h"
 
+// The backlog of the HTTP listener: see TCP_LISTEN_BACKLOG in lwipopts.h.
+#define HTTP_LISTEN_BACKLOG 8
+
 extern "C" {
     #include "server.h" // from MicroHTTPServer
     #include "middleware.h" // from MicroHTTPServer
@@ -59,6 +62,11 @@ void HTTPDaemon::http_listen_task(void *a)
             vTaskDelay(2000 / portTICK_PERIOD_MS);
             continue;
         }
+        // MicroHttpServer listens with MAX_HTTP_CLIENT / 2, and a backlog counts callers
+        // before the server accepts any: a browser opens up to 6 connections at once.
+        // lwIP takes a new backlog from a second listen() on a listening socket. 8 is
+        // DEFAULT_ACCEPTMBOX_SIZE, the most lwIP queues for a listener.
+        listen(srv.sock, HTTP_LISTEN_BACKLOG);
         printf("Run HTTP Server Loop.\n");
         bool accepting = true;
         while ((daemon->enabled && accepting) || srv.available_connections < MAX_HTTP_CLIENT) {

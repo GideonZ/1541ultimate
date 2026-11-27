@@ -203,8 +203,12 @@
 /**
  * MEMP_NUM_TCP_PCB: the number of simultaneously active TCP connections.
  * (requires the LWIP_TCP option)
+ * Half-open connections take one each. With every listener at its backlog (HTTP 8,
+ * FTP 4, telnet 4, DMA 5, modem 5, FTP passive 2 = 28) and 8 accepted sessions open
+ * (HTTP 4, DMA 1, FTP control and data 2, telnet 1), 40 - 28 - 8 = 4 are left for
+ * outgoing connections. 168 bytes each.
  */
-#define MEMP_NUM_TCP_PCB                30
+#define MEMP_NUM_TCP_PCB                40
 
 /**
  * MEMP_NUM_TCP_PCB_LISTEN: the number of listening TCP connections.
@@ -269,8 +273,19 @@
 /**
  * MEMP_NUM_NETCONN: the number of struct netconns.
  * (only needed if you use the sequential API, like api_lib.c)
+ * Every socket takes one: listeners, accepted connections and established connections
+ * that wait for accept(). With HTTP and DMA both not accepting, the worst case is
+ *   resident: HTTP, FTP, telnet and DMA listeners, the DMA ident socket, the modem
+ *     listener, the syslog socket                                        7
+ *   HTTP: 4 clients and 8 waiting                                        12
+ *   DMA: 1 client and 5 waiting                                          6
+ *   one FTP session with a passive transfer (control, listener, data)    3
+ *   one telnet session                                                   1
+ * = 29 of 32, leaving 3 for the UCI network target and outgoing connections.
+ * 80 bytes each (netconn, socket table entry, multicast table entry).
+ * NET_MAX_SOCKETS in io/network/network_target.h follows this number.
  */
-#define MEMP_NUM_NETCONN                16
+#define MEMP_NUM_NETCONN                32
 
 /**
  * MEMP_NUM_TCPIP_MSG_API: the number of struct tcpip_msg, which are used
@@ -697,10 +712,22 @@
 
 /**
  * TCP_LISTEN_BACKLOG: Enable the backlog option for tcp listen pcb.
- * With it on, the backlog argument of listen() takes effect: an established connection
- * that accept() has not taken counts against its listener, and while a listener is at
- * its backlog the SYN of a further caller is not answered (the caller retries). Without
- * it every such caller takes one of the shared netconns before accept().
+ * With it on, the backlog argument of listen() takes effect. A connection counts
+ * against its listener from the arrival of its SYN until accept() takes it, so callers
+ * whose handshake never completes count as well as established ones that nobody has
+ * accepted. At the backlog a further SYN gets no answer and its caller retries on its
+ * own schedule (about 1 s, then 3, 7, 15 and 31 s on Linux). A half-open connection is
+ * dropped 20 s (TCP_SYN_RCVD_TIMEOUT) after the last segment from its caller, so
+ * `backlog` SYNs that never complete, sent again within 20 s, keep that one listener
+ * shut. Other listeners and outgoing connections keep working. Without the option the
+ * backlog is not applied: every established caller takes a netconn before accept()
+ * (up to DEFAULT_ACCEPTMBOX_SIZE per listener), and about MEMP_NUM_TCP_PCB SYNs to any
+ * port, never completed, leave no PCB for any listener or outgoing connection.
+ * Every backlog has to be at most DEFAULT_ACCEPTMBOX_SIZE, else a connection beyond it
+ * is reset when it is queued. The listen() calls: HTTP 8 (httpd.cc, set after the HTTP
+ * server's own listen), FTP 4 and telnet 4 (their session limits, which they enforce by
+ * accepting and refusing), DMA 5, modem 5, FTP passive data 2. They are checked by
+ * io/network/tests (fw-listen-check).
  */
 #define TCP_LISTEN_BACKLOG              1
 

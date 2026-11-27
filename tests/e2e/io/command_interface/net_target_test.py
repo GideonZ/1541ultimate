@@ -1270,9 +1270,9 @@ def run_http_backlog_starvation(address: str, device) -> bool:
 
     The HTTP server serves 4 connections and stops accepting while they are
     busy; a caller beyond them has still completed its handshake in lwIP, and
-    each such caller holds one of the 16 connections that all services share.
+    each such caller holds one of the MEMP_NUM_NETCONN connections all services share.
     So 4 idle connections to the HTTP port and 8 more attempts behind them
-    must leave FTP able to greet, and REST able to answer once the idle ones
+    (the HTTP listener queues 8) must leave FTP able to greet, and REST able to answer once the idle ones
     are closed. Raw sockets, because the subject is what the device does with
     connections nobody serves.
     """

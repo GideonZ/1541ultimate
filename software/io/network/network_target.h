@@ -29,9 +29,9 @@
 
 // Room for every socket lwip can hand out, so the table holds whatever this
 // target opens and no client ever meets a limit of its own. lwip's NUM_SOCKETS
-// is MEMP_NUM_NETCONN, which is 16 in software/network/config/lwipopts.h;
+// is MEMP_NUM_NETCONN, which is 32 in software/network/config/lwipopts.h;
 // network_target.cc checks that the two still agree. See #808.
-#define NET_MAX_SOCKETS 16
+#define NET_MAX_SOCKETS 32
 
 // The largest payload READ_SOCKET accepts, which is the largest UDP payload
 // that can reach the device: 1500 bytes of Ethernet MTU less 20 bytes of IPv4
