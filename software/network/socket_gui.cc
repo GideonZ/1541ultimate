@@ -261,8 +261,6 @@ int SocketGui :: listenTask(void)
 			continue;
 		}
 
-		// Beyond TELNET_MAX_SESSIONS this loop accepts and refuses, so the queue empties as
-		// fast as it fills; see TCP_LISTEN_BACKLOG in lwipopts.h.
 		listen(sockfd, TELNET_MAX_SESSIONS);
 
 		while(enabled) {

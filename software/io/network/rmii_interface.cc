@@ -13,9 +13,8 @@
 
 #define SANITY_CHECK 0
 #define ENABLE_PCAP  0
-// Each received frame holds one 1536-byte buffer until the application has read it, and
-// the FPGA drops a frame silently when no buffer is free. Every buffer in use is wrapped
-// in a custom pbuf, of which the network stack keeps PBUF_FIFO_SIZE - 1 (70 - 1).
+// A received frame holds a 1536-byte buffer until read; the FPGA drops frames silently
+// when none is free.
 #define NUM_BUFFERS  64
 
 #include "eth_tx_frame.h"
