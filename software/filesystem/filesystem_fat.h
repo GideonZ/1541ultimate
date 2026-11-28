@@ -48,7 +48,7 @@ public:
 
     FRESULT get_entry(FileInfo &out) {
     	if (!owner) {
-    		return FR_NO_FILESYSTEM; // the file system was released under this directory
+    		return FR_NO_FILESYSTEM;
     	}
     	FILINFO inf;
     #if _USE_LFN
@@ -69,7 +69,7 @@ public:
 class FileFAT : public File
 {
 FIL fatfile;
-    FileSystemFAT *owner; // NULL once the file system is gone
+    FileSystemFAT *owner;
     friend class FileSystemFAT;
 public:
     FileFAT(FileSystemFAT *fs);
@@ -90,8 +90,6 @@ class FileSystemFAT : public FileSystem
     FATFS fatfs;
     uint8_t driveIndex;
     char prefix[3];
-    // Files and directories handed out and not yet closed. The file system cannot
-    // go while they point into it, so its destructor cuts them loose.
     IndexedList<FileFAT *> openFiles;
     IndexedList<DirectoryFAT *> openDirs;
     friend class FileFAT;

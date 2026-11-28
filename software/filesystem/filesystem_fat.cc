@@ -11,9 +11,11 @@
 #include <stdio.h>
 #include <string.h>
 
+static const uint8_t NO_VOLUME = 0xFF; // driveIndex of a file system without a volume slot
+
 FileSystemFAT :: FileSystemFAT(Partition *p) : FileSystem(p), openFiles(4, NULL), openDirs(2, NULL)
 {
-    driveIndex = 0xFF; // no volume yet
+    driveIndex = NO_VOLUME;
     prefix[0] = 0;
     uint8_t drv = ChanFATManager :: getManager() -> addDrive(p);
     memset(&fatfs, 0, sizeof(FATFS));
@@ -26,7 +28,6 @@ FileSystemFAT :: FileSystemFAT(Partition *p) : FileSystem(p), openFiles(4, NULL)
 
 bool FileSystemFAT :: detach_handles(void)
 {
-    // Whatever is still open cannot be used any more, and must not touch this object again.
     bool none = (openFiles.get_elements() == 0) && (openDirs.get_elements() == 0);
     while (openFiles.get_elements() > 0) {
         FileFAT *f = openFiles[0];
@@ -46,7 +47,7 @@ bool FileSystemFAT :: detach_handles(void)
 FileSystemFAT :: ~FileSystemFAT()
 {
     detach_handles();
-    if (driveIndex != 0xFF) { // without a volume there is nothing to unmount, and no slot to give back
+    if (driveIndex != NO_VOLUME) {
         f_unmount(prefix);
         ChanFATManager :: getManager() -> removeDrive(driveIndex);
     }
@@ -54,7 +55,7 @@ FileSystemFAT :: ~FileSystemFAT()
 
 bool    FileSystemFAT :: init(void)
 {
-    if (driveIndex == 0xFF) {
+    if (driveIndex == NO_VOLUME) {
         return false; // all volumes are taken; an empty prefix would mount volume 0
     }
     FRESULT fres = f_mount(&fatfs, prefix, 1);
@@ -146,8 +147,8 @@ FRESULT FileSystemFAT :: dir_create(const TCHAR *path)
 FRESULT FileSystemFAT :: format(const char *name)
 {
 #if FF_USE_MKFS
-    if (driveIndex == 0xFF) {
-        return FR_NOT_ENABLED; // no volume; an empty prefix would format volume 0
+    if (driveIndex == NO_VOLUME) {
+        return FR_NOT_ENABLED; // an empty prefix would format volume 0
     }
     MKFS_PARM param;
     param.fmt = FM_SFD | FM_ANY;
@@ -290,7 +291,7 @@ FRESULT FileFAT :: sync(void)
 
 FRESULT FileFAT :: close(void)
 {
-    FRESULT res = FR_NO_FILESYSTEM; // the file system is gone, and with it the file
+    FRESULT res = FR_NO_FILESYSTEM;
     if (owner) {
         res = f_close(getFIL());
     }

@@ -19,7 +19,7 @@ FileDevice :: FileDevice(BlockDevice *b, const char *n, const char *dn) : Cached
 FileDevice :: ~FileDevice()
 {
     //printf("Destructing FileDevice %p\n", this);
-    detach_disk(); // releases the file system by the same rule as a media swap
+    detach_disk();
 }
 
 void FileDevice :: attach_disk(int block_size)
@@ -38,12 +38,8 @@ void FileDevice :: detach_disk(void)
 {
     if(disk) {
         cleanup_children();
-        // The file system refers to the partitions of the disk, so it goes before the disk,
-        // but only when nothing is open in it. Handles that are still open are cut loose
-        // and fail from now on, and the file system is then left alone and never freed
-        // (as before this change), because FatFs calls running in other tasks are not
-        // locked against a detach and may still be inside it. That window predates this
-        // change; closing it needs a lock around every FatFs call.
+        // Free the file system before the disk it uses, unless something is still open in it:
+        // FatFs calls in other tasks are not locked against a detach.
         if (info.fs) {
             if (info.fs->detach_handles()) {
                 delete info.fs;
