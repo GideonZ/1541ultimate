@@ -133,7 +133,7 @@ int UIPopup :: poll(int dummy)
     if (c == -1) // nothing pressed
     	return 0;
     if (c == -2) // error
-    	return -1;
+	return -1;
 
     int i;
     int selected_button = -1;
@@ -300,6 +300,9 @@ int UIStringEdit :: poll(int dummy)
 
     if (policy && policy->cancel_key && (key == policy->cancel_key)) {
         return -1; // cancel, exactly as RUN/STOP does below
+    }
+    if (key == KEY_RETURN && clear_template_on_input && policy && policy->cancel_untouched_template) {
+        return -1;
     }
     if ((key >= 32) && (key < 127)) {
         // Settle what this key would actually insert, then decide whether the

@@ -332,6 +332,10 @@ e2e:
   keystroke-read-back               x      x      x      x      x
   lint                              x      x      x      x      x
   machine-code-monitor              .      .      .      x      x
+  machine-code-monitor-debug        .      .      .      x      x
+  machine-code-monitor-harness      .      .      x      x      x
+  machine-code-monitor-matrix       .      .      .      x      x
+  machine-code-monitor-regression      .      .      .      x      x
   memory-views                      .      .      x      x      x
   menu-freeze-dma                   .      .      x      x      x
   menu-reset-race                   .      .      x      x      x
@@ -405,8 +409,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39     93    110    110
-  suite runs                       16     39     93    220    330
+  suites                           16     39     94    114    114
+  suite runs                       16     39     94    228    342
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
