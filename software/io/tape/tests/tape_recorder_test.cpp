@@ -509,3 +509,42 @@ TEST(TapeRecorder, FinishWithoutACaptureDoesNotEnableTheBlock)
     EXPECT_EQ(recorder.enables, 0);
     EXPECT_FALSE(recorder.enabled);
 }
+
+// The recorder keeps the user interface of the last command that had one. A telnet menu deletes
+// its user interface when the session ends, and a later Finish from the UCI has none of its own.
+TEST(TapeRecorder, FinishAfterTheStoredUserInterfaceWasDeletedDoesNotUseIt)
+{
+    Capture c;
+    UserInterface *gone = new UserInterface;
+    gone->name_to_give = "cap";
+    {
+        SubsysCommand cmd(gone, SUBSYSID_TAPE_RECORDER, MENU_REC_RECORD_TO_TAP, 0, "/Usb0", "");
+        ASSERT_TRUE(c.rec->lock("test"));
+        c.rec->executeCommand(&cmd);
+        c.rec->unlock();
+    }
+    delete gone;
+    UserInterface::dead_calls() = 0;
+
+    SubsysCommand fin(NULL, SUBSYSID_TAPE_RECORDER, MENU_REC_FINISH, 0, "", "");
+    ASSERT_TRUE(c.rec->lock("test"));
+    c.rec->executeCommand(&fin);
+    c.rec->unlock();
+    c.run_task_steps(2);
+    EXPECT_EQ(UserInterface::dead_calls(), 0);
+}
+
+TEST(TapeRecorder, ErrorPopupAfterTheStoredUserInterfaceWasDeletedDoesNotUseIt)
+{
+    Capture c;
+    UserInterface *gone = new UserInterface;
+    SubsysCommand cmd(gone, SUBSYSID_TAPE_RECORDER, MENU_REC_FINISH, 0, "", "");
+    ASSERT_TRUE(c.rec->lock("test"));
+    c.rec->executeCommand(&cmd);        // no capture open: sets the error code
+    c.rec->unlock();
+    delete gone;
+    UserInterface::dead_calls() = 0;
+
+    c.run_task_steps(2);
+    EXPECT_EQ(UserInterface::dead_calls(), 0);
+}
