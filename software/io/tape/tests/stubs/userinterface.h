@@ -17,6 +17,7 @@ class UserInterface
 public:
     static std::set<UserInterface *> &live() { static std::set<UserInterface *> s; return s; }
     static int &dead_calls() { static int n; return n; }   // methods called on a deleted object
+    static bool is_live(UserInterface *ui) { return live().count(ui) != 0; }
     UserInterface() { live().insert(this); }
     ~UserInterface() { live().erase(this); }
     // Counts a call on a deleted object; true when the call is to be skipped (a sanitizer build runs it, to report it).

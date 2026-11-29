@@ -60,6 +60,9 @@ SubsysResultCode_e TapeRecorder :: executeCommand(SubsysCommand *cmd)
 	if (cmd->user_interface) {
 		last_user_interface = cmd->user_interface;
 	}
+	if (!UserInterface :: is_live((UserInterface *)last_user_interface)) {
+		last_user_interface = 0;
+	}
 	UserInterface *ui = (UserInterface *)last_user_interface;
 	SubsysCommand *c64_command;
 
@@ -321,6 +324,9 @@ void TapeRecorder :: poll()
 	while(1) {
 		if(error_code != REC_ERR_OK) {
 			PROFILER_SUB = 15;
+			if (!UserInterface :: is_live((UserInterface *)last_user_interface)) {
+				last_user_interface = 0;
+			}
 			if (last_user_interface) {
 				UserInterface *ui = (UserInterface *)last_user_interface;
 				if (ui->is_available()) {
