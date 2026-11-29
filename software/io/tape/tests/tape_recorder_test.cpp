@@ -548,3 +548,22 @@ TEST(TapeRecorder, ErrorPopupAfterTheStoredUserInterfaceWasDeletedDoesNotUseIt)
     c.run_task_steps(2);
     EXPECT_EQ(UserInterface::dead_calls(), 0);
 }
+
+TEST(TapeRecorder, FinishWithoutAUserInterfaceStillPopsUpOnTheLiveStoredOne)
+{
+    Capture c;
+    UserInterface *kept = new UserInterface;
+    kept->name_to_give = "cap";
+    {
+        SubsysCommand cmd(kept, SUBSYSID_TAPE_RECORDER, MENU_REC_RECORD_TO_TAP, 0, "/Usb0", "");
+        ASSERT_TRUE(c.rec->lock("test"));
+        c.rec->executeCommand(&cmd);
+        c.rec->unlock();
+    }
+    SubsysCommand fin(NULL, SUBSYSID_TAPE_RECORDER, MENU_REC_FINISH, 0, "", "");
+    ASSERT_TRUE(c.rec->lock("test"));
+    c.rec->executeCommand(&fin);
+    c.rec->unlock();
+    EXPECT_TRUE(has_popup(*kept, "Tape capture stopped."));
+    delete kept;
+}
