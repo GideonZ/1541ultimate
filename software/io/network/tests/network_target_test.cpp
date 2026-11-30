@@ -806,8 +806,8 @@ static void test_udp_peer(void)
     CHECK(is_status(transact({ 0x83, UDP_RECV_FROM, (uint8_t)u, 100, 0 }), R81), "recv_from: the no-reply bit would lose a datagram");
     CHECK(is_status(transact(recv_from_cmd(u, 0)), R82), "recv_from: length 0");
     CHECK(is_status(transact(recv_from_cmd(u, NET_MAX_SOCKET_READ + 1)), R82), "recv_from: longer than a datagram can be");
-    CHECK(is_status(transact(recv_from_cmd(u, 100, 1)), R82), "recv_from: option byte 1 is reserved");
-    CHECK(is_status(transact(recv_from_cmd(0x7F, 100, 1)), R81), "recv_from: the handle comes before the option");
+    CHECK(is_status(transact(recv_from_cmd(u, 100, 0)), R81), "recv_from: a sixth byte is not part of the command");
+    CHECK(is_status(transact(recv_from_cmd(u, 100, 1)), R81), "recv_from: a sixth byte of 1");
     CHECK(is_status(transact(udp_cmd(UDP_SET_PEER, u, { 0, 0, 0, 0, 1, 0 })), R82), "set_peer: a port with no address");
     CHECK(is_status(transact(udp_cmd(UDP_SET_PEER, u, { 127, 0, 0, 1, 0, 0 })), R82), "set_peer: an address with no port");
     CHECK(is_status(transact(udp_cmd(UDP_SET_PEER, u, { 0, 0, 0, 0, 0 })), R81), "set_peer: 8 bytes");
@@ -889,21 +889,17 @@ static void test_udp_peer(void)
     r = transact(udp_cmd(UDP_SEND_TO, u, { 10, 0, 0, 0, 9, 0 }, x));
     CHECK(!is_status(r, R82) && !is_status(r, R81), "send_to: 10.0.0.0 gave %.*s", r.status->length, r.status->message);
 
-    // The no-wait option: nothing waiting answers at once, and 02 as a timeout does.
+    // RECV_FROM never waits: nothing queued answers at once, with 02 as a timeout does.
     long start = now_ms();
-    r = transact(recv_from_cmd(u, 100, 0));
-    long took = now_ms() - start;
-    CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "no-wait: %.*s", r.status->length, r.status->message);
-    CHECK(took < 25, "no-wait: an empty socket took %ld ms", took);
-    start = now_ms();
     r = transact(recv_from_cmd(u, 100));
-    took = now_ms() - start;
-    CHECK(status_starts(r, "02,NO DATA") && took >= 30, "wait: an empty socket took %ld ms, the socket's own wait is 40", took);
-    // data that is there is returned by both forms
+    long took = now_ms() - start;
+    CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "empty: %.*s", r.status->length, r.status->message);
+    CHECK(took < 25, "recv_from: an empty socket took %ld ms, the socket's own wait is 40", took);
+    // data that is there is returned
     udp_send_from(a, local, { 'n', 'w' });
     usleep(20000);
-    r = transact(recv_from_cmd(u, 100, 0));
-    CHECK(is_status(r, OK) && r.data.size() == 10 && r.data[0] == 2 && r.data[8] == 'n', "no-wait: with data waiting");
+    r = transact(recv_from_cmd(u, 100));
+    CHECK(is_status(r, OK) && r.data.size() == 10 && r.data[0] == 2 && r.data[8] == 'n', "recv_from: with data waiting");
 
     // A datagram that takes two blocks, and one that is cut off by the length asked for.
     udp_send_from(a, local, pattern(1472, 3));
@@ -922,7 +918,7 @@ static void test_udp_peer(void)
     udp_send_from(b, local, { 'b' });
     udp_send_from(a, local, { 'a' });
     usleep(20000);
-    r = transact(recv_from_cmd(u, 100, 0));
+    r = transact(recv_from_cmd(u, 100));
     CHECK(is_status(r, OK) && r.data.size() == 9 && r.data[8] == 'a', "set_peer: only the peer's datagram arrives");
     r = transact(w);
     CHECK(is_status(r, OK), "write after a connect: %.*s", r.status->length, r.status->message);
@@ -934,12 +930,12 @@ static void test_udp_peer(void)
     CHECK(status_starts(r, "11,ERROR ON CONNECT: ") && r.data.empty(), "set_peer: a refused connect gave %.*s", r.status->length, r.status->message);
     udp_send_from(b, local, { 'b' });
     usleep(20000);
-    r = transact(recv_from_cmd(u, 100, 0));
+    r = transact(recv_from_cmd(u, 100));
     CHECK(is_status(r, OK) && r.data.size() == 9 && r.data[8] == 'b', "set_peer: after a refused connect any source arrives");
 
     // A C64 reset closes the sockets: the handle is gone for all three commands.
     target()->c64_reset();
-    r = transact(recv_from_cmd(u, 100, 0));
+    r = transact(recv_from_cmd(u, 100));
     CHECK(is_status(r, R81), "recv_from after a reset: %.*s", r.status->length, r.status->message);
     close(a);
     close(b);

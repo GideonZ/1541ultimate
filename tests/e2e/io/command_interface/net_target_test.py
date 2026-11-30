@@ -417,13 +417,10 @@ class Net:
         return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SEND_TO, handle])
                                  + socket.inet_aton(ip) + port.to_bytes(2, "little") + payload)
 
-    def recv_from(self, handle: int, maxlen: int, single_part: bool = True,
-                  option=None) -> "RecvFrom":
-        """One RECV_FROM. `option` is the sixth byte: 0 answers at once on an empty socket."""
+    def recv_from(self, handle: int, maxlen: int, single_part: bool = True) -> "RecvFrom":
+        """One RECV_FROM, which never waits: an empty socket answers at once."""
         command = bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle,
                          maxlen & 0xFF, (maxlen >> 8) & 0xFF])
-        if option is not None:
-            command += bytes([option])
         return RecvFrom(self.uci.transact(command, single_part=single_part))
 
     def set_peer(self, handle: int, ip: str, port: int):
@@ -1832,31 +1829,33 @@ def run_recv_from_any_source(net: Net, peer: Peer) -> bool:
 
 
 def run_recv_from_no_wait(net: Net, peer: Peer) -> bool:
-    """RECV_FROM's sixth byte: 0 answers at once on an empty socket, any other value is reserved."""
+    """RECV_FROM never waits: an empty socket answers at once, and a sixth byte is refused."""
     section("recv-from-no-wait")
     handle, _ = net.open_receive_only()
     try:
         device = device_address(net, handle, peer)
-        nothing = net.recv_from(handle, SMALL_READ, option=0)
-        with check("no-wait on an empty socket is FF FF alone, with 02,NO DATA"):
+        started = time.monotonic()
+        nothing = net.recv_from(handle, SMALL_READ)
+        elapsed = time.monotonic() - started
+        with check("an empty socket is FF FF alone, with 02,NO DATA"):
             detail(nothing.describe())
             if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
                 raise Failure(nothing.describe())
-        reserved = net.recv_from(handle, SMALL_READ, option=1)
-        with check("an option byte other than 0 answers 82"):
-            detail(reserved.describe())
-            if reserved.status_text != STATUS_OUT_OF_RANGE or reserved.reply:
-                raise Failure(reserved.describe())
+        detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
+        sixth = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle, SMALL_READ, 0, 0]))
+        with check("a sixth byte answers 81"):
+            if sixth.status_text != STATUS_INVALID_PARAMS or sixth.data:
+                raise Failure(f"got {sixth.status_text!r} with {sixth.data!r}")
         payload = pattern(SMALL_READ, seed=9)
         peer.udp.sendto(payload, device)
         time.sleep(DELIVERY_SETTLE_SECONDS)
-        got = net.recv_from(handle, SAFE_READ, option=0)
-        with check("no-wait takes a datagram that is already queued, with its source"):
+        got = net.recv_from(handle, SAFE_READ)
+        with check("a datagram that is already queued is taken, with its source"):
             detail(got.describe())
             if (got.status_text != STATUS_OK or got.payload != payload
                     or got.source != peer.udp.getsockname()):
                 raise Failure(got.describe())
-        again = net.recv_from(handle, SAFE_READ, option=0)
+        again = net.recv_from(handle, SAFE_READ)
         with check("the datagram was taken once"):
             detail(again.describe())
             if not again.status_text.startswith(STATUS_NO_DATA_PREFIX):

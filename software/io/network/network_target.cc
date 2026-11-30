@@ -827,21 +827,20 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
     }
 }
 
-// The sixth byte is an option, as READ_SOCKET's: 0 answers at once on an empty socket
-// instead of waiting up to 40 ms, anything else is reserved.
+// Never waits: with no datagram queued it answers 02,NO DATA at once, not after the
+// socket's 40 ms receive timeout.
 void NetworkTarget :: recv_from(Message *command, Message **reply, Message **status)
 {
     *reply = &c_message_empty;
     // The handle, then the layout, then the no-reply bit: the reply is the
     // datagram, so a command that drops it would lose one.
-    if (!is_udp_handle(command) || ((command->length != 5) && (command->length != 6)) ||
-        (command->message[0] & CMD_IF_NO_REPLY)) {
+    if (!is_udp_handle(command) || (command->length != 5) || (command->message[0] & CMD_IF_NO_REPLY)) {
         *status = &c_status_invalid_params;
         return;
     }
     uint8_t socketnr = command->message[2];
     int length = int(command->message[3]) | (int(command->message[4]) << 8);
-    if ((length < 1) || (length > NET_MAX_SOCKET_READ) || ((command->length == 6) && (command->message[5] != 0))) {
+    if ((length < 1) || (length > NET_MAX_SOCKET_READ)) {
         *status = &c_status_param_out_of_range;
         return;
     }
@@ -859,7 +858,7 @@ void NetworkTarget :: recv_from(Message *command, Message **reply, Message **sta
     msg.msg_namelen = sizeof(from);
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
-    int ret = lwip_recvmsg(socketnr, &msg, (command->length == 6) ? MSG_DONTWAIT : 0);
+    int ret = lwip_recvmsg(socketnr, &msg, MSG_DONTWAIT);
 
     *reply = &data_message;
     data_message.last_part = true;
