@@ -170,6 +170,7 @@ TESTS = [
     "multi-block-state-does-not-leak",
     "read-empty-answers-at-once",
     "read-returns-waiting-data",
+    "read-data-after-empty-reply",
     "reset-closes-uci-sockets",
 ]
 
@@ -1361,6 +1362,64 @@ def run_read_returns_waiting_data(net: Net, peer: Peer) -> bool:
     return True
 
 
+def expect_no_data(result, what: str) -> None:
+    """A READ on an open, empty socket: length $FFFF, no payload, status 02 / errno 11."""
+    detail(f"{what}: {result.describe()}")
+    if result.status_text != STATUS_NO_DATA_EMPTY or result.header != -1 or result.payload:
+        raise Failure(f"{what}: expected no data (header -1, {STATUS_NO_DATA_EMPTY!r}), "
+                      f"got {result.describe()}")
+
+
+def run_read_data_after_empty_reply(net: Net, peer: Peer) -> bool:
+    """Data that arrives after a READ answered "no data" is returned by a later READ, once.
+
+    Fails if an empty READ takes data away (the later READ then answers no data),
+    if the data comes back twice (the READ after it does not answer no data), or
+    if it comes back altered or cut short (the payload differs). On TCP the bytes
+    are sent in two parts with an empty READ between, and must arrive in order.
+    """
+    section("read-data-after-empty-reply")
+    for kind in ("udp", "tcp"):
+        handle = open_empty(net, peer, kind)
+        try:
+            for attempt in range(2):
+                with check(f"{kind}: READ {attempt + 1} on the empty socket answers no data"):
+                    expect_no_data(net.read(handle, SMALL_READ), f"empty READ {attempt + 1}")
+            payload = pattern(SMALL_READ, seed=9)
+            if kind == "udp":
+                peer.send_udp(payload)
+            else:
+                peer.tcp_conn.sendall(payload[:20])
+            time.sleep(DELIVERY_SETTLE_SECONDS)
+            first = payload if kind == "udp" else payload[:20]
+            with check(f"{kind}: the READ after the data arrived returns exactly that data"):
+                result = net.read(handle, SMALL_READ)
+                detail(f"read: {result.describe()}")
+                if result.status_text != STATUS_OK or result.payload != first:
+                    raise Failure(f"expected the {len(first)} bytes sent with {STATUS_OK!r}, "
+                                  f"got {result.describe()}")
+            with check(f"{kind}: the data is not returned a second time"):
+                expect_no_data(net.read(handle, SMALL_READ), "READ after the data")
+            if kind == "tcp":
+                peer.tcp_conn.sendall(payload[20:])
+                time.sleep(DELIVERY_SETTLE_SECONDS)
+                with check("tcp: the rest of the stream follows, in order, after the empty READ"):
+                    result = net.read(handle, SMALL_READ)
+                    detail(f"read: {result.describe()}")
+                    if result.status_text != STATUS_OK or result.payload != payload[20:]:
+                        raise Failure(f"expected bytes 20-{len(payload) - 1} with {STATUS_OK!r}, "
+                                      f"got {result.describe()}")
+                with check("tcp: and nothing is left over"):
+                    expect_no_data(net.read(handle, SMALL_READ), "READ after the stream")
+        finally:
+            closed = net.close(handle)
+            close_peer_stream(peer)
+            with check(f"{kind}: CLOSE succeeds on the handle that was never closed"):
+                if closed.status_text != STATUS_OK:
+                    raise Failure(f"expected {STATUS_OK!r}, got {closed.status_text!r}")
+    return True
+
+
 def close_quietly(net: Net, handles: list[int]) -> None:
     """Close every handle a scenario opened; an error means it was already gone."""
     for handle in handles:
@@ -1614,6 +1673,8 @@ def main() -> int:
             run(route, "multi-block-state-does-not-leak",
                 run_multi_block_state_does_not_leak, net, peer)
             run(route, "read-returns-waiting-data", run_read_returns_waiting_data, net, peer)
+            run(route, "read-data-after-empty-reply",
+                run_read_data_after_empty_reply, net, peer)
 
             def reset_and_reopen(route=route):
                 """Reset the C64 and hand back a driver that reaches the target."""
