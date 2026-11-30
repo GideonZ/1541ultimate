@@ -47,6 +47,7 @@ enables the "Command Interface" setting and restores it on exit.
 import argparse
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -171,6 +172,7 @@ TESTS = [
     "read-empty-answers-at-once",
     "read-returns-waiting-data",
     "read-data-after-empty-reply",
+    "read-empty-latency",
     "reset-closes-uci-sockets",
 ]
 
@@ -1420,6 +1422,192 @@ def run_read_data_after_empty_reply(net: Net, peer: Peer) -> bool:
     return True
 
 
+# One READ at a time. net_read_timing.asm times blocks of READs, which shows a wait but not the
+# spread; a program that reads once per video frame needs the slowest READ.
+# net_read_latency.asm issues LAT_SAMPLES single READs on the empty UDP socket, LAT_GAP_FRAMES
+# video frames apart, and keeps the PHI2 cycles from the PUSH until the interface leaves
+# Command Busy, i.e. until the reply is ready. It is run twice: quiet, and with a second
+# socket receiving LAT_BUSY_RATE datagrams a second that nobody reads.
+LATENCY_SOURCE = Path(__file__).resolve().parent / "net_read_latency.asm"
+L_GO, L_READY, L_DONE, L_HANDLE, L_FLAGS = 0xC000, 0xC001, 0xC002, 0xC003, 0xC005
+L_CAL = 0xC008          # FRAME, KMIN, CPUCHK: 2 bytes each
+L_NSAMP = 0xC00E        # NSAMP (2), GAPFR (1)
+L_NDONE = 0xC024
+L_SAMPLES, L_RECLEN = 0x2000, 4   # cycles (3), status digits as one byte ($02 for "02,NO DATA")
+LAT_SAMPLES = 1000
+LAT_GAP_FRAMES = 1
+LAT_BUSY_RATE = 100.0
+# A 1279 cycle loop is seen as about 1350 CIA cycles at 1 MHz and under 100 at 48 MHz.
+LAT_CPU_LOOP_RANGE = (1250, 1650)
+# The pass limit: every READ is answered within one video frame. Measured without the wait,
+# the slowest of 1000 is a small fraction of that; with the 40 ms wait every READ takes two.
+LAT_LIMIT_FRAMES = 1.0
+TURBO_ITEM = ("U64 Specific Settings", "Turbo Control")
+
+
+class Flood(threading.Thread):
+    """Sends 64 byte datagrams at `rate` a second to the device's second socket."""
+
+    def __init__(self, peer: Peer, rate: float) -> None:
+        super().__init__(daemon=True)
+        self.peer, self.rate = peer, rate
+        self.running = True
+        self.sent = 0
+
+    def run(self) -> None:
+        payload = bytes(64)
+        due = time.monotonic()
+        while self.running:
+            self.peer.send_udp(payload)
+            self.sent += 1
+            due += 1.0 / self.rate
+            time.sleep(max(0.0, due - time.monotonic()))
+
+
+def wait_for_mark(computer: UltimateApi, address: int, seconds: float, what: str, poll: float) -> None:
+    deadline = time.monotonic() + seconds
+    while computer.machine.readmem(address, 1)[0] != T_MARK:
+        if time.monotonic() > deadline:
+            raise Failure(f"{what}: ${address:04X} never became ${T_MARK:02X} within {seconds:.0f}s")
+        time.sleep(poll)
+
+
+def percentile_of(sorted_values: list[int], pct: int) -> int:
+    return sorted_values[max(1, -(-pct * len(sorted_values) // 100)) - 1]
+
+
+class LatencyResult:
+    """What net_read_latency.asm measured: cycles from PUSH to reply ready, per READ."""
+
+    def __init__(self, computer: UltimateApi, samples: int) -> None:
+        cal = computer.machine.readmem(L_CAL, 6)
+        self.frame = cal[0] | cal[1] << 8
+        self.stamp_cost = cal[2] | cal[3] << 8
+        self.cpu_loop = cal[4] | cal[5] << 8
+        self.flags = computer.machine.readmem(L_FLAGS, 1)[0]
+        done = int.from_bytes(computer.machine.readmem(L_NDONE, 2), "little")
+        self.size = L_RECLEN * samples
+        raw = b"".join(computer.machine.readmem(L_SAMPLES + off, min(1024, self.size - off))
+                       for off in range(0, self.size, 1024))
+        records = [raw[i:i + L_RECLEN] for i in range(0, self.size, L_RECLEN)]
+        self.done = done
+        self.cycles = sorted(max(0, int.from_bytes(r[:3], "little") - self.stamp_cost) for r in records)
+        self.statuses = {r[3] for r in records}
+
+    @property
+    def median(self) -> int:
+        return percentile_of(self.cycles, 50)
+
+    @property
+    def worst(self) -> int:
+        return self.cycles[-1]
+
+    @property
+    def within_frame(self) -> float:
+        return sum(1 for c in self.cycles if c <= self.frame) / len(self.cycles)
+
+    def describe(self) -> str:
+        return (f"{len(self.cycles)} READs: median {self.median} cycles, worst {self.worst} cycles "
+                f"(frame {self.frame}), {100 * self.within_frame:.1f} % ready within one frame; "
+                f"stamp cost {self.stamp_cost} subtracted")
+
+
+def time_single_reads_on_c64(computer: UltimateApi, rest_uci: Uci, peer: Peer, busy: bool) -> LatencyResult:
+    """Run net_read_latency.asm against an empty UDP socket, with or without a busy second one."""
+    computer.machine.reset(force=True)
+    rest_uci.release()
+    net = Net(rest_uci)
+    computer.machine.writemem(L_GO, bytes(3))
+    status, _, body = computer.runners.upload("run_prg", assemble(LATENCY_SOURCE))
+    if status != 200:
+        raise Failure(f"runners:run_prg returned HTTP {status}: {body[:160]!r}")
+    wait_for_mark(computer, L_READY, T_START_SECONDS, "the latency program did not start", T_POLL_SECONDS)
+    rest_uci.release()
+    handles: list[int] = []
+    flood = None
+    other = None
+    try:
+        handles.append(open_empty(net, peer, "udp"))
+        if busy:
+            # A second socket the device receives on and nobody reads: its datagrams are queued
+            # and, when its queue is full, dropped, all of it in the network stack the READ shares.
+            other = Peer(peer.ip)
+            handles.append(net.open_udp(other.ip, other.udp_port))
+            other.learn_udp_peer(net, handles[-1])
+        cal = computer.machine.readmem(L_CAL, 6)
+        frame = cal[0] | cal[1] << 8
+        cpu_loop = cal[4] | cal[5] << 8
+        detail(f"frame {frame} CIA cycles, a 1279 cycle loop seen as {cpu_loop}")
+        if not LAT_CPU_LOOP_RANGE[0] <= cpu_loop <= LAT_CPU_LOOP_RANGE[1]:
+            raise Failure(f"the CPU is not running at 1 MHz: a 1279 cycle loop took {cpu_loop} CIA cycles "
+                          f"(turn Turbo Control off)")
+        computer.machine.writemem(L_HANDLE, bytes([handles[0]]))
+        computer.machine.writemem(L_NSAMP, LAT_SAMPLES.to_bytes(2, "little") + bytes([LAT_GAP_FRAMES]))
+        if busy:
+            flood = Flood(other, LAT_BUSY_RATE)
+            flood.start()
+            time.sleep(1.0)
+        # Hands off the C64 while it measures: every readmem is a DMA that stalls the 6510.
+        expected = LAT_SAMPLES * (LAT_GAP_FRAMES + 1) * frame / phi2_hz(computer)
+        computer.machine.writemem(L_GO, bytes([1]))
+        time.sleep(expected * 0.9)
+        wait_for_mark(computer, L_DONE, expected + T_RUN_SECONDS, "the latency program did not finish", 1.0)
+        if flood is not None:
+            flood.running = False
+            detail(f"the second socket was sent {flood.sent} datagrams")
+        return LatencyResult(computer, LAT_SAMPLES)
+    finally:
+        if flood is not None:
+            flood.running = False
+        rest_uci.release()
+        for handle in handles:
+            try:
+                net.close(handle)
+            except Failure as exc:
+                detail(f"closing handle {handle} also failed: {format_exception(exc)}")
+        if other is not None:
+            other.close()
+
+
+def turbo_off(computer: UltimateApi) -> str | None:
+    """Turbo Control off, so that the program runs at 1 MHz; returns what to put back, or None."""
+    try:
+        before = computer.configs.current(*TURBO_ITEM)
+    except Exception as exc:  # noqa: BLE001 - a device without the setting is at 1 MHz
+        detail(f"Turbo Control not readable ({format_exception(exc)}); not changed")
+        return None
+    if before.strip().lower() in ("off", ""):
+        return None
+    computer.configs.set(*TURBO_ITEM, "Off")
+    detail(f"Turbo Control set to Off for the run (was {before!r})")
+    return before
+
+
+def run_read_empty_latency(peer: Peer, computer: UltimateApi, rest_uci: Uci) -> bool:
+    """One READ on an empty UDP socket is answered within a video frame, quiet and busy."""
+    section("read-empty-latency")
+    put_back = turbo_off(computer)
+    try:
+        for busy in (False, True):
+            what = "busy" if busy else "quiet"
+            result = time_single_reads_on_c64(computer, rest_uci, peer, busy)
+            detail(f"{what}: {result.describe()}")
+            with check(f"{what}: every READ was answered, and with no data"):
+                if result.flags or result.done != LAT_SAMPLES or result.statuses != {0x02}:
+                    raise Failure(f"flags {result.flags} (bit 0 a READ never answered, bit 1 the interface "
+                                  f"would not go Idle), {result.done} of {LAT_SAMPLES} READs recorded, "
+                                  f"status bytes {sorted(result.statuses)}")
+            with check(f"{what}: the slowest READ was ready within {LAT_LIMIT_FRAMES:g} video frame"):
+                if result.worst > LAT_LIMIT_FRAMES * result.frame:
+                    raise Failure(f"worst {result.worst} cycles, the limit is "
+                                  f"{LAT_LIMIT_FRAMES * result.frame:.0f}; median {result.median}, "
+                                  f"{100 * result.within_frame:.1f} % within a frame")
+    finally:
+        if put_back is not None:
+            computer.configs.set(*TURBO_ITEM, put_back)
+    return True
+
+
 def close_quietly(net: Net, handles: list[int]) -> None:
     """Close every handle a scenario opened; an error means it was already gone."""
     for handle in handles:
@@ -1684,23 +1872,25 @@ def main() -> int:
                     native_started = True
                     return Net(build_driver(route, computer, args.busy_timeout))
                 return Net(rest_uci)
-            # This times READs from a 6502 program, which takes the machine: it
-            # resets it first, and the native agent is started again afterwards.
-            # The program does the timing, so the route changes nothing: once.
-            if "read-empty-answers-at-once" in selected and route == routes[0] and target.split:
-                # Same reason as the native route above: the 6510 reaches the
-                # host's command interface, not the cartridge's, so a program
-                # on the C64 cannot time READs against the device under test.
-                label = f"read-empty-answers-at-once [{route}]"
-                check_start("read-empty-answers-at-once can time READs from the C64")
-                check_skip(f"{target.device} is a cartridge in {target.computer}, and 6502 "
-                           f"code on {target.computer} reaches its own command interface "
-                           f"rather than the cartridge's")
-                results[label] = None
-            elif "read-empty-answers-at-once" in selected and route == routes[0]:
-                run(route, "read-empty-answers-at-once", run_read_empty_answers_at_once,
-                    peer, computer, rest_uci)
-                net = reset_and_reopen()
+            # These time READs from a 6502 program, which takes the machine: each resets it
+            # first, and the native agent is started again afterwards. The program does the
+            # timing, so the route changes nothing: once.
+            for name, scenario in (("read-empty-answers-at-once", run_read_empty_answers_at_once),
+                                   ("read-empty-latency", run_read_empty_latency)):
+                if name not in selected or route != routes[0]:
+                    continue
+                if target.split:
+                    # Same reason as the native route above: the 6510 reaches the
+                    # host's command interface, not the cartridge's, so a program
+                    # on the C64 cannot time READs against the device under test.
+                    check_start(f"{name} can time READs from the C64")
+                    check_skip(f"{target.device} is a cartridge in {target.computer}, and 6502 "
+                               f"code on {target.computer} reaches its own command interface "
+                               f"rather than the cartridge's")
+                    results[f"{name} [{route}]"] = None
+                else:
+                    run(route, name, scenario, peer, computer, rest_uci)
+                    net = reset_and_reopen()
             # Last on purpose: on the native route the reset inside it ends
             # the 6502 agent that `net` wraps, so nothing can follow it here.
             run(route, "reset-closes-uci-sockets",
