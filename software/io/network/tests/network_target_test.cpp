@@ -126,6 +126,7 @@ static volatile int sendto_refused = 0;        // sendto() calls refused so far
 static volatile bool recvmsg_full_length = false;
 static volatile int connect_fails_with = 0;    // errno of the next connect() to an AF_INET address, 0: none
 static volatile int last_connect_family = -1;
+static volatile int last_recvmsg_flags = 0;    // the flags of the last recvmsg() call
 
 extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags, const struct sockaddr *to, socklen_t tolen)
 {
@@ -140,6 +141,7 @@ extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags
 
 extern "C" ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags)
 {
+    last_recvmsg_flags = flags;
     return __real_recvmsg(fd, msg, recvmsg_full_length ? (flags | MSG_TRUNC) : flags);
 }
 
@@ -980,11 +982,12 @@ static void test_udp_peer(void)
     CHECK(!is_status(r, R82) && !is_status(r, R81), "send_to: 10.0.0.0 gave %.*s", r.status->length, r.status->message);
 
     // RECV_FROM never waits: nothing queued answers at once, with 02 as a timeout does.
-    long start = now_ms();
+    last_recvmsg_flags = 0;
     r = transact(recv_from_cmd(u, 100));
-    took = now_ms() - start;
     CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "empty: %.*s", r.status->length, r.status->message);
-    CHECK(took < 25, "recv_from: an empty socket took %ld ms, the socket's own wait is 40", took);
+    // Observed on the call, not timed: a socket's own receive wait is 40 ms, and a wall clock bound
+    // that tells 40 ms from none is too tight for a loaded runner. MSG_DONTWAIT is what skips the wait.
+    CHECK(last_recvmsg_flags & MSG_DONTWAIT, "recv_from: recvmsg was called without MSG_DONTWAIT (flags %#x), so an empty socket waits", last_recvmsg_flags);
     // data that is there is returned
     udp_send_from(a, local, { 'n', 'w' });
     usleep(20000);
