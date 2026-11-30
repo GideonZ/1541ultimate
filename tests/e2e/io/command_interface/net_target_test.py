@@ -1588,10 +1588,14 @@ def run_read_empty_latency(peer: Peer, computer: UltimateApi, rest_uci: Uci) -> 
     section("read-empty-latency")
     put_back = turbo_off(computer)
     try:
+        # Both runs are measured before either is judged, so a failing quiet run still
+        # reports the busy figures.
+        results = {}
         for busy in (False, True):
             what = "busy" if busy else "quiet"
-            result = time_single_reads_on_c64(computer, rest_uci, peer, busy)
-            detail(f"{what}: {result.describe()}")
+            results[what] = time_single_reads_on_c64(computer, rest_uci, peer, busy)
+            detail(f"{what}: {results[what].describe()}")
+        for what, result in results.items():
             with check(f"{what}: every READ was answered, and with no data"):
                 if result.flags or result.done != LAT_SAMPLES or result.statuses != {0x02}:
                     raise Failure(f"flags {result.flags} (bit 0 a READ never answered, bit 1 the interface "
