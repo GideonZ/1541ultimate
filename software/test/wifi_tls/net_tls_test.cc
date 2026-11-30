@@ -1096,10 +1096,37 @@ static void test_read(void)
     fresh();
     int h = open_ok();
     uint32_t t0 = world_ms();
+    int s0 = steps_logged();
     Res r = read_cmd(h, 100);
     check(header(r) == 0xFFFF && r.status == "02,NO DATA: " + num(EWOULDBLOCK),
           "read: nothing yet -> $FFFF + 02,NO DATA: 11 (%s)", r.status.c_str());
-    check(world_ms() - t0 <= 300, "read: an idle READ is short (%u ms)", world_ms() - t0);
+    // It runs one module step, which costs a tick (5 ms) on the fake clock, and no wait on top of it.
+    check(steps_logged() > s0 && (world_ms() - t0) <= 5u * (steps_logged() - s0),
+          "read: the first READ takes the time of its module step(s) and no wait (%d steps, %u ms)",
+          steps_logged() - s0, world_ms() - t0);
+    // The first READ after the handshake runs one step (the module has more to say); the next ones are idle.
+    t0 = world_ms();
+    r = read_cmd(h, 100);
+    check(header(r) == 0xFFFF && r.status == "02,NO DATA: " + num(EWOULDBLOCK) && (world_ms() == t0),
+          "read: an idle READ answers at once, it does not wait (%s, %u ms)", r.status.c_str(), world_ms() - t0);
+    // A record that carries no plaintext: the READ steps the module on it, finds nothing, and does not wait.
+    server_push(h, EV_DATA, record('T', 50));
+    t0 = world_ms();
+    s0 = steps_logged();
+    r = read_cmd(h, 100);
+    check(header(r) == 0xFFFF && r.status == "02,NO DATA: " + num(EWOULDBLOCK) && (steps_logged() > s0) &&
+          ((world_ms() - t0) <= 5u * (steps_logged() - s0)),
+          "read: a step that yields no plaintext is followed by no wait (%s, %d steps, %u ms)", r.status.c_str(),
+          steps_logged() - s0, world_ms() - t0);
+    // Data that is only on its way is not waited for either: the C64 polls.
+    server_push(h, EV_DATA, record('D', 10, 7), 0, 20);
+    t0 = world_ms();
+    r = read_cmd(h, 100);
+    check(header(r) == 0xFFFF && r.status == "02,NO DATA: " + num(EWOULDBLOCK) && (world_ms() == t0),
+          "read: data due in 20 ms is not waited for (%s, %u ms)", r.status.c_str(), world_ms() - t0);
+    world_advance(8);
+    r = read_cmd(h, 100);
+    check(header(r) == 10, "read: and once it has arrived the next READ hands it out (%d)", (int)header(r));
     check(read_cmd(h, 0).status == "82,PARAMETER(S) OUT OF RANGE", "read: maxlen 0 -> 82");
     check(read_cmd(h, 1473).status == "82,PARAMETER(S) OUT OF RANGE", "read: maxlen 1473 -> 82");
 
