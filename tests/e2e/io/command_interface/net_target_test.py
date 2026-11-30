@@ -163,8 +163,9 @@ DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
 # The most one RECV_FROM on an empty socket may take, over the suite's transport. The transport
 # (a DMA cycle per byte over REST) dominates, and WRITE_WAIT_SECONDS below is what this file allows
-# for one reply, so this is a third of it: it catches a hang, not the socket's 40 ms receive
-# timeout, which the host test measures.
+# for one reply, so this is a third of it: it catches a hang or a long block. It cannot tell the
+# socket's 40 ms receive wait from none, which a host cannot time over REST; the host test
+# (MSG_DONTWAIT on the call) and a timing from the 6510 do.
 EMPTY_RECV_FROM_SECONDS = 1.0
 # How long one WRITE of write_reaches_peer is given before it is sent again.
 WRITE_WAIT_SECONDS = 3.0
@@ -228,7 +229,7 @@ TESTS = [
     "send-to-any-address",
     "recv-from-any-source",
     "recv-from-spans-reply-blocks",
-    "recv-from-no-wait",
+    "recv-from-empty",
     "set-peer-connects",
     "udp-local-remote-port-filters",
     "reset-closes-uci-sockets",
@@ -1833,9 +1834,9 @@ def run_recv_from_any_source(net: Net, peer: Peer) -> bool:
     return True
 
 
-def run_recv_from_no_wait(net: Net, peer: Peer) -> bool:
-    """RECV_FROM never waits: an empty socket answers at once, and a sixth byte is refused."""
-    section("recv-from-no-wait")
+def run_recv_from_empty(net: Net, peer: Peer) -> bool:
+    """RECV_FROM on an empty socket answers 02,NO DATA without a long block, and a sixth byte is refused."""
+    section("recv-from-empty")
     handle, _ = net.open_receive_only()
     try:
         device = device_address(net, handle, peer)
@@ -1846,7 +1847,7 @@ def run_recv_from_no_wait(net: Net, peer: Peer) -> bool:
             detail(nothing.describe())
             if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
                 raise Failure(nothing.describe())
-        with check(f"an empty RECV_FROM answers within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
+        with check(f"an empty RECV_FROM answers, with no long block, within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
             detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
             if elapsed >= EMPTY_RECV_FROM_SECONDS:
                 raise Failure(f"took {elapsed:.2f} s")
@@ -2253,7 +2254,7 @@ def main() -> int:
                 run_multi_block_state_does_not_leak, net, peer)
             run(route, "send-to-any-address", run_send_to_any_address, net, peer)
             run(route, "recv-from-any-source", run_recv_from_any_source, net, peer)
-            run(route, "recv-from-no-wait", run_recv_from_no_wait, net, peer)
+            run(route, "recv-from-empty", run_recv_from_empty, net, peer)
             run(route, "recv-from-spans-reply-blocks", run_recv_from_spans_reply_blocks, net, peer)
             run(route, "set-peer-connects", run_set_peer_connects, net, peer)
             run(route, "udp-local-remote-port-filters", run_udp_local_remote_port_filters, net, peer)
