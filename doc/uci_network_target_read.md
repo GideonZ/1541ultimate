@@ -59,7 +59,7 @@ loop:
     goto loop
 ```
 
-In 6502, with the KERNAL interrupt running, so that the jiffy clock low byte at `$A2` counts 60 (NTSC) or 50 (PAL) a second. This waits at most 120 jiffies, which is 2 seconds in NTSC; the signed subtraction works for waits under 128 jiffies. `read_socket` is the program's own routine that sends one READ and returns with carry set if it got data:
+In 6502, with the KERNAL interrupt running, so that the jiffy clock low byte at `$A2` counts 60 (NTSC) or 50 (PAL) a second. This waits at most 120 jiffies, which is 2 seconds in NTSC; the signed subtraction works as long as the loop looks at the clock within 128 jiffies of the deadline. `read_socket` is the program's own routine that sends one READ and returns with carry set if it got data:
 
 ```
         lda $a2

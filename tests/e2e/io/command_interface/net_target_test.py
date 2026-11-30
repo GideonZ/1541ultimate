@@ -1439,7 +1439,8 @@ LAT_GAP_FRAMES = 1
 LAT_BUSY_RATE = 100.0
 # A 1279 cycle loop is seen as about 1350 CIA cycles at 1 MHz and under 100 at 48 MHz.
 LAT_CPU_LOOP_RANGE = (1250, 1650)
-# The pass limit: every READ is answered within one video frame. Measured without the wait,
+# The pass limit: every READ is answered within one video frame, as the program measured it
+# (about 17095 CIA cycles in NTSC, 19656 in PAL). Measured without the wait,
 # the slowest of 1000 is a small fraction of that; with the 40 ms wait every READ takes two.
 LAT_LIMIT_FRAMES = 1.0
 TURBO_ITEM = ("U64 Specific Settings", "Turbo Control")
