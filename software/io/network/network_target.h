@@ -25,6 +25,10 @@
 #define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10
 #define NET_CMD_WRITE_SOCKET        0x11
+// SEND_TO, RECV_FROM and SET_PEER take a UDP handle this target opened. A socket opened with
+// OPEN_UDP_LOCAL and a remote port stays connected to that port, and only receives from it,
+// until SET_PEER 0.0.0.0 port 0. SET_PEER does not discard datagrams already queued from other
+// senders. The receive queue holds 16 datagrams (DEFAULT_UDP_RECVMBOX_SIZE); later ones are dropped.
 #define NET_CMD_SEND_TO             0x27
 #define NET_CMD_RECV_FROM           0x28
 #define NET_CMD_SET_PEER            0x29

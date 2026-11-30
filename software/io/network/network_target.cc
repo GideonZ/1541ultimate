@@ -787,9 +787,10 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
         return;
     }
     const uint8_t *dest = &command->message[3];
+    // Broadcast is not refused: lwIP does not gate it here (IP_SOF_BROADCAST is 0), and WRITE
+    // on a socket connected to one already sends it.
     bool any = (dest[0] | dest[1] | dest[2] | dest[3]) == 0;
-    bool broadcast = (dest[0] & dest[1] & dest[2] & dest[3]) == 0xFF;
-    if (any || broadcast || ((dest[4] | dest[5]) == 0)) {
+    if (any || ((dest[4] | dest[5]) == 0)) {
         *status = &c_status_param_out_of_range;
         return;
     }
@@ -809,7 +810,6 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
         }
         vTaskDelay(1);
         waited_ms += portTICK_PERIOD_MS;
-        errno = ENOMEM;
     }
 
     *reply = &data_message;
@@ -827,8 +827,9 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
     }
 }
 
-// Never waits: with no datagram queued it answers 02,NO DATA at once, not after the
-// socket's 40 ms receive timeout.
+// Adds no receive wait: with no datagram queued it answers 02,NO DATA at once, not after the
+// socket's 40 ms receive timeout. Like every socket command it is queued on the worker, behind
+// the commands still running.
 void NetworkTarget :: recv_from(Message *command, Message **reply, Message **status)
 {
     *reply = &c_message_empty;
@@ -915,7 +916,10 @@ void NetworkTarget :: set_peer(Message *command, Message **reply, Message **stat
     if (ret < 0) {
         int error = errno;
         // Disconnected rather than left as it was, so that a failed SET_PEER
-        // never leaves the socket filtering on the old peer.
+        // never leaves the socket filtering on the old peer. lwIP's UDP connect only records
+        // the peer: it fails for an unbound socket with no free port, or while another
+        // connect is running, and a handle from an OPEN is neither. This is a guard; the
+        // host's kernel refuses more.
         addr.sin_family = AF_UNSPEC;
         connect(socketnr, (struct sockaddr *)&addr, sizeof(addr));
         set_receive_only(socketnr, true);
