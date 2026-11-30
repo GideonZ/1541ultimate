@@ -54,11 +54,11 @@ MUTANTS = [
      "return (command->length >= 3) && owns_socket(command->message[2]) && is_datagram_socket(command->message[2]);",
      "return (command->length >= 3) && is_datagram_socket(command->message[2]);"),
     ("M-11", "SEND_TO's port-0 check looks at the low byte only",
-     "if (any || broadcast || ((dest[4] | dest[5]) == 0)) {",
-     "if (any || broadcast || (dest[4] == 0)) {"),
-    ("M-12", "SEND_TO's broadcast check looks at the first octet only",
-     "bool broadcast = (dest[0] & dest[1] & dest[2] & dest[3]) == 0xFF;",
-     "bool broadcast = dest[0] == 0xFF;"),
+     "if (any || ((dest[4] | dest[5]) == 0)) {",
+     "if (any || (dest[4] == 0)) {"),
+    ("M-12", "SEND_TO refuses 255.255.255.255 again",
+     "    if (any || ((dest[4] | dest[5]) == 0)) {",
+     "    if (any || ((dest[0] & dest[1] & dest[2] & dest[3]) == 0xFF) || ((dest[4] | dest[5]) == 0)) {"),
     ("M-13", "SEND_TO's any-address check looks at the last octet only",
      "bool any = (dest[0] | dest[1] | dest[2] | dest[3]) == 0;",
      "bool any = dest[3] == 0;"),
@@ -68,6 +68,26 @@ MUTANTS = [
     ("M-15", "RECV_FROM accepts the no-reply bit, and so loses the datagram",
      "(command->length != 5) || (command->message[0] & CMD_IF_NO_REPLY)) {\n        *status = &c_status_invalid_params;\n        return;\n    }\n    uint8_t socketnr = command->message[2];\n    int length",
      "(command->length != 5)) {\n        *status = &c_status_invalid_params;\n        return;\n    }\n    uint8_t socketnr = command->message[2];\n    int length"),
+    ("M-17", "SET_PEER 0/0 connects with AF_INET instead of AF_UNSPEC",
+     "        // Disconnect. The socket then takes datagrams from any source on its\n"
+     "        // local port, and can send only with SEND_TO.\n        addr.sin_family = AF_UNSPEC;\n",
+     "        // Disconnect. The socket then takes datagrams from any source on its\n"
+     "        // local port, and can send only with SEND_TO.\n"),
+    ("M-18", "SEND_TO does not retry on ENOMEM",
+     "if ((ret >= 0) || (errno != ENOMEM) ||",
+     "if ((ret >= 0) || true ||"),
+    ("M-19", "SEND_TO retries on ENOMEM for ever",
+     "(cancel && *cancel) || (waited_ms >= NET_SEND_NOMEM_MS)) {",
+     "(cancel && *cancel)) {"),
+    ("M-20", "SEND_TO's retry does not stop at an abort",
+     "(cancel && *cancel) || (waited_ms >= NET_SEND_NOMEM_MS)) {",
+     "(waited_ms >= NET_SEND_NOMEM_MS)) {"),
+    ("M-21", "RECV_FROM counts the whole datagram, not what was copied, when it is cut off",
+     "    int copied = (ret > length) ? length : ret;\n    uint16_t port",
+     "    int copied = ret;\n    uint16_t port"),
+    ("M-22", "a reply that spans blocks repeats its status on the first",
+     "    *status = data_message.last_part ? read_status : &c_message_empty;\n    if (data_message.last_part) {\n        discard_read_reply();\n    }\n}\n\nvoid NetworkTarget :: discard_read_reply",
+     "    *status = read_status;\n    if (data_message.last_part) {\n        discard_read_reply();\n    }\n}\n\nvoid NetworkTarget :: discard_read_reply"),
     ("M-16", "SET_PEER takes a half-zero peer (port with no address)",
      "    if (no_address != no_port) {\n",
      "    if (false) {\n"),
@@ -80,7 +100,7 @@ def build_and_run(source_text, work):
         f.write(source_text.encode())
     # the tree's header and the mutant's source: a quoted include finds the header through -I..
     out = os.path.join(work, "out")
-    r = subprocess.run(["make", "-C", HERE, "network-target", "OUTPUT_DIR=" + out, "NETWORK_TARGET_CASE=udp-peer",
+    r = subprocess.run(["make", "-C", HERE, "network-target", "OUTPUT_DIR=" + out, "NETWORK_TARGET_CASE=udp-peer", "NETWORK_TARGET_SAN=",
                         "NETWORK_TARGET_SRC=" + path],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return r.returncode, r.stdout

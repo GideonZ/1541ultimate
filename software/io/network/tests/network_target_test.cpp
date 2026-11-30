@@ -114,6 +114,46 @@ extern "C" ssize_t __wrap_send(int fd, const void *data, size_t len, int flags)
     return __real_send(fd, data, len, flags);
 }
 
+// sendto, recvmsg and connect, which SEND_TO, RECV_FROM and SET_PEER use. They pass through, unless the test asks:
+// sendto can fail with ENOMEM as a WiFi send does; recvmsg can report the whole datagram's length as lwIP's does
+// (Linux reports what was copied, unless asked for MSG_TRUNC); connect can fail, and the family of the last one is kept.
+extern "C" ssize_t __real_sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
+extern "C" ssize_t __real_recvmsg(int, struct msghdr *, int);
+extern "C" int __real_connect(int, const struct sockaddr *, socklen_t);
+static volatile int sendto_nomem = 0;          // the next sendto() calls fail with ENOMEM
+static volatile bool sendto_nomem_forever = false;
+static volatile int sendto_refused = 0;        // sendto() calls refused so far
+static volatile bool recvmsg_full_length = false;
+static volatile int connect_fails_with = 0;    // errno of the next connect() to an AF_INET address, 0: none
+static volatile int last_connect_family = -1;
+
+extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags, const struct sockaddr *to, socklen_t tolen)
+{
+    if (sendto_nomem_forever || sendto_nomem > 0) {
+        sendto_refused++;
+        if (sendto_nomem > 0) sendto_nomem--;
+        errno = ENOMEM;
+        return -1;
+    }
+    return __real_sendto(fd, data, len, flags, to, tolen);
+}
+
+extern "C" ssize_t __wrap_recvmsg(int fd, struct msghdr *msg, int flags)
+{
+    return __real_recvmsg(fd, msg, recvmsg_full_length ? (flags | MSG_TRUNC) : flags);
+}
+
+extern "C" int __wrap_connect(int fd, const struct sockaddr *to, socklen_t len)
+{
+    last_connect_family = to->sa_family;
+    if (connect_fails_with && to->sa_family == AF_INET) {
+        errno = connect_fails_with;
+        connect_fails_with = 0;
+        return -1;
+    }
+    return __real_connect(fd, to, len);
+}
+
 static void hold_dns(bool hold)
 {
     pthread_mutex_lock(&dns_lock);
@@ -656,6 +696,8 @@ struct Reply {
     Message *status;
     std::vector<uint8_t> data;          // every block, joined
     int blocks;
+    std::vector<int> block_sizes;       // the length of each block
+    std::vector<int> status_sizes;      // the length of the status that came with each block
     bool ok;
 };
 
@@ -665,6 +707,8 @@ static Reply collect(Message *reply, Message *status)
     r.ok = true;
     r.blocks = 1;
     r.data.assign(reply->message, reply->message + reply->length);
+    r.block_sizes.push_back(reply->length);
+    r.status_sizes.push_back(status->length);
     bool last = reply->last_part;
     r.status = status;
     while (!last) {
@@ -672,17 +716,19 @@ static Reply collect(Message *reply, Message *status)
         target()->get_more_data(&more, &more_status);
         r.data.insert(r.data.end(), more->message, more->message + more->length);
         r.blocks++;
+        r.block_sizes.push_back(more->length);
+        r.status_sizes.push_back(more_status->length);
         last = more->last_part;
         r.status = more_status;
     }
     return r;
 }
 
-static Reply transact(const std::vector<uint8_t> &c)
+static Reply transact(const std::vector<uint8_t> &c, int ms = 5000)
 {
     Message *reply, *status;
     Reply r;
-    r.ok = run(c.data(), c.size(), &reply, &status);
+    r.ok = run(c.data(), c.size(), &reply, &status, ms);
     if (!r.ok) {
         r.status = &c_message_empty;
         r.blocks = 0;
@@ -788,6 +834,7 @@ static void test_udp_peer(void)
     }
     CHECK(tcp >= 0 && u >= 0, "udp peer: open");
 
+    recvmsg_full_length = true;         // lwIP's recvmsg, which reports the whole datagram
     // Refusals. The handle is checked first, and nothing reaches the network.
     std::vector<uint8_t> x = { 'x' };
     CHECK(is_status(transact(loopback_to(UDP_SEND_TO, 0x7F, a_port, x)), R81), "send_to: a handle never opened");
@@ -796,7 +843,6 @@ static void test_udp_peer(void)
     CHECK(is_status(transact({ 3, UDP_SEND_TO }), R81), "send_to: no handle");
     CHECK(is_status(transact(loopback_to(UDP_SEND_TO, u, a_port, pattern(UDP_SEND_TO_MAX + 1))), R81), "send_to: past the command block");
     CHECK(is_status(transact(udp_cmd(UDP_SEND_TO, u, { 0, 0, 0, 0, 1, 0 }, x)), R82), "send_to: 0.0.0.0");
-    CHECK(is_status(transact(udp_cmd(UDP_SEND_TO, u, { 255, 255, 255, 255, 1, 0 }, x)), R82), "send_to: broadcast");
     CHECK(is_status(transact(udp_cmd(UDP_SEND_TO, u, { 127, 0, 0, 1, 0, 0 }, x)), R82), "send_to: port 0");
     CHECK(is_status(transact(udp_cmd(UDP_SEND_TO, 0x7F, { 0, 0, 0, 0, 0, 0 }, x)), R81), "send_to: the handle comes before the range");
     CHECK(is_status(transact(recv_from_cmd(0x7F, 100)), R81), "recv_from: a handle never opened");
@@ -826,8 +872,10 @@ static void test_udp_peer(void)
     close(fw);
 
     // SET_PEER with no address and no port disconnects: the reply is the handle and the local port.
+    last_connect_family = -1;
     Reply r = transact(udp_cmd(UDP_SET_PEER, u, { 0, 0, 0, 0, 0, 0 }));
     CHECK(is_status(r, OK) && r.data.size() == 3 && r.data[0] == u, "set_peer: disconnect");
+    CHECK(last_connect_family == AF_UNSPEC, "set_peer: disconnect connected with family %d, not AF_UNSPEC", last_connect_family);
     uint16_t local = r.data.size() == 3 ? (r.data[1] | (r.data[2] << 8)) : 0;
     CHECK(local != 0, "set_peer: the local port");
     // With no peer, WRITE has nowhere to go; SEND_TO names it.
@@ -879,11 +927,53 @@ static void test_udp_peer(void)
     usleep(20000);
     CHECK(recv(a, got, sizeof(got), MSG_DONTWAIT) == 0 && recv(a, got, sizeof(got), MSG_DONTWAIT) == UDP_SEND_TO_MAX, "send_to: empty, then largest, arrive");
 
+    // A link with no free buffer: SEND_TO tries again a tick at a time, as WRITE does, and the datagram goes once.
+    std::vector<uint8_t> sent = pattern(100, 6);
+    sendto_nomem = 30;
+    long t0 = now_ms();
+    r = transact(loopback_to(UDP_SEND_TO, u, a_port, sent));
+    long took = now_ms() - t0;
+    CHECK(is_status(r, OK) && r.data == std::vector<uint8_t>({ 100, 0 }), "send_to: a short shortage gave %.*s", r.status->length, r.status->message);
+    usleep(20000);
+    CHECK(recv(a, got, sizeof(got), MSG_DONTWAIT) == 100 && recv(a, got, sizeof(got), MSG_DONTWAIT) < 0, "send_to: the datagram did not go exactly once");
+    printf("info send_to nomem: a 30-tick shortage took %ld ms\n", took);
+    sendto_nomem_forever = true;               // a shortage that does not end: the error after NET_SEND_NOMEM_MS
+    sendto_refused = 0;
+    t0 = now_ms();
+    r = transact(loopback_to(UDP_SEND_TO, u, a_port, sent), 10000);
+    took = now_ms() - t0;
+    sendto_nomem_forever = false;
+    CHECK(is_status(r, errno_text("12,SEND ERROR: ", ENOMEM)) && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "send_to: a lasting shortage gave %.*s",
+          r.status->length, r.status->message);
+    int ticks = NET_SEND_NOMEM_MS / portTICK_PERIOD_MS;
+    CHECK(sendto_refused >= ticks && sendto_refused <= ticks + 2, "send_to: %d tries before giving up, the limit is %d ticks", sendto_refused, ticks);
+    CHECK(took >= NET_SEND_NOMEM_MS - 50 && took < 4 * NET_SEND_NOMEM_MS, "send_to: gave up after %ld ms, the limit is %d", took, NET_SEND_NOMEM_MS);
+    sendto_nomem_forever = true;               // an abort while it retries ends the retry
+    {
+        std::vector<uint8_t> cmd = loopback_to(UDP_SEND_TO, u, a_port, sent);
+        Message command = { (int)cmd.size(), true, cmd.data() };
+        Message *reply, *status;
+        deferred = false;
+        target()->parse_command(&command, &reply, &status);
+        usleep(200000);
+        t0 = now_ms();
+        target()->abort(0);
+        const uint8_t close_other[] = { 3, 0x09, 200 };
+        bool answered = run(close_other, 3, &reply, &status, 2000);
+        took = now_ms() - t0;
+        sendto_nomem_forever = false;
+        CHECK(answered && took < NET_SEND_NOMEM_MS / 4, "send_to: the next command after an abort took %ld ms, the retry runs for %d", took, NET_SEND_NOMEM_MS);
+    }
+    usleep(20000);
+    CHECK(recv(a, got, sizeof(got), MSG_DONTWAIT) < 0, "send_to: a datagram went though every try failed");
+
     // Addresses and ports that only look like the refused ones are sent to: a port with a low byte of 0, and a first octet of 255.
     r = transact(loopback_to(UDP_SEND_TO, u, 0x0100, x));
     CHECK(is_status(r, OK), "send_to: port 256 gave %.*s", r.status->length, r.status->message);
     r = transact(udp_cmd(UDP_SEND_TO, u, { 255, 0, 0, 1, 9, 0 }, x));
     CHECK(!is_status(r, R82) && !is_status(r, R81), "send_to: 255.0.0.1 gave %.*s", r.status->length, r.status->message);
+    r = transact(udp_cmd(UDP_SEND_TO, u, { 255, 255, 255, 255, 9, 0 }, x));   // not refused: Linux answers EACCES, lwIP sends
+    CHECK(!is_status(r, R82) && !is_status(r, R81), "send_to: 255.255.255.255 gave %.*s", r.status->length, r.status->message);
     r = transact(udp_cmd(UDP_SEND_TO, u, { 0, 0, 0, 1, 9, 0 }, x));
     CHECK(!is_status(r, R82) && !is_status(r, R81), "send_to: 0.0.0.1 gave %.*s", r.status->length, r.status->message);
     r = transact(udp_cmd(UDP_SEND_TO, u, { 10, 0, 0, 0, 9, 0 }, x));
@@ -892,7 +982,7 @@ static void test_udp_peer(void)
     // RECV_FROM never waits: nothing queued answers at once, with 02 as a timeout does.
     long start = now_ms();
     r = transact(recv_from_cmd(u, 100));
-    long took = now_ms() - start;
+    took = now_ms() - start;
     CHECK(status_starts(r, "02,NO DATA") && r.data == std::vector<uint8_t>({ 0xFF, 0xFF }), "empty: %.*s", r.status->length, r.status->message);
     CHECK(took < 25, "recv_from: an empty socket took %ld ms, the socket's own wait is 40", took);
     // data that is there is returned
@@ -907,10 +997,14 @@ static void test_udp_peer(void)
     r = transact(recv_from_cmd(u, 1472));
     CHECK(is_status(r, OK) && r.blocks == 2 && r.data.size() == 8 + 1472 && r.data[0] == (1472 & 0xFF) && r.data[1] == (1472 >> 8) &&
           !memcmp(r.data.data() + 8, pattern(1472, 3).data(), 1472), "recv_from: 1472 bytes in %d blocks", r.blocks);
+    CHECK(r.block_sizes == std::vector<int>({ 895, 585 }), "recv_from: blocks of %d and %d bytes, not 895 and 585",
+          r.block_sizes.size() > 0 ? r.block_sizes[0] : -1, r.block_sizes.size() > 1 ? r.block_sizes[1] : -1);
+    CHECK(r.status_sizes == std::vector<int>({ 0, 5 }), "recv_from: the status came with the blocks as %d and %d bytes, once, on the last",
+          r.status_sizes.size() > 0 ? r.status_sizes[0] : -1, r.status_sizes.size() > 1 ? r.status_sizes[1] : -1);
     udp_send_from(a, local, pattern(1200, 4));
     usleep(20000);
     r = transact(recv_from_cmd(u, 1000));
-    CHECK(status_starts(r, "04,DATAGRAM TRUNCATED: ") && r.data.size() == 8 + 1000 && r.data[0] == (1000 & 0xFF), "recv_from: a truncated datagram");
+    CHECK(is_status(r, "04,DATAGRAM TRUNCATED: 1200") && r.data.size() == 8 + 1000 && r.data[0] == (1000 & 0xFF) && r.data[1] == (1000 >> 8), "recv_from: a truncated datagram: %.*s", r.status->length, r.status->message);
 
     // SET_PEER to A: only A's datagrams are taken from then on, and WRITE goes to A.
     r = transact(udp_cmd(UDP_SET_PEER, u, { 127, 0, 0, 1, (uint8_t)(a_port & 0xFF), (uint8_t)(a_port >> 8) }));
@@ -926,8 +1020,11 @@ static void test_udp_peer(void)
     CHECK(recv(a, got, sizeof(got), MSG_DONTWAIT) == 1, "write after a connect did not reach the peer");
 
     // A SET_PEER the stack refuses leaves the socket disconnected, taking datagrams from any source.
-    r = transact(udp_cmd(UDP_SET_PEER, u, { 255, 255, 255, 255, 9, 0 }));
-    CHECK(status_starts(r, "11,ERROR ON CONNECT: ") && r.data.empty(), "set_peer: a refused connect gave %.*s", r.status->length, r.status->message);
+    last_connect_family = -1;
+    connect_fails_with = EHOSTUNREACH;
+    r = transact(udp_cmd(UDP_SET_PEER, u, { 127, 0, 0, 1, (uint8_t)(a_port & 0xFF), (uint8_t)(a_port >> 8) }));
+    CHECK(is_status(r, errno_text("11,ERROR ON CONNECT: ", EHOSTUNREACH)) && r.data.empty(), "set_peer: a refused connect gave %.*s", r.status->length, r.status->message);
+    CHECK(last_connect_family == AF_UNSPEC, "set_peer: after a refused connect the socket was not disconnected (family %d)", last_connect_family);
     udp_send_from(b, local, { 'b' });
     usleep(20000);
     r = transact(recv_from_cmd(u, 100));
@@ -937,6 +1034,7 @@ static void test_udp_peer(void)
     target()->c64_reset();
     r = transact(recv_from_cmd(u, 100));
     CHECK(is_status(r, R81), "recv_from after a reset: %.*s", r.status->length, r.status->message);
+    recvmsg_full_length = false;
     close(a);
     close(b);
     peer_stop(&tcp_peer);
