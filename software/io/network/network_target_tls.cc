@@ -53,7 +53,6 @@ extern Message c_status_no_entropy; // network_target.cc: GET_RANDOM answers the
 #define TLS_OPEN_RPC_MS       5000
 #define TLS_STATS_RPC_MS      1000
 #define TLS_CLOSE_ALL_RPC_MS  500
-#define TLS_READ_WAIT_MS      40
 #define TLS_READ_BUDGET_STEPS 8
 #define TLS_READ_BUDGET_MS    250
 #define TLS_READ_TOTAL_MS     10000
@@ -1378,16 +1377,9 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
             }
             bool draining = e->rx_err || e->rx_fin;
             if ((e->held_len == 0) && !e->module_more && !draining) {
-                // Nothing to feed, and the module had nothing more to say.
-                uint32_t until = earlier(earlier(tick_after(TLS_READ_WAIT_MS), budget_end), deadline);
-                bool ready = false;
-                while (!ready && !reached(until) && !reset_now()) {
-                    ready = tls_wait(e->socketnr, false, until);
-                }
-                if (!ready) {
-                    break;
-                }
-                continue;
+                // Nothing to feed, and the module had nothing more to say: answer at once. The C64 is held for
+                // the whole command, so it does not wait for more; a program that wants to wait polls.
+                break;
             }
             if ((steps >= TLS_READ_BUDGET_STEPS) || reached(budget_end) || reached(deadline)) {
                 break;
