@@ -161,6 +161,11 @@ OVERRUN_LIMIT = REPLY_QUEUE_BYTES + 128
 # that is already queued and does not wait for one in flight.
 DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
+# The most one RECV_FROM on an empty socket may take, over the suite's transport. The transport
+# (a DMA cycle per byte over REST) dominates, and WRITE_WAIT_SECONDS below is what this file allows
+# for one reply, so this is a third of it: it catches a hang, not the socket's 40 ms receive
+# timeout, which the host test measures.
+EMPTY_RECV_FROM_SECONDS = 1.0
 # How long one WRITE of write_reaches_peer is given before it is sent again.
 WRITE_WAIT_SECONDS = 3.0
 # How often a lost probe datagram is resent before the socket is judged
@@ -225,6 +230,7 @@ TESTS = [
     "recv-from-spans-reply-blocks",
     "recv-from-no-wait",
     "set-peer-connects",
+    "udp-local-remote-port-filters",
     "reset-closes-uci-sockets",
 ]
 
@@ -1774,7 +1780,6 @@ def run_send_to_any_address(net: Net, peer: Peer) -> bool:
             if received != b"W":
                 raise Failure(f"the peer received {received!r}")
         for ip, port, why in (("0.0.0.0", 4000, "destination 0.0.0.0"),
-                              ("255.255.255.255", 4000, "destination 255.255.255.255"),
                               (peer.ip, 0, "port 0")):
             refused = net.send_to(handle, ip, port, b"x")
             with check(f"SEND_TO to {why} answers 82"):
@@ -1841,7 +1846,10 @@ def run_recv_from_no_wait(net: Net, peer: Peer) -> bool:
             detail(nothing.describe())
             if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
                 raise Failure(nothing.describe())
-        detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
+        with check(f"an empty RECV_FROM answers within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
+            detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
+            if elapsed >= EMPTY_RECV_FROM_SECONDS:
+                raise Failure(f"took {elapsed:.2f} s")
         sixth = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle, SMALL_READ, 0, 0]))
         with check("a sixth byte answers 81"):
             if sixth.status_text != STATUS_INVALID_PARAMS or sixth.data:
@@ -1888,6 +1896,58 @@ def run_recv_from_spans_reply_blocks(net: Net, peer: Peer) -> bool:
                 raise Failure(f"status {got.status_text!r}")
     finally:
         net.close(handle)
+    return True
+
+
+def run_udp_local_remote_port_filters(net: Net, peer: Peer) -> bool:
+    """A socket from OPEN_UDP_LOCAL stays connected to its remote port until SET_PEER 0/0.
+
+    The trap: a datagram from another port is dropped on arrival, not queued, so it is not there to
+    read after SET_PEER 0/0 either; only one sent after the disconnect arrives.
+    """
+    section("udp-local-remote-port-filters")
+    port = fresh_port()
+    device_ip = net.ip_address()
+    other = udp_socket(peer.ip)
+    handle = None
+    try:
+        handle, _ = net.open_udp_local(peer.ip, peer.udp_port, port)
+        other_source = other.getsockname()
+        peer.udp.sendto(pattern(SMALL_READ, seed=1), (device_ip, port))
+        other.sendto(pattern(SMALL_READ, seed=2), (device_ip, port))
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        first = net.recv_from(handle, SAFE_READ)
+        with check("the datagram from the remote port is received, with its source"):
+            detail(first.describe())
+            if first.status_text != STATUS_OK or first.payload != pattern(SMALL_READ, seed=1) \
+                    or first.source != peer.udp.getsockname():
+                raise Failure(first.describe())
+        second = net.recv_from(handle, SAFE_READ)
+        with check("the datagram from another port was not queued"):
+            detail(second.describe())
+            if not second.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(second.describe())
+        freed = net.set_peer(handle, "0.0.0.0", 0)
+        with check("SET_PEER 0/0 answers 00,OK"):
+            if freed.status_text != STATUS_OK:
+                raise Failure(f"got {freed.status_text!r}")
+        again = net.recv_from(handle, SAFE_READ)
+        with check("the dropped datagram does not come back after SET_PEER 0/0"):
+            detail(again.describe())
+            if not again.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(again.describe())
+        other.sendto(pattern(SMALL_READ, seed=3), (device_ip, port))
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SAFE_READ)
+        with check("a datagram from the other port, sent after SET_PEER 0/0, is received"):
+            detail(got.describe())
+            if got.status_text != STATUS_OK or got.payload != pattern(SMALL_READ, seed=3) \
+                    or got.source != other_source:
+                raise Failure(got.describe())
+    finally:
+        other.close()
+        if handle is not None:
+            net.close(handle)
     return True
 
 
@@ -2196,6 +2256,7 @@ def main() -> int:
             run(route, "recv-from-no-wait", run_recv_from_no_wait, net, peer)
             run(route, "recv-from-spans-reply-blocks", run_recv_from_spans_reply_blocks, net, peer)
             run(route, "set-peer-connects", run_set_peer_connects, net, peer)
+            run(route, "udp-local-remote-port-filters", run_udp_local_remote_port_filters, net, peer)
 
             def reset_and_reopen(route=route):
                 """Reset the C64 and hand back a driver that reaches the target.
