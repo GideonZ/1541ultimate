@@ -40,6 +40,12 @@ drained one DMA cycle per byte, so the size of the payload is the cost of the
 suite, and every property under test is visible at 64 bytes as clearly as at
 894.
 
+The UDP commands SEND_TO ($27), RECV_FROM ($28) and SET_PEER ($29) are
+checked the same way: a second host socket is the second address
+or source, and SEND_TO's own probe datagram tells this host where the device
+sends from. On firmware without them, udp-primitives-probe reports 21 and
+the scenarios that use them fail.
+
 Supported on any Ultimate whose FPGA provides the command interface. The suite
 enables the "Command Interface" setting and restores it on exit.
 """
@@ -83,6 +89,9 @@ NET_CMD_CLOSE_SOCKET = 0x09
 NET_CMD_OPEN_UDP_LOCAL = 0x0A
 NET_CMD_READ_SOCKET = 0x10
 NET_CMD_WRITE_SOCKET = 0x11
+NET_CMD_SEND_TO = 0x27
+NET_CMD_RECV_FROM = 0x28
+NET_CMD_SET_PEER = 0x29
 
 STATUS_OK = b"00,OK"
 STATUS_OUT_OF_RANGE = b"82,PARAMETER(S) OUT OF RANGE"
@@ -93,6 +102,7 @@ STATUS_PORT_IN_USE = b"89,PORT IN USE"
 # 121 is newlib's EDESTADDRREQ; lwIP uses the C library errno.
 STATUS_SEND_ERROR_DESTINATION_REQUIRED = b"12,SEND ERROR: 121"
 STATUS_UNKNOWN_COMMAND = b"21,UNKNOWN COMMAND"
+STATUS_SEND_ERROR_PREFIX = b"12,SEND ERROR"
 # Not in the network target document, but what the firmware answers when
 # lwip_recv returns -1. The number is the errno: 9 is EBADF for a handle that
 # was never opened, 11 is EAGAIN for an open socket with nothing pending.
@@ -173,6 +183,17 @@ EXHAUSTION_ATTEMPTS = 17
 REFUSED_OPENS = 20
 EPHEMERAL_PORT_MIN = 49152
 
+# RECV_FROM's reply starts with eight bytes: the count, the source address and
+# the source port. That leaves this much payload in the first block.
+RECV_FROM_HEADER = 8
+RECV_FROM_FIRST_BLOCK = MAX_BLOCK_BYTES - RECV_FROM_HEADER
+
+# The capability probe for $27-$29: SEND_TO on handle $FF, which is never owned.
+# Firmware with the commands answers 81 for the handle; firmware without them
+# answers 21.
+UDP_PRIMITIVES_PROBE = bytes([TARGET_NETWORK, NET_CMD_SEND_TO, 0xFF, 0, 0, 0, 0, 0, 0])
+
+
 # The two ways of reaching the registers, described at the top of this file.
 ROUTES = ["rest", "native"]
 
@@ -198,8 +219,17 @@ TESTS = [
     "udp-local-support-probe",
     "udp-local-pcb-exhaustion",
     "udp-local-reset-frees-port",
+    "udp-primitives-probe",
+    "send-to-any-address",
+    "recv-from-any-source",
+    "recv-from-spans-reply-blocks",
+    "recv-from-no-wait",
+    "set-peer-connects",
     "reset-closes-uci-sockets",
 ]
+
+# The scenarios that need no network peer.
+NO_PEER = {"read-length-limit", "udp-primitives-probe"}
 
 
 def pattern(size: int, seed: int = 0) -> bytes:
@@ -261,6 +291,26 @@ class ReadResult:
                 f", blocks {self.block_lengths}"
                 f", status {self.status_text!r}"
                 + (f", overrun {self.overrun.hex(' ')}" if self.overrun else ""))
+
+
+class RecvFrom:
+    """One RECV_FROM: the count, the source, the payload, over however many blocks."""
+
+    def __init__(self, transaction) -> None:
+        self.reply = transaction.data
+        self.status_text = transaction.status_text
+        self.block_lengths = [len(b.data) for b in transaction.blocks]
+        self.count = None
+        self.source = None
+        self.payload = b""
+        if len(self.reply) >= RECV_FROM_HEADER:
+            self.count = int.from_bytes(self.reply[:2], "little")
+            self.source = (socket.inet_ntoa(self.reply[2:6]), int.from_bytes(self.reply[6:8], "little"))
+            self.payload = self.reply[RECV_FROM_HEADER:]
+
+    def describe(self) -> str:
+        return (f"reply {len(self.reply)} bytes, count {self.count}, source {self.source}, "
+                f"blocks {self.block_lengths}, status {self.status_text!r}")
 
 
 def describe_mismatch(actual: bytes, expected: bytes) -> str:
@@ -362,6 +412,35 @@ class Net:
 
     def close(self, handle: int):
         return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_CLOSE_SOCKET, handle]))
+
+    def send_to(self, handle: int, ip: str, port: int, payload: bytes):
+        return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SEND_TO, handle])
+                                 + socket.inet_aton(ip) + port.to_bytes(2, "little") + payload)
+
+    def recv_from(self, handle: int, maxlen: int, single_part: bool = True,
+                  option=None) -> "RecvFrom":
+        """One RECV_FROM. `option` is the sixth byte: 0 answers at once on an empty socket."""
+        command = bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle,
+                         maxlen & 0xFF, (maxlen >> 8) & 0xFF])
+        if option is not None:
+            command += bytes([option])
+        return RecvFrom(self.uci.transact(command, single_part=single_part))
+
+    def set_peer(self, handle: int, ip: str, port: int):
+        return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SET_PEER, handle])
+                                 + socket.inet_aton(ip) + port.to_bytes(2, "little"))
+
+    def open_receive_only(self) -> tuple[int, int]:
+        """A UDP handle that takes datagrams from any source: OPEN_UDP, then SET_PEER 0/0.
+
+        Returns the handle and its local port.
+        """
+        handle = self.open_udp("0.0.0.0", 1)
+        result = self.set_peer(handle, "0.0.0.0", 0)
+        if result.status_text != STATUS_OK or len(result.data) != 3 or result.data[0] != handle:
+            self.close(handle)
+            raise Failure(f"SET_PEER 0/0 answered {result.status_text!r} with reply {result.data!r}")
+        return handle, int.from_bytes(result.data[1:3], "little")
 
     def largest_accepted_length(self) -> int:
         """The largest length READ_SOCKET accepts, found by bisection.
@@ -1614,6 +1693,251 @@ def run_udp_local_reset_frees_port(net: Net, peer: Peer, reset) -> bool:
     return True
 
 
+def udp_socket(bind_ip: str) -> socket.socket:
+    """A second host-side UDP endpoint, so a scenario has two sources or two destinations."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((bind_ip, 0))
+    sock.settimeout(PEER_TIMEOUT_SECONDS)
+    return sock
+
+
+def device_address(net: Net, handle: int, peer: Peer) -> tuple[str, int]:
+    """Where the device's handle sends from, as the peer sees it: SEND_TO a probe and look."""
+    peer.udp.setblocking(False)
+    try:
+        while True:
+            peer.udp.recvfrom(2048)
+    except OSError:
+        pass
+    finally:
+        peer.udp.setblocking(True)
+    for attempt in range(PROBE_ATTEMPTS):
+        sent = net.send_to(handle, peer.ip, peer.udp_port, b"PROBE")
+        if sent.status_text != STATUS_OK:
+            raise Failure(f"SEND_TO answered {sent.status_text!r}")
+        peer.udp.settimeout(PEER_TIMEOUT_SECONDS)
+        try:
+            _, address = peer.udp.recvfrom(2048)
+        except TimeoutError:
+            detail(f"probe datagram {attempt + 1} of {PROBE_ATTEMPTS} did not arrive")
+            continue
+        return address
+    raise Failure(f"no probe datagram arrived from handle {handle} in {PROBE_ATTEMPTS} attempts")
+
+
+def run_udp_primitives_probe(net: Net) -> bool:
+    """SEND_TO on handle $FF is the probe for $27-$29: 81 with them, 21 without."""
+    section("udp-primitives-probe")
+    result = net.uci.transact(UDP_PRIMITIVES_PROBE)
+    with check("SEND_TO on handle $FF answers 81, so the UDP commands are present"):
+        detail(f"probe: {result.status_text!r}, reply {result.data!r}")
+        if result.status_text == STATUS_UNKNOWN_COMMAND:
+            raise Failure("21,UNKNOWN COMMAND: this firmware has no SEND_TO")
+        if result.status_text != STATUS_INVALID_PARAMS or result.data:
+            raise Failure(f"expected {STATUS_INVALID_PARAMS!r} and no reply, got {result.status_text!r} "
+                          f"with {result.data!r}")
+    for command in (NET_CMD_RECV_FROM, NET_CMD_SET_PEER):
+        name = "RECV_FROM" if command == NET_CMD_RECV_FROM else "SET_PEER"
+        other = net.uci.transact(bytes([TARGET_NETWORK, command, NEVER_OPENED, 0, 0, 0, 0, 0, 0])
+                                 if command == NET_CMD_SET_PEER
+                                 else bytes([TARGET_NETWORK, command, NEVER_OPENED, 64, 0]))
+        with check(f"{name} on a handle that was never opened answers 81"):
+            if other.status_text != STATUS_INVALID_PARAMS or other.data:
+                raise Failure(f"got {other.status_text!r} with {other.data!r}")
+    return True
+
+
+def run_send_to_any_address(net: Net, peer: Peer) -> bool:
+    """SEND_TO reaches an address the socket is not connected to, and leaves the connection alone."""
+    section("send-to-any-address")
+    other = udp_socket(peer.ip)
+    handle = net.open_udp(peer.ip, peer.udp_port)
+    try:
+        source = peer.learn_udp_peer(net, handle)
+        payload = pattern(BIG_DATAGRAM, seed=5)
+        sent = net.send_to(handle, peer.ip, other.getsockname()[1], payload)
+        with check("SEND_TO answers the byte count and OK"):
+            detail(f"send_to: {sent.status_text!r}, reply {sent.data!r}")
+            if sent.status_text != STATUS_OK or sent.data != len(payload).to_bytes(2, "little"):
+                raise Failure(f"got {sent.status_text!r} with {sent.data!r}")
+        with check("the datagram reaches the second address, from the handle's own port"):
+            try:
+                received, address = other.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("nothing arrived") from None
+            if received != payload or address != source:
+                raise Failure(f"got {len(received)} bytes from {address}, expected "
+                              f"{len(payload)} from {source}")
+        with check("WRITE still goes to the connected peer"):
+            net.write(handle, b"W")
+            try:
+                received, _ = peer.udp.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("the WRITE never reached the peer") from None
+            if received != b"W":
+                raise Failure(f"the peer received {received!r}")
+        for ip, port, why in (("0.0.0.0", 4000, "destination 0.0.0.0"),
+                              ("255.255.255.255", 4000, "destination 255.255.255.255"),
+                              (peer.ip, 0, "port 0")):
+            refused = net.send_to(handle, ip, port, b"x")
+            with check(f"SEND_TO to {why} answers 82"):
+                if refused.status_text != STATUS_OUT_OF_RANGE:
+                    raise Failure(f"got {refused.status_text!r}")
+        refused = net.send_to(NEVER_OPENED, peer.ip, peer.udp_port, b"x")
+        with check("SEND_TO on a handle that was never opened answers 81"):
+            if refused.status_text != STATUS_INVALID_PARAMS:
+                raise Failure(f"got {refused.status_text!r}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
+def run_recv_from_any_source(net: Net, peer: Peer) -> bool:
+    """After SET_PEER 0/0 a handle takes datagrams from any source, and RECV_FROM says which."""
+    section("recv-from-any-source")
+    other = udp_socket(peer.ip)
+    handle, local_port = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        with check("SET_PEER reports the local port the device sends from"):
+            detail(f"SET_PEER local port {local_port}, the peer saw {device}")
+            if device[1] != local_port:
+                raise Failure(f"SET_PEER said {local_port}, datagrams come from {device[1]}")
+        nothing = net.recv_from(handle, SMALL_READ)
+        with check("no data is FF FF alone, with 02,NO DATA"):
+            detail(nothing.describe())
+            if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(nothing.describe())
+        senders = [(peer.udp, pattern(SMALL_READ, seed=1)), (other, pattern(SMALL_READ // 2, seed=2))]
+        for sock, payload in senders:
+            sock.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        for sock, payload in senders:
+            got = net.recv_from(handle, SAFE_READ)
+            with check(f"the datagram from {sock.getsockname()} arrives with its source"):
+                detail(got.describe())
+                if (got.status_text != STATUS_OK or got.count != len(payload) or got.payload != payload
+                        or got.source != sock.getsockname()):
+                    raise Failure(got.describe())
+        refused = net.write(handle, b"W")
+        with check("WRITE on the disconnected handle is refused with FF FF and 12"):
+            detail(f"write: {refused.status_text!r}, reply {refused.data!r}")
+            if refused.data != b"\xff\xff" or not refused.status_text.startswith(STATUS_SEND_ERROR_PREFIX):
+                raise Failure(f"got {refused.status_text!r} with {refused.data!r}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
+def run_recv_from_no_wait(net: Net, peer: Peer) -> bool:
+    """RECV_FROM's sixth byte: 0 answers at once on an empty socket, any other value is reserved."""
+    section("recv-from-no-wait")
+    handle, _ = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        nothing = net.recv_from(handle, SMALL_READ, option=0)
+        with check("no-wait on an empty socket is FF FF alone, with 02,NO DATA"):
+            detail(nothing.describe())
+            if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(nothing.describe())
+        reserved = net.recv_from(handle, SMALL_READ, option=1)
+        with check("an option byte other than 0 answers 82"):
+            detail(reserved.describe())
+            if reserved.status_text != STATUS_OUT_OF_RANGE or reserved.reply:
+                raise Failure(reserved.describe())
+        payload = pattern(SMALL_READ, seed=9)
+        peer.udp.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SAFE_READ, option=0)
+        with check("no-wait takes a datagram that is already queued, with its source"):
+            detail(got.describe())
+            if (got.status_text != STATUS_OK or got.payload != payload
+                    or got.source != peer.udp.getsockname()):
+                raise Failure(got.describe())
+        again = net.recv_from(handle, SAFE_READ, option=0)
+        with check("the datagram was taken once"):
+            detail(again.describe())
+            if not again.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(again.describe())
+    finally:
+        net.close(handle)
+    return True
+
+
+def run_recv_from_spans_reply_blocks(net: Net, peer: Peer) -> bool:
+    """A 1472-byte datagram: 8 header bytes and 887 payload bytes in the first block, 585 in the second."""
+    section("recv-from-spans-reply-blocks")
+    handle, _ = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        payload = pattern(UNFRAGMENTED_MAX, seed=7)
+        peer.udp.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, UNFRAGMENTED_MAX, single_part=False)
+        with check("the reply is two blocks, 895 and 585 bytes, with the whole datagram"):
+            detail(got.describe())
+            expected = [MAX_BLOCK_BYTES, UNFRAGMENTED_MAX - RECV_FROM_FIRST_BLOCK]
+            if got.block_lengths != expected:
+                raise Failure(f"blocks {got.block_lengths}, expected {expected}")
+            if got.count != len(payload) or got.source != peer.udp.getsockname():
+                raise Failure(got.describe())
+            if got.payload != payload:
+                raise Failure(describe_mismatch(got.payload, payload))
+            if got.status_text != STATUS_OK:
+                raise Failure(f"status {got.status_text!r}")
+    finally:
+        net.close(handle)
+    return True
+
+
+def run_set_peer_connects(net: Net, peer: Peer) -> bool:
+    """SET_PEER to an address connects: WRITE works again, and only that peer's datagrams arrive."""
+    section("set-peer-connects")
+    other = udp_socket(peer.ip)
+    handle, local_port = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        net.drain_socket(handle)
+        mixed = [net.set_peer(handle, "0.0.0.0", 5000), net.set_peer(handle, peer.ip, 0)]
+        with check("SET_PEER with only one of address and port zero answers 82"):
+            if any(m.status_text != STATUS_OUT_OF_RANGE for m in mixed):
+                raise Failure(f"got {[m.status_text for m in mixed]!r}")
+        other_ip, other_port = other.getsockname()
+        connected = net.set_peer(handle, other_ip, other_port)
+        with check("SET_PEER answers the handle and the same local port"):
+            detail(f"set_peer: {connected.status_text!r}, reply {connected.data!r}")
+            if (connected.status_text != STATUS_OK
+                    or connected.data != bytes([handle]) + local_port.to_bytes(2, "little")):
+                raise Failure(f"got {connected.status_text!r} with {connected.data!r}")
+        with check("WRITE now reaches the new peer"):
+            written = net.write(handle, b"CONNECTED")
+            if written.status_text != STATUS_OK:
+                raise Failure(f"WRITE answered {written.status_text!r}")
+            try:
+                received, _ = other.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("nothing arrived") from None
+            if received != b"CONNECTED":
+                raise Failure(f"received {received!r}")
+        peer.udp.sendto(b"FILTERED", device)
+        other.sendto(b"PEER", device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SMALL_READ)
+        with check("only the connected peer's datagram arrives"):
+            detail(got.describe())
+            if got.payload != b"PEER" or got.source != (other_ip, other_port):
+                raise Failure(got.describe())
+            after = net.recv_from(handle, SMALL_READ)
+            if after.reply != b"\xff\xff":
+                raise Failure(f"a second datagram arrived: {after.describe()}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
 def close_quietly(net: Net, handles: list[int]) -> None:
     """Close every handle a scenario opened; an error means it was already gone."""
     for handle in handles:
@@ -1792,7 +2116,7 @@ def main() -> int:
             return 0
 
         needs_peer = [name for name in TESTS
-                      if name != "read-length-limit" and name in selected]
+                      if name not in NO_PEER and name in selected]
         if needs_peer:
             check_start("this host can act as the device's network peer")
             try:
@@ -1850,6 +2174,7 @@ def main() -> int:
                 detail(identity.data.decode("latin-1"))
 
             run(route, "read-length-limit", run_read_length_limit, net)
+            run(route, "udp-primitives-probe", run_udp_primitives_probe, net)
             if peer is None:
                 for name in needs_peer:
                     results.setdefault(f"{name} [{route}]", None)
@@ -1867,6 +2192,11 @@ def main() -> int:
                 run_empty_datagram_keeps_udp_open, net, peer)
             run(route, "multi-block-state-does-not-leak",
                 run_multi_block_state_does_not_leak, net, peer)
+            run(route, "send-to-any-address", run_send_to_any_address, net, peer)
+            run(route, "recv-from-any-source", run_recv_from_any_source, net, peer)
+            run(route, "recv-from-no-wait", run_recv_from_no_wait, net, peer)
+            run(route, "recv-from-spans-reply-blocks", run_recv_from_spans_reply_blocks, net, peer)
+            run(route, "set-peer-connects", run_set_peer_connects, net, peer)
 
             def reset_and_reopen(route=route):
                 """Reset the C64 and hand back a driver that reaches the target.
