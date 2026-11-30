@@ -801,11 +801,12 @@ void NetworkTarget :: send_to(Message *command, Message **reply, Message **statu
     // the link (ENOMEM) it is tried again a tick later, as WRITE does, for at most
     // NET_SEND_NOMEM_MS, and stops at an abort.
     uint8_t socketnr = command->message[2];
+    SliceWait wait(cancel, 0);
     int ret, waited_ms = 0;
     while (1) {
         ret = lwip_sendto(socketnr, &command->message[NET_SEND_TO_HEADER], command->length - NET_SEND_TO_HEADER, 0,
                           (struct sockaddr *)&addr, sizeof(addr));
-        if ((ret >= 0) || (errno != ENOMEM) || (cancel && *cancel) || (waited_ms >= NET_SEND_NOMEM_MS)) {
+        if ((ret >= 0) || (errno != ENOMEM) || wait.cancelled() || (waited_ms >= NET_SEND_NOMEM_MS)) {
             break;
         }
         vTaskDelay(1);

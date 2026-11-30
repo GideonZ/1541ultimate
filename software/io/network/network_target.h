@@ -25,10 +25,12 @@
 #define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10
 #define NET_CMD_WRITE_SOCKET        0x11
-// SEND_TO, RECV_FROM and SET_PEER take a UDP handle this target opened. A socket opened with
-// OPEN_UDP_LOCAL and a remote port stays connected to that port, and only receives from it,
-// until SET_PEER 0.0.0.0 port 0. SET_PEER does not discard datagrams already queued from other
-// senders. The receive queue holds 16 datagrams (DEFAULT_UDP_RECVMBOX_SIZE); later ones are dropped.
+// SEND_TO, RECV_FROM and SET_PEER take a UDP handle this target opened (OPEN_UDP or
+// OPEN_UDP_LOCAL). Such a socket is connected to the remote port it was opened with, and only
+// receives from it, until SET_PEER 0.0.0.0 port 0. SET_PEER does not discard datagrams already
+// queued from other senders. The receive queue holds at most 16 datagrams
+// (DEFAULT_UDP_RECVMBOX_SIZE, the mailbox); later ones are dropped, and the pbuf pool can run
+// dry, and drop them, before the queue is full.
 #define NET_CMD_SEND_TO             0x27
 #define NET_CMD_RECV_FROM           0x28
 #define NET_CMD_SET_PEER            0x29
@@ -58,6 +60,9 @@
 // SEND_TO's command is nine bytes of header (target, command, handle, address,
 // port) and the datagram, in one command block.
 #define NET_SEND_TO_HEADER 9
+// The command interface cannot report a command of CMD_MAX_COMMAND_LEN bytes: its write
+// pointer stops on the last byte of the buffer (c_cmd_if_command_buffer_end in
+// command_if_pkg.vhd), so the longest command it reports is one byte less.
 #define NET_SEND_TO_MAX    (CMD_MAX_COMMAND_LEN - 1 - NET_SEND_TO_HEADER)
 
 #if NET_MAX_SOCKET_READ > NET_CMD_BUFSIZE

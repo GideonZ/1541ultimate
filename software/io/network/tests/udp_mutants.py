@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Mutants of SEND_TO, RECV_FROM and SET_PEER: each one must turn network_target_test's
-udp-peer case RED.
+udp-peer case RED: the test binary has to run and print at least one FAIL line. A mutant that
+does not compile, or crashes or hangs before the summary line, is reported apart (BUILD OR CRASH)
+and fails the run like a survivor.
 
 For each mutant: copy network_target.cc to a scratch directory, apply the one patch, build
 the test against that copy (the Makefile's network-target recipe, through NETWORK_TARGET_SRC)
@@ -77,11 +79,11 @@ MUTANTS = [
      "if ((ret >= 0) || (errno != ENOMEM) ||",
      "if ((ret >= 0) || true ||"),
     ("M-19", "SEND_TO retries on ENOMEM for ever",
-     "(cancel && *cancel) || (waited_ms >= NET_SEND_NOMEM_MS)) {",
-     "(cancel && *cancel)) {"),
+     "(errno != ENOMEM) || wait.cancelled() || (waited_ms >= NET_SEND_NOMEM_MS)) {\n            break;\n        }\n        vTaskDelay(1);\n        waited_ms += portTICK_PERIOD_MS;\n    }\n\n    *reply = &data_message;",
+     "(errno != ENOMEM) || wait.cancelled()) {\n            break;\n        }\n        vTaskDelay(1);\n        waited_ms += portTICK_PERIOD_MS;\n    }\n\n    *reply = &data_message;"),
     ("M-20", "SEND_TO's retry does not stop at an abort",
-     "(cancel && *cancel) || (waited_ms >= NET_SEND_NOMEM_MS)) {",
-     "(waited_ms >= NET_SEND_NOMEM_MS)) {"),
+     "(errno != ENOMEM) || wait.cancelled() || (waited_ms >= NET_SEND_NOMEM_MS)) {\n            break;\n        }\n        vTaskDelay(1);\n        waited_ms += portTICK_PERIOD_MS;\n    }\n\n    *reply = &data_message;",
+     "(errno != ENOMEM) || (waited_ms >= NET_SEND_NOMEM_MS)) {\n            break;\n        }\n        vTaskDelay(1);\n        waited_ms += portTICK_PERIOD_MS;\n    }\n\n    *reply = &data_message;"),
     ("M-21", "RECV_FROM counts the whole datagram, not what was copied, when it is cut off",
      "    int copied = (ret > length) ? length : ret;\n    uint16_t port",
      "    int copied = ret;\n    uint16_t port"),
@@ -91,6 +93,27 @@ MUTANTS = [
     ("M-16", "SET_PEER takes a half-zero peer (port with no address)",
      "    if (no_address != no_port) {\n",
      "    if (false) {\n"),
+    ("M-9", "SEND_TO takes one byte more than 886 (the longest command the interface reports is 895)",
+     "(command->length > NET_SEND_TO_HEADER + NET_SEND_TO_MAX)) {",
+     "(command->length > NET_SEND_TO_HEADER + NET_SEND_TO_MAX + 1)) {"),
+    ("M-23", "SET_PEER takes a command longer than 9 bytes",
+     "is_udp_handle(command) || (command->length != 9)) {",
+     "is_udp_handle(command) || (command->length < 9)) {"),
+    ("M-24", "SET_PEER takes a command shorter than 9 bytes",
+     "is_udp_handle(command) || (command->length != 9)) {",
+     "is_udp_handle(command) || (command->length > 9)) {"),
+    ("M-25", "RECV_FROM takes a length of 0",
+     "if ((length < 1) || (length > NET_MAX_SOCKET_READ)) {",
+     "if ((length < 0) || (length > NET_MAX_SOCKET_READ)) {"),
+    ("M-26", "RECV_FROM takes a length of 1473",
+     "if ((length < 1) || (length > NET_MAX_SOCKET_READ)) {",
+     "if ((length < 1) || (length > NET_MAX_SOCKET_READ + 1)) {"),
+    ("M-27", "SET_PEER's reply swaps the bytes of the local port",
+     "    data_message.message[1] = local_port & 0xFF;\n    data_message.message[2] = local_port >> 8;\n",
+     "    data_message.message[2] = local_port & 0xFF;\n    data_message.message[1] = local_port >> 8;\n"),
+    ("M-28", "SET_PEER's reply gives local port 0",
+     "        local_port = PP_NTOHS(name.sin_port);\n    }\n    *reply = &data_message;",
+     "        local_port = 0;\n    }\n    *reply = &data_message;"),
 ]
 
 
@@ -125,11 +148,19 @@ def main():
                 continue
             code, out = build_and_run(text.replace(old, new), work)
             fails = [l for l in out.splitlines() if l.startswith("FAIL")]
-            if code == 0:
+            # The test binary ran if it printed its summary; a compile error or a crash does not.
+            ran = any(l.startswith("Network target:") for l in out.splitlines())
+            if not ran:
+                print("%s: BUILD OR CRASH (make exit %d, no summary line; last: %s)  %s" % (name, code, out.strip().splitlines()[-1][:100] if out.strip() else "", what))
+                bad += 1
+            elif code == 0 and not fails:
                 print("%s: SURVIVED  %s" % (name, what))
                 bad += 1
+            elif not fails:
+                print("%s: NOT A KILL (make exit %d, ran, no FAIL line)  %s" % (name, code, what))
+                bad += 1
             else:
-                print("%s: killed (%d FAIL lines; first: %s)  %s" % (name, len(fails), fails[0] if fails else "build or crash", what))
+                print("%s: killed (%d FAIL lines; first: %s)  %s" % (name, len(fails), fails[0], what))
     return 1 if bad else 0
 
 
