@@ -687,11 +687,11 @@ static void test_zero_write(void)
 }
 
 // --- UDP with the source and the destination named (SEND_TO, RECV_FROM, SET_PEER) --------------------------------
-// The commands are the ones of the target's own document: SEND_TO $27 handle, a.b.c.d, port LE, datagram; RECV_FROM $28
-// handle, length LE, [option]; SET_PEER $29 handle, a.b.c.d, port LE. They run on the worker like READ and WRITE.
-#define UDP_SEND_TO   0x27
-#define UDP_RECV_FROM 0x28
-#define UDP_SET_PEER  0x29
+// The commands are the ones of the target's own document: SEND_TO $17 handle, a.b.c.d, port LE, datagram; RECV_FROM $18
+// handle, length LE and nothing after it (a sixth byte is refused); SET_PEER $19 handle, a.b.c.d, port LE. They run on the worker like READ and WRITE.
+#define UDP_SEND_TO   0x17
+#define UDP_RECV_FROM 0x18
+#define UDP_SET_PEER  0x19
 #define UDP_SEND_TO_MAX 886             // 896 less the byte the buffer keeps, less nine of header
 
 struct Reply {

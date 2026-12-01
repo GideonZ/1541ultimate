@@ -31,9 +31,9 @@
 // queued from other senders. The receive queue holds at most 16 datagrams
 // (DEFAULT_UDP_RECVMBOX_SIZE, the mailbox); later ones are dropped, and the pbuf pool can run
 // dry, and drop them, before the queue is full.
-#define NET_CMD_SEND_TO             0x27
-#define NET_CMD_RECV_FROM           0x28
-#define NET_CMD_SET_PEER            0x29
+#define NET_CMD_SEND_TO             0x17
+#define NET_CMD_RECV_FROM           0x18
+#define NET_CMD_SET_PEER            0x19
 
 #define NET_CMD_BUFSIZE 2048
 

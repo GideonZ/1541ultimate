@@ -40,7 +40,7 @@ drained one DMA cycle per byte, so the size of the payload is the cost of the
 suite, and every property under test is visible at 64 bytes as clearly as at
 894.
 
-The UDP commands SEND_TO ($27), RECV_FROM ($28) and SET_PEER ($29) are
+The UDP commands SEND_TO ($17), RECV_FROM ($18) and SET_PEER ($19) are
 checked the same way: a second host socket is the second address
 or source, and SEND_TO's own probe datagram tells this host where the device
 sends from. On firmware without them, udp-primitives-probe reports 21 and
@@ -89,9 +89,9 @@ NET_CMD_CLOSE_SOCKET = 0x09
 NET_CMD_OPEN_UDP_LOCAL = 0x0A
 NET_CMD_READ_SOCKET = 0x10
 NET_CMD_WRITE_SOCKET = 0x11
-NET_CMD_SEND_TO = 0x27
-NET_CMD_RECV_FROM = 0x28
-NET_CMD_SET_PEER = 0x29
+NET_CMD_SEND_TO = 0x17
+NET_CMD_RECV_FROM = 0x18
+NET_CMD_SET_PEER = 0x19
 
 STATUS_OK = b"00,OK"
 STATUS_OUT_OF_RANGE = b"82,PARAMETER(S) OUT OF RANGE"
@@ -194,7 +194,7 @@ EPHEMERAL_PORT_MIN = 49152
 RECV_FROM_HEADER = 8
 RECV_FROM_FIRST_BLOCK = MAX_BLOCK_BYTES - RECV_FROM_HEADER
 
-# The capability probe for $27-$29: SEND_TO on handle $FF, which is never owned.
+# The capability probe for $17-$19: SEND_TO on handle $FF, which is never owned.
 # Firmware with the commands answers 81 for the handle; firmware without them
 # answers 21.
 UDP_PRIMITIVES_PROBE = bytes([TARGET_NETWORK, NET_CMD_SEND_TO, 0xFF, 0, 0, 0, 0, 0, 0])
@@ -1730,7 +1730,7 @@ def device_address(net: Net, handle: int, peer: Peer) -> tuple[str, int]:
 
 
 def run_udp_primitives_probe(net: Net) -> bool:
-    """SEND_TO on handle $FF is the probe for $27-$29: 81 with them, 21 without."""
+    """SEND_TO on handle $FF is the probe for $17-$19: 81 with them, 21 without."""
     section("udp-primitives-probe")
     result = net.uci.transact(UDP_PRIMITIVES_PROBE)
     with check("SEND_TO on handle $FF answers 81, so the UDP commands are present"):

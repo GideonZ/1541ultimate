@@ -1005,7 +1005,7 @@ void NetworkTarget :: set_receive_only(int socketnr, bool receive_only)
     }
 }
 
-// The handle in a command's third byte is one the UDP commands ($27-$29) take:
+// The handle in a command's third byte is one the UDP commands ($17-$19) take:
 // a datagram socket this target opened.
 bool NetworkTarget :: is_udp_handle(Message *command)
 {
