@@ -22,8 +22,18 @@
 #define NET_CMD_OPEN_TCP	        0x07
 #define NET_CMD_OPEN_UDP	        0x08
 #define NET_CMD_CLOSE_SOCKET        0x09
+#define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10
 #define NET_CMD_WRITE_SOCKET        0x11
+// SEND_TO, RECV_FROM and SET_PEER take a UDP handle this target opened (OPEN_UDP or
+// OPEN_UDP_LOCAL). Such a socket is connected to the remote port it was opened with, and only
+// receives from it, until SET_PEER 0.0.0.0 port 0. SET_PEER does not discard datagrams already
+// queued from other senders. At most 8 received datagrams are kept, counted over all UDP
+// sockets (MEMP_NUM_NETBUF; the per-socket mailbox, DEFAULT_UDP_RECVMBOX_SIZE, is 16). One
+// that arrives when 8 are queued is dropped; the older ones stay.
+#define NET_CMD_SEND_TO             0x17
+#define NET_CMD_RECV_FROM           0x18
+#define NET_CMD_SET_PEER            0x19
 
 #define NET_CMD_BUFSIZE 2048
 
@@ -43,8 +53,17 @@
 // The largest reply block the command transport can deliver.
 #define NET_MAX_REPLY_BLOCK CMD_MAX_REPLY_BLOCK
 
-// Payload bytes in the first block, which also carries the two byte header.
-#define NET_FIRST_BLOCK_PAYLOAD (NET_MAX_REPLY_BLOCK - 2)
+// RECV_FROM's first block carries an eight byte header: the count, the source
+// address and the source port.
+#define NET_RECV_FROM_HEADER 8
+
+// SEND_TO's command is nine bytes of header (target, command, handle, address,
+// port) and the datagram, in one command block.
+#define NET_SEND_TO_HEADER 9
+// The command interface cannot report a command of CMD_MAX_COMMAND_LEN bytes: its write
+// pointer stops on the last byte of the buffer (c_cmd_if_command_buffer_end in
+// command_if_pkg.vhd), so the longest command it reports is one byte less.
+#define NET_SEND_TO_MAX    (CMD_MAX_COMMAND_LEN - 1 - NET_SEND_TO_HEADER)
 
 #if NET_MAX_SOCKET_READ > NET_CMD_BUFSIZE
 #error "the socket read buffer cannot hold the largest accepted read"
@@ -99,18 +118,26 @@ class NetworkTarget : public CommandTarget {
     // opened for itself. Any command handing out a socket must track it here.
     int sockets[NET_MAX_SOCKETS];
     int socket_count;
+    // Set for a socket opened with remote 0.0.0.0, which can only receive.
+    bool receive_only_flags[NET_MAX_SOCKETS];
 
-    bool track_socket(int socketnr);
+    bool track_socket(int socketnr, bool receive_only = false);
     void untrack_socket(int socketnr);
     bool is_datagram_socket(int socketnr);
+    bool is_receive_only(int socketnr);
+    void set_receive_only(int socketnr, bool receive_only);
+    bool is_udp_handle(Message *command);
     bool owns_socket(int socketnr);
     void close_all_sockets(void);
 
-    void open_socket(Message *command, Message **reply, Message **status, int);
+    void open_socket(Message *command, Message **reply, Message **status, int, int host_offset = 4, int local_port = -1);
     void read_socket(Message *command, Message **reply, Message **status);
     void write_socket(Message *command, Message **reply, Message **status);
     void close_socket(Message *command, Message **reply, Message **status);
-    void start_read_reply(int payload_length, Message *result, Message **reply, Message **status);
+    void send_to(Message *command, Message **reply, Message **status);
+    void recv_from(Message *command, Message **reply, Message **status);
+    void set_peer(Message *command, Message **reply, Message **status);
+    void start_read_reply(int payload_length, int header_length, Message *result, Message **reply, Message **status);
     void discard_read_reply(void);
 
     NetJob jobs[NET_JOBS];
