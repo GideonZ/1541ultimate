@@ -28,9 +28,9 @@
 // SEND_TO, RECV_FROM and SET_PEER take a UDP handle this target opened (OPEN_UDP or
 // OPEN_UDP_LOCAL). Such a socket is connected to the remote port it was opened with, and only
 // receives from it, until SET_PEER 0.0.0.0 port 0. SET_PEER does not discard datagrams already
-// queued from other senders. The receive queue holds at most 16 datagrams
-// (DEFAULT_UDP_RECVMBOX_SIZE, the mailbox); later ones are dropped, and the pbuf pool can run
-// dry, and drop them, before the queue is full.
+// queued from other senders. At most 8 received datagrams are kept, counted over all UDP
+// sockets (MEMP_NUM_NETBUF; the per-socket mailbox, DEFAULT_UDP_RECVMBOX_SIZE, is 16). One
+// that arrives when 8 are queued is dropped; the older ones stay.
 #define NET_CMD_SEND_TO             0x17
 #define NET_CMD_RECV_FROM           0x18
 #define NET_CMD_SET_PEER            0x19
