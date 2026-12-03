@@ -12,6 +12,7 @@
 
 uint8_t _eapi_65_start[768];
 uint32_t host_fpga_capabilities = CAPAB_EEPROM;
+bool host_magic_desk_plus = true;
 uint32_t host_cart_max_rom = 0;
 uint8_t host_store_memory[256 * 1024];
 
@@ -217,6 +218,20 @@ static void test_cartridge_types(void)
     }
 }
 
+// Magic Desk Plus (GideonZ/1541ultimate#727) is CRT hardware type 87, the id
+// VICE assigns it. Its store does not travel in the CRT: VICE keeps the SRAM
+// and the EEPROM as raw images beside the cartridge and refuses a CRT with
+// anything but ROM chunks, so the firmware reads and writes them the same way,
+// named after the CRT -- test.crt goes with test.sram and test.eeprom. Both
+// land in the memory above the cartridge RAM, which the FPGA maps to $DF00.
+static Crt mdplus(int rom_banks, uint8_t revision = MDPLUS_REV_SRAM_EEPROM_32K)
+{
+    Crt crt(87);
+    crt.header(0, 1, revision);
+    crt.banks(rom_banks, 0x8000, 0x2000);
+    return crt;
+}
+
 // CRT types the firmware does not emulate, and files that are not CRT images.
 static void test_refused(void)
 {
@@ -235,6 +250,13 @@ static void test_refused(void)
     r = load(Crt(60).banks(4, 0x8000, 0x2000), 4 * MB);
     CHECK(r.rc == SSRET_NOT_IMPLEMENTED, "GMod2 without EEPROM support: load returned %d, want not implemented", r.rc);
     host_fpga_capabilities = CAPAB_EEPROM;
+
+    // An FPGA image without the mapper reads 0 in the features register; the
+    // CRT would load and the machine would start BASIC with no cartridge.
+    host_magic_desk_plus = false;
+    r = load(mdplus(32), 4 * MB);
+    CHECK(r.rc == SSRET_NOT_IMPLEMENTED, "Magic Desk Plus without the mapper: load returned %d, want not implemented", r.rc);
+    host_magic_desk_plus = true;
 
     Crt bad(0);
     bad.banks(1, 0x8000, 0x2000);
@@ -422,20 +444,6 @@ static void test_save_keeps_memory(void)
         CHECK(!memcmp(chip, r.at(0x2000), 0x1800), "the bytes before the EAPI are not the ones in memory");
         CHECK(!memcmp(chip + 0x1B00, r.at(0x3B00), 0x2000 - 0x1B00), "the bytes after the EAPI are not the ones in memory");
     }
-}
-
-// Magic Desk Plus (GideonZ/1541ultimate#727) is CRT hardware type 87, the id
-// VICE assigns it. Its store does not travel in the CRT: VICE keeps the SRAM
-// and the EEPROM as raw images beside the cartridge and refuses a CRT with
-// anything but ROM chunks, so the firmware reads and writes them the same way,
-// named after the CRT -- test.crt goes with test.sram and test.eeprom. Both
-// land in the memory above the cartridge RAM, which the FPGA maps to $DF00.
-static Crt mdplus(int rom_banks, uint8_t revision = MDPLUS_REV_SRAM_EEPROM_32K)
-{
-    Crt crt(87);
-    crt.header(0, 1, revision);
-    crt.banks(rom_banks, 0x8000, 0x2000);
-    return crt;
 }
 
 static const char *SRAM_FILE = "test.sram";

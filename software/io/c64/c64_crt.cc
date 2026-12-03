@@ -224,6 +224,10 @@ SubsysResultCode_e C64_CRT::check_header(File *f, cart_def *def)
                     return SSRET_ERROR_IN_FILE_FORMAT;
                 }
             }
+            if ((local_type == CART_MDPLUS) && !C64::has_magic_desk_plus()) {
+                printf("Magic Desk Plus mapper not in this FPGA image.\n");
+                return SSRET_NOT_IMPLEMENTED;
+            }
             if (local_type == CART_GMOD2) {
                 if (!(getFpgaCapabilities() & CAPAB_EEPROM)) {
                     printf("GMOD2 EEPROM Not implemented.\n", cart_list->cart_name);

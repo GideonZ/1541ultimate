@@ -68,6 +68,9 @@
 #define C64_PHI2_EDGE_RECOVER   *((volatile uint8_t *)(C64_CARTREGS_BASE + 0xC))
 #define C64_SERVE_CONTROL       *((volatile uint8_t *)(C64_CARTREGS_BASE + 0xD))
 #define C64_SAMPLER_ENABLE      *((volatile uint8_t *)(C64_CARTREGS_BASE + 0xE))
+#define C64_CART_FEATURES       *((volatile uint8_t *)(C64_CARTREGS_BASE + 0xF)) // read only; 0 on older images
+
+#define CART_FEATURE_MDPLUS     0x01 // the cartridge logic has the Magic Desk Plus mapper
 
 #define C64_MODE_ULTIMAX   0x02
 #define C64_MODE_RESET     0x04
@@ -553,6 +556,10 @@ public:
     static uint8_t *get_cartridge_store_addr(void) {
         extern uint8_t __cart_ram_limit[256*1024];
         return __cart_ram_limit;
+    }
+
+    static bool has_magic_desk_plus(void) {
+        return (C64_CART_FEATURES & CART_FEATURE_MDPLUS) != 0;
     }
 
     static void get_eeprom_data(uint8_t *buffer);

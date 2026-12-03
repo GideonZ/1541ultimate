@@ -146,6 +146,7 @@ public:
 // Defined by the test, so that both it and the loader see the same bytes.
 extern uint8_t host_store_memory[256 * 1024];
 extern uint32_t host_fpga_capabilities;
+extern bool host_magic_desk_plus;
 extern uint32_t host_cart_max_rom;
 static inline uint32_t getFpgaCapabilities(void) { return host_fpga_capabilities; }
 
@@ -153,6 +154,7 @@ class C64 {
 public:
     static uint32_t get_cartridge_max_rom(void) { return host_cart_max_rom; }
     static uint8_t *get_cartridge_store_addr(void) { return host_store_memory; }
+    static bool has_magic_desk_plus(void) { return host_magic_desk_plus; }
     static void set_eeprom_data(uint8_t *) {}
     static void get_eeprom_data(uint8_t *) {}
     static bool get_eeprom_dirty(void) { return false; }
