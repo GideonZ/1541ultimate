@@ -203,8 +203,10 @@
 /**
  * MEMP_NUM_TCP_PCB: the number of simultaneously active TCP connections.
  * (requires the LWIP_TCP option)
+ * Half-open connections take one each: the listen backlogs, the accepted sessions and
+ * some outgoing connections have to fit.
  */
-#define MEMP_NUM_TCP_PCB                30
+#define MEMP_NUM_TCP_PCB                40
 
 /**
  * MEMP_NUM_TCP_PCB_LISTEN: the number of listening TCP connections.
@@ -269,8 +271,11 @@
 /**
  * MEMP_NUM_NETCONN: the number of struct netconns.
  * (only needed if you use the sequential API, like api_lib.c)
+ * Every socket takes one. Sized for the listeners and sockets that stay open, the
+ * clients and waiting connections of HTTP and DMA (which stop accepting when busy), one
+ * FTP transfer (3 sockets) and one telnet session. NET_MAX_SOCKETS follows this number.
  */
-#define MEMP_NUM_NETCONN                16
+#define MEMP_NUM_NETCONN                32
 
 /**
  * MEMP_NUM_TCPIP_MSG_API: the number of struct tcpip_msg, which are used
@@ -697,8 +702,14 @@
 
 /**
  * TCP_LISTEN_BACKLOG: Enable the backlog option for tcp listen pcb.
+ * A connection counts against its listener from its SYN until accept() takes it, so
+ * `backlog` SYNs that never complete keep that listener shut until TCP_SYN_RCVD_TIMEOUT.
+ * With the option off, about MEMP_NUM_TCP_PCB such SYNs to any port leave no PCB for any
+ * listener or outgoing connection, and every established caller takes a netconn before
+ * accept().
+ * A backlog must not exceed DEFAULT_ACCEPTMBOX_SIZE, or a connection beyond it is reset.
  */
-#define TCP_LISTEN_BACKLOG              0
+#define TCP_LISTEN_BACKLOG              1
 
 /**
  * The maximum allowed backlog for TCP listen netconns.

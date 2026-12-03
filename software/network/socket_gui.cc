@@ -261,7 +261,7 @@ int SocketGui :: listenTask(void)
 			continue;
 		}
 
-		listen(sockfd, 2);
+		listen(sockfd, TELNET_MAX_SESSIONS);
 
 		while(enabled) {
 			clilen = sizeof(cli_addr);
