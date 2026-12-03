@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find which allocation sites leak, by running the same work twice.
+"""Find allocation sites that grow across repeated work.
 
 A live allocation is not a leaked one. The device's own report says what is
 outstanding right now, which on any real firmware is mostly legitimate: the
@@ -7,9 +7,9 @@ directory on screen, the current session, cached structures. Reading it once
 and treating the big entries as leaks is how you end up fixing the wrong thing.
 
 So run the work twice and compare. A caller whose allocation count is the same after
-one round and after two is holding live objects. A caller whose count grows by
-the same amount each round is leaking that much per round. That difference is
-the whole tool.
+one round and after two is holding live objects. Growth can be a leak or a bounded
+cache warming up; repeat until it levels off or keeps growing. Reports with evicted
+records are incomplete.
 
 Needs firmware built with EXTRA_DEFINES=-DHEAP_TRACK=1; without it the
 endpoints are absent and this exits saying so.
@@ -26,11 +26,13 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 # tests/lib holds the one shared REST client; every suite and tool goes through
 # it so the retry policy lives in exactly one place.
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
+                            if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
+import bootstrap  # noqa: E402,F401
 import rest as rest_lib  # noqa: E402  (needs tests/lib on sys.path first)
 
 ALLOCATIONS = "/v1/machine:heap_allocations"
@@ -62,7 +64,7 @@ def main():
     ap.add_argument("-p", "--password", default=os.environ.get("U64_PASS"))
     ap.add_argument("-t", "--timeout", type=float, default=30.0)
     ap.add_argument("-n", "--rounds", type=int, default=2,
-                    help="rounds to run; 2 is enough to separate live from leaked (default: 2)")
+                    help="rounds to run; more rounds distinguish caches from persistent growth (default: 2)")
     ap.add_argument("-s", "--settle", type=float, default=8.0,
                     help="seconds to settle before each sample (default: 8.0)")
     ap.add_argument("--warmup", action="store_true",
@@ -71,6 +73,8 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER,
                     help="after --, the command to run each round")
     args = ap.parse_args()
+    if args.rounds < 2:
+        ap.error("--rounds must be at least 2")
 
     cmd = args.command[1:] if args.command and args.command[0] == "--" else args.command
     if not cmd:
@@ -91,6 +95,7 @@ def main():
     rest.expect("PUT", RESET)
     before_free = free_heap(rest)
     rounds = []
+    evicted = 0
     for i in range(args.rounds):
         print(f"round {i + 1}/{args.rounds}: {' '.join(cmd)}")
         result = subprocess.run(cmd, check=False)
@@ -99,7 +104,9 @@ def main():
                   f"the comparison meaningless", file=sys.stderr)
             return 1
         time.sleep(args.settle)
-        rounds.append(callers(rest)[0])
+        counts, report = callers(rest)
+        rounds.append(counts)
+        evicted = max(evicted, int(report.get("evicted", 0)))
 
     after_free = free_heap(rest)
     first, last = rounds[0], rounds[-1]
@@ -122,12 +129,15 @@ def main():
 
     if growing:
         growing.sort(reverse=True)
-        print("\nLeaking, largest first. Resolve with:")
+        print("\nGrowing sites, largest first. Resolve with:")
         print("  nios2-elf-addr2line -f -C -e <ultimate.elf> 0x<addr>")
         for dy, ra, db in growing:
             print(f"  0x{ra}  {dy:.0f} bytes/round in {db:.1f} allocations")
     else:
         print("\nNothing grew between rounds.")
+    if evicted:
+        print(f"Tracker evicted {evicted} records; result is incomplete.", file=sys.stderr)
+        return 2
     return 0
 
 
