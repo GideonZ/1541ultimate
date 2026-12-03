@@ -11,6 +11,8 @@
  *     make u64_no_esp EXTRA_DEFINES=-DHEAP_TRACK=1
  *
  * What it answers: "which allocations made since I reset it are still live?"
+ * It covers C++ new/delete and wrapped C malloc/free/calloc/realloc, not direct
+ * FreeRTOS allocations such as task stacks and queues.
  * GET /v1/machine:heap gives the free-bytes figure that says a leak exists;
  * this says where it came from.
  *
@@ -44,9 +46,6 @@ typedef struct {
 
 void heap_track_record(void *p, size_t size, void *caller);
 void heap_track_forget(void *p);
-// operator new and malloc both funnel through one wrapper, so without this
-// every block would be attributed to that wrapper rather than to its caller.
-void heap_track_note_caller(void *p, void *caller);
 void heap_track_reset(void);
 
 // Fills `out` with one entry per distinct caller, largest byte total first,
@@ -58,7 +57,6 @@ int heap_track_report(HeapTrackCaller_t *out, int max, HeapTrackTotals_t *totals
 
 #define heap_track_record(p, size, caller)   ((void)0)
 #define heap_track_forget(p)                 ((void)0)
-#define heap_track_note_caller(p, caller)    ((void)0)
 #define heap_track_reset()                   ((void)0)
 #define heap_track_report(out, max, totals)  (0)
 

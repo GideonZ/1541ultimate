@@ -8,6 +8,8 @@
 
 #ifdef HEAP_TRACK
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include <string.h>
 
 /*
@@ -56,7 +58,7 @@ static uint32_t seq_counter;
 
 static inline uint32_t set_of(void *p)
 {
-    uint32_t a = (uint32_t)p;
+    uintptr_t a = (uintptr_t)p;
     // Allocations are aligned, so the low bits carry nothing; mixing in a
     // higher slice keeps neighbouring blocks from crowding one set.
     return ((a >> 3) ^ (a >> 15)) & (HEAP_TRACK_SETS - 1);
@@ -64,9 +66,15 @@ static inline uint32_t set_of(void *p)
 
 void heap_track_record(void *p, size_t size, void *caller)
 {
-    if (!p || size < HEAP_TRACK_MIN) {
+    if (!p) {
         return;
     }
+#if HEAP_TRACK_MIN > 0
+    if (size < HEAP_TRACK_MIN) {
+        return;
+    }
+#endif
+    vTaskSuspendAll();
     Slot_t *set = slots[set_of(p)];
     int victim = 0;
     uint32_t oldest = 0xFFFFFFFFu;
@@ -88,6 +96,7 @@ claim:
     set[victim].caller = caller;
     set[victim].size = (uint32_t)size;
     set[victim].seq = ++seq_counter;
+    (void)xTaskResumeAll();
 }
 
 void heap_track_forget(void *p)
@@ -95,34 +104,24 @@ void heap_track_forget(void *p)
     if (!p) {
         return;
     }
+    vTaskSuspendAll();
     Slot_t *set = slots[set_of(p)];
     for (int i = 0; i < HEAP_TRACK_WAYS; i++) {
         if (set[i].ptr == p) {
             set[i].ptr = NULL;
-            return;
+            break;
         }
     }
-}
-
-void heap_track_note_caller(void *p, void *caller)
-{
-    if (!p) {
-        return;
-    }
-    Slot_t *set = slots[set_of(p)];
-    for (int i = 0; i < HEAP_TRACK_WAYS; i++) {
-        if (set[i].ptr == p) {
-            set[i].caller = caller;
-            return;
-        }
-    }
+    (void)xTaskResumeAll();
 }
 
 void heap_track_reset(void)
 {
+    vTaskSuspendAll();
     memset(slots, 0, sizeof(slots));
     evicted = 0;
     seq_counter = 0;
+    (void)xTaskResumeAll();
 }
 
 int heap_track_report(HeapTrackCaller_t *out, int max, HeapTrackTotals_t *totals)
@@ -132,8 +131,12 @@ int heap_track_report(HeapTrackCaller_t *out, int max, HeapTrackTotals_t *totals
     uint32_t bytes = 0;
 
     for (int s = 0; s < HEAP_TRACK_SETS; s++) {
+        Slot_t snapshot[HEAP_TRACK_WAYS];
+        vTaskSuspendAll();
+        memcpy(snapshot, slots[s], sizeof(snapshot));
+        (void)xTaskResumeAll();
         for (int w = 0; w < HEAP_TRACK_WAYS; w++) {
-            Slot_t *slot = &slots[s][w];
+            Slot_t *slot = &snapshot[w];
             if (!slot->ptr) {
                 continue;
             }
@@ -173,9 +176,11 @@ int heap_track_report(HeapTrackCaller_t *out, int max, HeapTrackTotals_t *totals
     }
 
     if (totals) {
+        vTaskSuspendAll();
+        totals->evicted = evicted;
+        (void)xTaskResumeAll();
         totals->live_blocks = blocks;
         totals->live_bytes = bytes;
-        totals->evicted = evicted;
     }
     return used;
 }
