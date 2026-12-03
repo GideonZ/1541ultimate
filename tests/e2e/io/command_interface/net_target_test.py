@@ -47,6 +47,7 @@ enables the "Command Interface" setting and restores it on exit.
 import argparse
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +65,7 @@ from uci import (  # noqa: E402
     MAX_BLOCK_BYTES, REPLY_QUEUE_BYTES, TARGET_NETWORK, Uci, Wedged,
     interface_present)
 from uci_native import NativeUci  # noqa: E402
+from assembler import assemble  # noqa: E402
 
 CONFIG_CATEGORY = "C64 and Cartridge Settings"
 CFG_CMD_IF = "Command Interface"
@@ -83,6 +85,11 @@ STATUS_OUT_OF_RANGE = b"82,PARAMETER(S) OUT OF RANGE"
 # lwip_recv returns -1. The number is the errno: 9 is EBADF for a handle that
 # was never opened, 11 is EAGAIN for an open socket with nothing pending.
 STATUS_NO_DATA_PREFIX = b"02,NO DATA"
+# What a READ on a handle the target does not own answers: the receive is
+# refused with EBADF (9), not the EWOULDBLOCK (11) an empty socket gives.
+STATUS_NO_DATA_BAD_HANDLE = b"02,NO DATA: 9"
+# What an empty socket gives: the receive would block.
+STATUS_NO_DATA_EMPTY = b"02,NO DATA: 11"
 
 # A handle no OPEN command ever returned, so the socket can never supply data
 # and the length in the command is the only variable.
@@ -133,8 +140,8 @@ TRUNCATED_DATAGRAM = 1200
 # longer block.
 OVERRUN_LIMIT = REPLY_QUEUE_BYTES + 128
 
-# The device's socket carries SO_RCVTIMEO of 40 ms, so a read finds a datagram
-# that is already queued and does not wait for one in flight.
+# A READ does not wait, so it finds a datagram that is already queued and does
+# not wait for one in flight.
 DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
 # How often a lost probe datagram is resent before the socket is judged
@@ -162,6 +169,10 @@ TESTS = [
     "oversize-request-keeps-the-datagram",
     "empty-datagram-keeps-udp-open",
     "multi-block-state-does-not-leak",
+    "read-empty-answers-at-once",
+    "read-returns-waiting-data",
+    "read-data-after-empty-reply",
+    "read-empty-latency",
     "reset-closes-uci-sockets",
 ]
 
@@ -1136,6 +1147,472 @@ def run_empty_datagram_keeps_udp_open(net: Net, peer: Peer) -> bool:
     return ok
 
 
+# The READ does not wait on an empty socket. The host cannot time one: a READ
+# costs it 0.1-0.4 s of requests, which varies by more than a 40 ms wait would.
+# net_read_timing.asm issues the READs from the 6510 and counts PHI2 cycles on
+# the CIA2 timers; the host reads the totals back.
+TIMING_SOURCE = Path(__file__).resolve().parent / "net_read_timing.asm"
+T_GO, T_READY, T_DONE, T_HANDLE, T_UNOWNED, T_FLAGS = 0xC000, 0xC001, 0xC002, 0xC003, 0xC004, 0xC005
+T_BLOCKS = 0xC010
+T_STATUSES = 0xC100
+T_READS = 20          # READs in one block
+T_ROUNDS = 3
+T_KINDS = ("reference", "empty")  # unowned handle, empty socket; both 5 bytes
+T_SLOT = 16
+T_MARK = 0xA5
+T_START_SECONDS = 30.0
+T_RUN_SECONDS = 60.0
+T_POLL_SECONDS = 0.25
+PHI2_HZ = {"PAL": 985248.0, "NTSC": 1022727.0}
+SYSTEM_MODE = ("U64 Specific Settings", "System Mode")
+# Per READ, over the reference. Measured on a U64E and a C64U, UDP and TCP: with
+# the wait, +39 ms per READ; without it, under 0.1 ms per READ (+1.4 to +1.8 ms
+# per 20 READs). 1 ms is below one lwIP/FreeRTOS tick (5 ms), so even a
+# one-tick wait fails.
+EMPTY_MAX_EXTRA_SECONDS = 0.001
+
+
+def phi2_hz(computer: UltimateApi) -> float:
+    """PHI2 of the machine the program runs on; PAL's when the device does not say.
+
+    PAL and NTSC differ by under 4 %, far inside the margins, so a device
+    without a System Mode setting is not a reason to skip the measurement.
+    """
+    try:
+        mode = str(computer.configs.get(*SYSTEM_MODE)).strip().upper()
+    except Exception as exc:  # noqa: BLE001 - any failure to read the setting means "not known"
+        detail(f"System Mode not readable ({format_exception(exc)}); assuming PAL")
+        return PHI2_HZ["PAL"]
+    detail(f"System Mode {mode!r}")
+    return PHI2_HZ.get(mode, PHI2_HZ["PAL"])
+
+
+def log_cpu_settings(computer: UltimateApi) -> None:
+    """The CPU Speed and Turbo Control the run had, read back. Cycles do not depend on them."""
+    for item in ("Turbo Control", "CPU Speed"):
+        try:
+            detail(f"{item}: {computer.configs.get('U64 Specific Settings', item)!s}")
+        except Exception as exc:  # noqa: BLE001 - a device without the setting is not a failure
+            detail(f"{item}: not readable ({format_exception(exc)})")
+
+
+class C64Timing:
+    """What net_read_timing.asm left in RAM."""
+
+    def __init__(self, blocks: bytes, statuses: bytes, flags: int, phi2: float) -> None:
+        cycles = [int.from_bytes(blocks[4 * i:4 * i + 4], "little")
+                  for i in range(T_ROUNDS * len(T_KINDS))]
+        self.seconds = {kind: sorted(cycles[r * len(T_KINDS) + k] / phi2 for r in range(T_ROUNDS))
+                        for k, kind in enumerate(T_KINDS)}
+        self.statuses = {kind: [] for kind in T_KINDS}
+        slots = T_ROUNDS * len(T_KINDS) * T_READS
+        for slot in range(slots):
+            kind = T_KINDS[(slot // T_READS) % len(T_KINDS)]
+            text = statuses[slot * T_SLOT:(slot + 1) * T_SLOT].split(b"\0")[0]
+            self.statuses[kind].append(text)
+        self.flags = flags
+
+    def median(self, kind: str) -> float:
+        return self.seconds[kind][len(self.seconds[kind]) // 2]
+
+    def describe(self) -> str:
+        return ", ".join(f"{kind} {self.median(kind) * 1000:.0f} ms" for kind in T_KINDS) + \
+            f" per {T_READS} READs (median of {T_ROUNDS})"
+
+
+def time_reads_on_c64(computer: UltimateApi, rest_uci: Uci, peer: Peer, kind: str):
+    """Open an empty socket, time READs on it from a 6502 program, return (Net, handle, result).
+
+    The machine is reset first: the program takes the CPU and the native agent
+    cannot share it. Loading the program resets the machine again, and a reset
+    closes every socket the target holds, so the socket is opened only once the
+    program is running and waiting for its go, through the REST route, which
+    needs no CPU. Nothing resets the machine between the open and the READs.
+    """
+    computer.machine.reset(force=True)
+    rest_uci.release()
+    net = Net(rest_uci)
+    prg = assemble(TIMING_SOURCE)
+    # A reset does not clear RAM, so the last run's READY and DONE would still
+    # read as set, and its GO would be there for the new program to find.
+    computer.machine.writemem(T_GO, bytes(3))
+    status, _, body = computer.runners.upload("run_prg", prg)
+    if status != 200:
+        raise Failure(f"runners:run_prg returned HTTP {status}: {body[:160]!r}")
+
+    def wait_for(address: int, seconds: float, what: str) -> None:
+        deadline = time.monotonic() + seconds
+        while computer.machine.readmem(address, 1)[0] != T_MARK:
+            if time.monotonic() > deadline:
+                raise Failure(f"{what}: ${address:04X} never became ${T_MARK:02X} "
+                              f"within {seconds:.0f}s")
+            time.sleep(T_POLL_SECONDS)
+
+    wait_for(T_READY, T_START_SECONDS, "the timing program did not start")
+    log_cpu_settings(computer)
+    rest_uci.release()
+    handle = open_empty(net, peer, kind)
+    try:
+        computer.machine.writemem(T_HANDLE, bytes([handle, NEVER_OPENED]))
+        patched = computer.machine.readmem(T_HANDLE, 2)
+        if patched != bytes([handle, NEVER_OPENED]):
+            raise Failure(f"the handles did not reach the program: wrote "
+                          f"{handle:02X} {NEVER_OPENED:02X}, read back {patched.hex(' ')}")
+        computer.machine.writemem(T_GO, bytes([1]))
+        wait_for(T_DONE, T_RUN_SECONDS, "the timing program did not finish")
+        blocks = computer.machine.readmem(T_BLOCKS, 4 * T_ROUNDS * len(T_KINDS))
+        size = T_ROUNDS * len(T_KINDS) * T_READS * T_SLOT
+        statuses = b"".join(computer.machine.readmem(T_STATUSES + off, min(1024, size - off))
+                            for off in range(0, size, 1024))
+        flags = computer.machine.readmem(T_FLAGS, 1)[0]
+        rest_uci.release()
+        timing = C64Timing(blocks, statuses, flags, phi2_hz(computer))
+    except Exception:
+        # The caller only gets the socket back from a run that completed.
+        try:
+            rest_uci.release()
+            net.close(handle)
+        except Exception as exc:  # noqa: BLE001 - the original failure is the one to report
+            detail(f"closing handle {handle} after the failure also failed: {format_exception(exc)}")
+        close_peer_stream(peer)
+        raise
+    return net, handle, timing
+
+
+def open_empty(net: Net, peer: Peer, kind: str) -> int:
+    """A UDP or TCP socket to the peer with nothing waiting on it."""
+    if kind == "udp":
+        handle = net.open_udp(peer.ip, peer.udp_port)
+        peer.learn_udp_peer(net, handle)
+        net.drain_socket(handle)
+    else:
+        handle = net.open_tcp(peer.ip, peer.tcp_port)
+        peer.accept_tcp()
+    return handle
+
+
+def close_peer_stream(peer: Peer) -> None:
+    if peer.tcp_conn is not None:
+        peer.tcp_conn.close()
+        peer.tcp_conn = None
+
+
+def check_timing_statuses(timing: C64Timing, what: str) -> None:
+    with check(f"{what}: every READ answered, and with the status it should"):
+        detail(f"flags {timing.flags}, distinct statuses "
+               + ", ".join(f"{k}: {sorted(set(v))!r}" for k, v in timing.statuses.items()))
+        if timing.flags:
+            raise Failure(f"the program reported flags {timing.flags}: bit 0 a READ never "
+                          f"answered, bit 1 the interface would not go Idle")
+        expected = {"reference": STATUS_NO_DATA_BAD_HANDLE, "empty": STATUS_NO_DATA_EMPTY}
+        for kind, want in expected.items():
+            if set(timing.statuses[kind]) != {want}:
+                raise Failure(f"{kind} READs: expected {want!r} every time, got "
+                              f"{sorted(set(timing.statuses[kind]))!r}")
+
+
+def run_read_empty_answers_at_once(peer: Peer, computer: UltimateApi, rest_uci: Uci) -> bool:
+    """A 5-byte READ on an empty socket answers at once, UDP and TCP."""
+    section("read-empty-answers-at-once")
+    for kind in ("udp", "tcp"):
+        rest, handle, timing = time_reads_on_c64(computer, rest_uci, peer, kind)
+        try:
+            detail(timing.describe())
+            check_timing_statuses(timing, kind)
+            with check(f"{kind}: the empty READ costs no more than one that returns at once"):
+                extra = timing.median("empty") - timing.median("reference")
+                detail(f"empty socket {extra * 1000:+.1f} ms over the reference per {T_READS} READs")
+                if extra > T_READS * EMPTY_MAX_EXTRA_SECONDS:
+                    raise Failure(f"{T_READS} READs on an empty socket took {extra * 1000:.0f} ms "
+                                  f"more than {T_READS} that return at once")
+            with check(f"{kind}: the socket is still open after the empty READs"):
+                again = rest.read(handle, SMALL_READ)
+                if again.status_text != STATUS_NO_DATA_EMPTY:
+                    raise Failure(f"expected {STATUS_NO_DATA_EMPTY!r}, got {again.status_text!r}")
+        finally:
+            closed = rest.close(handle)
+            close_peer_stream(peer)
+            with check(f"{kind}: CLOSE succeeds on the handle that was never closed"):
+                if closed.status_text != STATUS_OK:
+                    raise Failure(f"expected {STATUS_OK!r}, got {closed.status_text!r}")
+    return True
+
+
+def run_read_returns_waiting_data(net: Net, peer: Peer) -> bool:
+    """With data waiting, the READ returns it, UDP and TCP."""
+    section("read-returns-waiting-data")
+    for kind in ("udp", "tcp"):
+        handle = open_empty(net, peer, kind)
+        try:
+            payload = pattern(SMALL_READ, seed=5)
+            if kind == "udp":
+                peer.send_udp(payload)
+            else:
+                peer.tcp_conn.sendall(payload)
+            time.sleep(DELIVERY_SETTLE_SECONDS)
+            result = net.read(handle, SMALL_READ)
+            with check(f"{kind}: the waiting data comes back with status OK"):
+                detail(f"read: {result.describe()}")
+                if result.status_text != STATUS_OK or result.payload != payload:
+                    raise Failure(f"expected the {len(payload)} bytes sent, got {result.describe()}")
+        finally:
+            closed = net.close(handle)
+            close_peer_stream(peer)
+            with check(f"{kind}: CLOSE succeeds on the handle that was never closed"):
+                if closed.status_text != STATUS_OK:
+                    raise Failure(f"expected {STATUS_OK!r}, got {closed.status_text!r}")
+    return True
+
+
+def expect_no_data(result, what: str) -> None:
+    """A READ on an open, empty socket: length $FFFF, no payload, status 02 / errno 11."""
+    detail(f"{what}: {result.describe()}")
+    if result.status_text != STATUS_NO_DATA_EMPTY or result.header != -1 or result.payload:
+        raise Failure(f"{what}: expected no data (header -1, {STATUS_NO_DATA_EMPTY!r}), "
+                      f"got {result.describe()}")
+
+
+def run_read_data_after_empty_reply(net: Net, peer: Peer) -> bool:
+    """Data that arrives after a READ answered "no data" is returned by a later READ, once.
+
+    Fails if an empty READ takes data away (the later READ then answers no data),
+    if the data comes back twice (the READ after it does not answer no data), or
+    if it comes back altered or cut short (the payload differs). On TCP the bytes
+    are sent in two parts with an empty READ between, and must arrive in order.
+    """
+    section("read-data-after-empty-reply")
+    for kind in ("udp", "tcp"):
+        handle = open_empty(net, peer, kind)
+        try:
+            for attempt in range(2):
+                with check(f"{kind}: READ {attempt + 1} on the empty socket answers no data"):
+                    expect_no_data(net.read(handle, SMALL_READ), f"empty READ {attempt + 1}")
+            payload = pattern(SMALL_READ, seed=9)
+            if kind == "udp":
+                peer.send_udp(payload)
+            else:
+                peer.tcp_conn.sendall(payload[:20])
+            time.sleep(DELIVERY_SETTLE_SECONDS)
+            first = payload if kind == "udp" else payload[:20]
+            with check(f"{kind}: the READ after the data arrived returns exactly that data"):
+                result = net.read(handle, SMALL_READ)
+                detail(f"read: {result.describe()}")
+                if result.status_text != STATUS_OK or result.payload != first:
+                    raise Failure(f"expected the {len(first)} bytes sent with {STATUS_OK!r}, "
+                                  f"got {result.describe()}")
+            with check(f"{kind}: the data is not returned a second time"):
+                expect_no_data(net.read(handle, SMALL_READ), "READ after the data")
+            if kind == "tcp":
+                peer.tcp_conn.sendall(payload[20:])
+                time.sleep(DELIVERY_SETTLE_SECONDS)
+                with check("tcp: the rest of the stream follows, in order, after the empty READ"):
+                    result = net.read(handle, SMALL_READ)
+                    detail(f"read: {result.describe()}")
+                    if result.status_text != STATUS_OK or result.payload != payload[20:]:
+                        raise Failure(f"expected bytes 20-{len(payload) - 1} with {STATUS_OK!r}, "
+                                      f"got {result.describe()}")
+                with check("tcp: and nothing is left over"):
+                    expect_no_data(net.read(handle, SMALL_READ), "READ after the stream")
+        finally:
+            closed = net.close(handle)
+            close_peer_stream(peer)
+            with check(f"{kind}: CLOSE succeeds on the handle that was never closed"):
+                if closed.status_text != STATUS_OK:
+                    raise Failure(f"expected {STATUS_OK!r}, got {closed.status_text!r}")
+    return True
+
+
+# One READ at a time. net_read_timing.asm times blocks of READs, which shows a wait but not the
+# spread; a program that reads once per video frame needs the slowest READ.
+# net_read_latency.asm issues LAT_SAMPLES single READs on the empty UDP socket, LAT_GAP_FRAMES
+# video frames apart, and keeps the PHI2 cycles from the PUSH until the interface leaves
+# Command Busy, i.e. until the reply is ready. It is run twice: quiet, and with a second
+# socket receiving LAT_BUSY_RATE datagrams a second that nobody reads.
+LATENCY_SOURCE = Path(__file__).resolve().parent / "net_read_latency.asm"
+L_GO, L_READY, L_DONE, L_HANDLE, L_FLAGS = 0xC000, 0xC001, 0xC002, 0xC003, 0xC005
+L_CAL = 0xC008          # FRAME, KMIN, CPUCHK: 2 bytes each
+L_NSAMP = 0xC00E        # NSAMP (2), GAPFR (1)
+L_NDONE = 0xC024
+L_SAMPLES, L_RECLEN = 0x2000, 4   # cycles (3), status digits as one byte ($02 for "02,NO DATA")
+LAT_SAMPLES = 1000
+LAT_GAP_FRAMES = 1
+LAT_BUSY_RATE = 100.0
+# A 1279 cycle loop is seen as about 1350 CIA cycles at 1 MHz and under 100 at 48 MHz.
+LAT_CPU_LOOP_RANGE = (1250, 1650)
+# The pass limit: every READ is answered within one video frame, as the program measured it
+# (about 17095 CIA cycles in NTSC, 19656 in PAL). Measured without the wait,
+# the slowest of 1000 is a small fraction of that; with the 40 ms wait every READ takes two.
+LAT_LIMIT_FRAMES = 1.0
+TURBO_ITEM = ("U64 Specific Settings", "Turbo Control")
+
+
+class Flood(threading.Thread):
+    """Sends 64 byte datagrams at `rate` a second to the device's second socket."""
+
+    def __init__(self, peer: Peer, rate: float) -> None:
+        super().__init__(daemon=True)
+        self.peer, self.rate = peer, rate
+        self.running = True
+        self.sent = 0
+
+    def run(self) -> None:
+        payload = bytes(64)
+        due = time.monotonic()
+        while self.running:
+            self.peer.send_udp(payload)
+            self.sent += 1
+            due += 1.0 / self.rate
+            time.sleep(max(0.0, due - time.monotonic()))
+
+
+def wait_for_mark(computer: UltimateApi, address: int, seconds: float, what: str, poll: float) -> None:
+    deadline = time.monotonic() + seconds
+    while computer.machine.readmem(address, 1)[0] != T_MARK:
+        if time.monotonic() > deadline:
+            raise Failure(f"{what}: ${address:04X} never became ${T_MARK:02X} within {seconds:.0f}s")
+        time.sleep(poll)
+
+
+def percentile_of(sorted_values: list[int], pct: int) -> int:
+    return sorted_values[max(1, -(-pct * len(sorted_values) // 100)) - 1]
+
+
+class LatencyResult:
+    """What net_read_latency.asm measured: cycles from PUSH to reply ready, per READ."""
+
+    def __init__(self, computer: UltimateApi, samples: int) -> None:
+        cal = computer.machine.readmem(L_CAL, 6)
+        self.frame = cal[0] | cal[1] << 8
+        self.stamp_cost = cal[2] | cal[3] << 8
+        self.cpu_loop = cal[4] | cal[5] << 8
+        self.flags = computer.machine.readmem(L_FLAGS, 1)[0]
+        done = int.from_bytes(computer.machine.readmem(L_NDONE, 2), "little")
+        self.size = L_RECLEN * samples
+        raw = b"".join(computer.machine.readmem(L_SAMPLES + off, min(1024, self.size - off))
+                       for off in range(0, self.size, 1024))
+        records = [raw[i:i + L_RECLEN] for i in range(0, self.size, L_RECLEN)]
+        self.done = done
+        self.cycles = sorted(max(0, int.from_bytes(r[:3], "little") - self.stamp_cost) for r in records)
+        self.statuses = {r[3] for r in records}
+
+    @property
+    def median(self) -> int:
+        return percentile_of(self.cycles, 50)
+
+    @property
+    def worst(self) -> int:
+        return self.cycles[-1]
+
+    @property
+    def within_frame(self) -> float:
+        return sum(1 for c in self.cycles if c <= self.frame) / len(self.cycles)
+
+    def describe(self) -> str:
+        return (f"{len(self.cycles)} READs: median {self.median} cycles, worst {self.worst} cycles "
+                f"(frame {self.frame}), {100 * self.within_frame:.1f} % ready within one frame; "
+                f"stamp cost {self.stamp_cost} subtracted")
+
+
+def time_single_reads_on_c64(computer: UltimateApi, rest_uci: Uci, peer: Peer, busy: bool) -> LatencyResult:
+    """Run net_read_latency.asm against an empty UDP socket, with or without a busy second one."""
+    computer.machine.reset(force=True)
+    rest_uci.release()
+    net = Net(rest_uci)
+    computer.machine.writemem(L_GO, bytes(3))
+    status, _, body = computer.runners.upload("run_prg", assemble(LATENCY_SOURCE))
+    if status != 200:
+        raise Failure(f"runners:run_prg returned HTTP {status}: {body[:160]!r}")
+    wait_for_mark(computer, L_READY, T_START_SECONDS, "the latency program did not start", T_POLL_SECONDS)
+    rest_uci.release()
+    handles: list[int] = []
+    flood = None
+    other = None
+    try:
+        handles.append(open_empty(net, peer, "udp"))
+        if busy:
+            # A second socket the device receives on and nobody reads: its datagrams are queued
+            # and, when its queue is full, dropped, all of it in the network stack the READ shares.
+            other = Peer(peer.ip)
+            handles.append(net.open_udp(other.ip, other.udp_port))
+            other.learn_udp_peer(net, handles[-1])
+        cal = computer.machine.readmem(L_CAL, 6)
+        frame = cal[0] | cal[1] << 8
+        cpu_loop = cal[4] | cal[5] << 8
+        detail(f"frame {frame} CIA cycles, a 1279 cycle loop seen as {cpu_loop}")
+        if not LAT_CPU_LOOP_RANGE[0] <= cpu_loop <= LAT_CPU_LOOP_RANGE[1]:
+            raise Failure(f"the CPU is not running at 1 MHz: a 1279 cycle loop took {cpu_loop} CIA cycles "
+                          f"(turn Turbo Control off)")
+        computer.machine.writemem(L_HANDLE, bytes([handles[0]]))
+        computer.machine.writemem(L_NSAMP, LAT_SAMPLES.to_bytes(2, "little") + bytes([LAT_GAP_FRAMES]))
+        if busy:
+            flood = Flood(other, LAT_BUSY_RATE)
+            flood.start()
+            time.sleep(1.0)
+        # Hands off the C64 while it measures: every readmem is a DMA that stalls the 6510.
+        expected = LAT_SAMPLES * (LAT_GAP_FRAMES + 1) * frame / phi2_hz(computer)
+        computer.machine.writemem(L_GO, bytes([1]))
+        time.sleep(expected * 0.9)
+        wait_for_mark(computer, L_DONE, expected + T_RUN_SECONDS, "the latency program did not finish", 1.0)
+        if flood is not None:
+            flood.running = False
+            detail(f"the second socket was sent {flood.sent} datagrams")
+        return LatencyResult(computer, LAT_SAMPLES)
+    finally:
+        if flood is not None:
+            flood.running = False
+        rest_uci.release()
+        for handle in handles:
+            try:
+                net.close(handle)
+            except Failure as exc:
+                detail(f"closing handle {handle} also failed: {format_exception(exc)}")
+        if other is not None:
+            other.close()
+
+
+def turbo_off(computer: UltimateApi) -> str | None:
+    """Turbo Control off, so that the program runs at 1 MHz; returns what to put back, or None."""
+    try:
+        before = computer.configs.current(*TURBO_ITEM)
+    except Exception as exc:  # noqa: BLE001 - a device without the setting is at 1 MHz
+        detail(f"Turbo Control not readable ({format_exception(exc)}); not changed")
+        return None
+    if before.strip().lower() in ("off", ""):
+        return None
+    computer.configs.set(*TURBO_ITEM, "Off")
+    detail(f"Turbo Control set to Off for the run (was {before!r})")
+    return before
+
+
+def run_read_empty_latency(peer: Peer, computer: UltimateApi, rest_uci: Uci) -> bool:
+    """One READ on an empty UDP socket is answered within a video frame, quiet and busy."""
+    section("read-empty-latency")
+    put_back = turbo_off(computer)
+    try:
+        # Both runs are measured before either is judged, so a failing quiet run still
+        # reports the busy figures.
+        results = {}
+        for busy in (False, True):
+            what = "busy" if busy else "quiet"
+            results[what] = time_single_reads_on_c64(computer, rest_uci, peer, busy)
+            detail(f"{what}: {results[what].describe()}")
+        for what, result in results.items():
+            with check(f"{what}: every READ was answered, and with no data"):
+                if result.flags or result.done != LAT_SAMPLES or result.statuses != {0x02}:
+                    raise Failure(f"flags {result.flags} (bit 0 a READ never answered, bit 1 the interface "
+                                  f"would not go Idle), {result.done} of {LAT_SAMPLES} READs recorded, "
+                                  f"status bytes {sorted(result.statuses)}")
+            with check(f"{what}: the slowest READ was ready within {LAT_LIMIT_FRAMES:g} video frame"):
+                if result.worst > LAT_LIMIT_FRAMES * result.frame:
+                    raise Failure(f"worst {result.worst} cycles, the limit is "
+                                  f"{LAT_LIMIT_FRAMES * result.frame:.0f}; median {result.median}, "
+                                  f"{100 * result.within_frame:.1f} % within a frame")
+    finally:
+        if put_back is not None:
+            computer.configs.set(*TURBO_ITEM, put_back)
+    return True
+
+
 def close_quietly(net: Net, handles: list[int]) -> None:
     """Close every handle a scenario opened; an error means it was already gone."""
     for handle in handles:
@@ -1388,6 +1865,9 @@ def main() -> int:
                 run_empty_datagram_keeps_udp_open, net, peer)
             run(route, "multi-block-state-does-not-leak",
                 run_multi_block_state_does_not_leak, net, peer)
+            run(route, "read-returns-waiting-data", run_read_returns_waiting_data, net, peer)
+            run(route, "read-data-after-empty-reply",
+                run_read_data_after_empty_reply, net, peer)
 
             def reset_and_reopen(route=route):
                 """Reset the C64 and hand back a driver that reaches the target."""
@@ -1397,6 +1877,25 @@ def main() -> int:
                     native_started = True
                     return Net(build_driver(route, computer, args.busy_timeout))
                 return Net(rest_uci)
+            # These time READs from a 6502 program, which takes the machine: each resets it
+            # first, and the native agent is started again afterwards. The program does the
+            # timing, so the route changes nothing: once.
+            for name, scenario in (("read-empty-answers-at-once", run_read_empty_answers_at_once),
+                                   ("read-empty-latency", run_read_empty_latency)):
+                if name not in selected or route != routes[0]:
+                    continue
+                if target.split:
+                    # Same reason as the native route above: the 6510 reaches the
+                    # host's command interface, not the cartridge's, so a program
+                    # on the C64 cannot time READs against the device under test.
+                    check_start(f"{name} can time READs from the C64")
+                    check_skip(f"{target.device} is a cartridge in {target.computer}, and 6502 "
+                               f"code on {target.computer} reaches its own command interface "
+                               f"rather than the cartridge's")
+                    results[f"{name} [{route}]"] = None
+                else:
+                    run(route, name, scenario, peer, computer, rest_uci)
+                    net = reset_and_reopen()
             # Last on purpose: on the native route the reset inside it ends
             # the 6502 agent that `net` wraps, so nothing can follow it here.
             run(route, "reset-closes-uci-sockets",

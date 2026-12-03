@@ -540,6 +540,75 @@ static void test_read_hop(void)
     peer_stop(&peer);
 }
 
+// A READ that finds nothing answers at once with no data, and answers the same way again
+// and again. Data that arrives after such a reply is returned by the next READ, whole and
+// once: the empty READs neither lose it nor leave a copy behind. UDP and TCP.
+static void test_read_after_empty(void)
+{
+    for (int stream = 0; stream < 2; stream++) {
+        const char *kind = stream ? "tcp" : "udp";
+        Peer peer;
+        peer_start(&peer, stream ? SOCK_STREAM : SOCK_DGRAM, false);
+        int s = open_socket_to(stream ? 0x07 : 0x08, peer.port);
+        CHECK(s >= 0, "read after empty %s: open", kind);
+        Message *reply, *status;
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        if (stream) {
+            for (int i = 0; i < 200 && peer.client < 0; i++) usleep(10000);
+            CHECK(peer.client >= 0, "read after empty %s: the peer never accepted", kind);
+        } else {
+            uint8_t hello[] = { 3, 0x11, (uint8_t)s, 'h' };
+            run(hello, sizeof(hello), &reply, &status);
+            char got[16];
+            recvfrom(peer.listener, got, sizeof(got), 0, (struct sockaddr *)&from, &fl);
+        }
+        const uint8_t read[] = { 3, 0x10, (uint8_t)s, 16, 0 };
+        // Nothing queued: three READs, each at once, each with length $FFFF and NO DATA.
+        for (int i = 0; i < 3; i++) {
+            long start = now_ms();
+            bool answered = run(read, sizeof(read), &reply, &status, 2000);
+            long took = now_ms() - start;
+            CHECK(answered && took < 30, "read after empty %s: empty READ %d took %ld ms (not answered: %d)",
+                  kind, i, took, !answered);
+            if (!answered) {
+                // A worker stuck in a blocking receive cannot take the commands that follow,
+                // so the suite ends here rather than at its time limit.
+                printf("Network target: %d checks, %d failures\n", checks, failures);
+                fflush(stdout);
+                _exit(1);
+            }
+            CHECK(reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF,
+                  "read after empty %s: empty READ %d reply length %d", kind, i, reply->length);
+            CHECK(status->length > 12 && !memcmp(status->message, "02,NO DATA: ", 12),
+                  "read after empty %s: empty READ %d status %.*s", kind, i, status->length, status->message);
+        }
+        // Data arrives after those replies.
+        const char payload[] = "late-arrival-0123456789";
+        const int n = 16;
+        if (stream) {
+            send(peer.client, payload, n, 0);
+        } else {
+            sendto(peer.listener, payload, n, 0, (struct sockaddr *)&from, fl);
+        }
+        usleep(20000);
+        bool answered = run(read, sizeof(read), &reply, &status, 2000);
+        CHECK(answered && reply->length == n + 2 && reply->message[0] == n && reply->message[1] == 0 &&
+              !memcmp(reply->message + 2, payload, n) && status_is(status, "00,OK"),
+              "read after empty %s: the READ after the data got %d bytes, status %.*s", kind,
+              answered ? reply->length : -1, answered ? status->length : 0, answered ? (const char *)status->message : "");
+        // And once: the same READ again finds nothing.
+        answered = run(read, sizeof(read), &reply, &status, 2000);
+        CHECK(answered && reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF &&
+              status->length > 12 && !memcmp(status->message, "02,NO DATA: ", 12),
+              "read after empty %s: the data came back a second time (reply length %d)", kind,
+              answered ? reply->length : -1);
+        const uint8_t close_cmd[] = { 3, 0x09, (uint8_t)s };
+        run(close_cmd, 3, &reply, &status);
+        peer_stop(&peer);
+    }
+}
+
 // A WRITE that meets a link with no free buffer keeps trying, a tick at a time, as
 // the blocking send it was; after NET_SEND_NOMEM_MS without progress it reports the error;
 // an abort stops it within a tick. It runs on the worker, so the UCI side never waits.
@@ -652,6 +721,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "quick")) test_quick_behind_lookup();
     if (!only || !strcmp(only, "open-at-abort")) test_open_at_abort();
     if (!only || !strcmp(only, "read-hop")) test_read_hop();
+    if (!only || !strcmp(only, "read-after-empty")) test_read_after_empty();
     if (!only || !strcmp(only, "nomem")) test_write_nomem();
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
