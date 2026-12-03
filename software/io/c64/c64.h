@@ -548,6 +548,13 @@ public:
         return __cart_ram_start;
     }
 
+    // The 256K right above the cartridge RAM, where the FPGA maps the window
+    // of a Magic Desk Plus onto its EEPROM and SRAM (all_carts_v5.vhd).
+    static uint8_t *get_cartridge_store_addr(void) {
+        extern uint8_t __cart_ram_limit[256*1024];
+        return __cart_ram_limit;
+    }
+
     static void get_eeprom_data(uint8_t *buffer);
     static void set_eeprom_data(uint8_t *buffer);
     static bool get_eeprom_dirty(void);

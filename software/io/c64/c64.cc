@@ -1641,8 +1641,7 @@ void C64::set_cartridge(cart_def *cart)
             C64_CRT :: load_crt(CARTS_DIRECTORY, crt, &current_cart_def, cart_mem);
         } else {
             // No cartridge any more, so nothing of the last one is left to
-            // save: a Magic Desk Plus store lives in the memory the REU takes
-            // over, and Save Cartridge would write the REU's contents as it.
+            // save, the store of a Magic Desk Plus included.
             C64_CRT :: clear_crt();
             if (cfg->get_value(CFG_C64_REU_EN) == 2) { // GeoRAM
                 current_cart_def.type = CART_TYPE_GEORAM;

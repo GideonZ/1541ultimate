@@ -13,7 +13,7 @@
 uint8_t _eapi_65_start[768];
 uint32_t host_fpga_capabilities = CAPAB_EEPROM;
 uint32_t host_cart_max_rom = 0;
-uint8_t host_reu_memory[256 * 1024];
+uint8_t host_store_memory[256 * 1024];
 
 static const uint32_t K = 1024;
 static const uint32_t MB = 1024 * K;
@@ -429,7 +429,7 @@ static void test_save_keeps_memory(void)
 // and the EEPROM as raw images beside the cartridge and refuses a CRT with
 // anything but ROM chunks, so the firmware reads and writes them the same way,
 // named after the CRT -- test.crt goes with test.sram and test.eeprom. Both
-// land in the memory the REU uses, which is why this cart prohibits the REU.
+// land in the memory above the cartridge RAM, which the FPGA maps to $DF00.
 static Crt mdplus(int rom_banks, uint8_t revision = MDPLUS_REV_SRAM_EEPROM_32K)
 {
     Crt crt(87);
@@ -456,7 +456,7 @@ static Loaded load_with_store(const Crt &crt, const std::vector<uint8_t> &sram =
     if (!eeprom.empty()) {
         files[EEPROM_FILE] = eeprom;
     }
-    memset(host_reu_memory, 0x5A, sizeof(host_reu_memory));
+    memset(host_store_memory, 0x5A, sizeof(host_store_memory));
     return load(crt, max_rom);
 }
 
@@ -469,14 +469,14 @@ static void test_magic_desk_plus(void)
           r.type, r.prohibit, CART_TYPE_DOMARK, CART_PROHIBIT_DEXX);
 
     // Without files beside it the store reads as an erased device rather than
-    // as what the last cartridge left in the REU.
+    // as what the Magic Desk Plus before it left there.
     r = load_with_store(mdplus(32));
     CHECK(r.rc == SSRET_OK && r.type == (CART_TYPE_MDPLUS | VARIANT_1),
           "Magic Desk Plus without store files: type $%02X, want $%02X",
           r.type, CART_TYPE_MDPLUS | VARIANT_1);
-    CHECK(all_ff(host_reu_memory, MDPLUS_EEPROM_32K),
+    CHECK(all_ff(host_store_memory, MDPLUS_EEPROM_32K),
           "a Magic Desk Plus without an EEPROM file does not find it erased");
-    CHECK(all_ff(host_reu_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
+    CHECK(all_ff(host_store_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
           "a Magic Desk Plus without an SRAM file does not find it erased");
 
     // The revision byte says which parts are fitted, and with them the page
@@ -505,25 +505,25 @@ static void test_magic_desk_plus(void)
         CHECK(r.type == row.type, "%s: cartridge type $%02X, want $%02X", row.what, r.type, row.type);
         // The window is all of $DF00..$DFFF and the registers sit at $DE00 to
         // $DE03, so nothing else may have either I/O page: not the UCI at
-        // $DF1C, not the sampler, not an ACIA, and not the REU whose memory
-        // this cart borrows.
+        // $DF1C, not the sampler, not an ACIA, and not the REU, whose
+        // registers are at $DF00.
         CHECK(r.prohibit == CART_PROHIBIT_IO, "%s: prohibit $%03X, want $%03X",
               row.what, r.prohibit, CART_PROHIBIT_IO);
         CHECK(r.guard_intact, "%s: wrote past the cartridge region", row.what);
         if (row.sram) {
-            CHECK(!memcmp(host_reu_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
+            CHECK(!memcmp(host_store_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
                   "%s: the SRAM file is not in the store", row.what);
         } else {
-            CHECK(all_ff(host_reu_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
+            CHECK(all_ff(host_store_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
                   "%s: an SRAM file was read for a cart without SRAM", row.what);
         }
         if (row.eeprom) {
-            CHECK(!memcmp(host_reu_memory, eeprom.data(), row.eeprom),
+            CHECK(!memcmp(host_store_memory, eeprom.data(), row.eeprom),
                   "%s: the EEPROM file is not in the store", row.what);
-            CHECK(all_ff(host_reu_memory + row.eeprom, MDPLUS_EEPROM_32K - row.eeprom),
+            CHECK(all_ff(host_store_memory + row.eeprom, MDPLUS_EEPROM_32K - row.eeprom),
                   "%s: the EEPROM area past the part is not erased", row.what);
         } else {
-            CHECK(all_ff(host_reu_memory, MDPLUS_EEPROM_32K),
+            CHECK(all_ff(host_store_memory, MDPLUS_EEPROM_32K),
                   "%s: an EEPROM file was read for a cart without EEPROM", row.what);
         }
     }
@@ -535,9 +535,9 @@ static void test_magic_desk_plus(void)
         r = load_with_store(mdplus(16, MDPLUS_REV_SRAM_EEPROM_32K), payload(3, MDPLUS_SRAM_SIZE - 1),
                             payload(4, size));
         CHECK(r.rc == SSRET_OK, "store files of the wrong size: load returned %d", r.rc);
-        CHECK(all_ff(host_reu_memory, MDPLUS_EEPROM_32K),
+        CHECK(all_ff(host_store_memory, MDPLUS_EEPROM_32K),
               "a %d byte EEPROM file for a 32K part was read", size);
-        CHECK(all_ff(host_reu_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
+        CHECK(all_ff(host_store_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
               "an SRAM file one byte short was read");
     }
 
@@ -594,8 +594,8 @@ static void test_magic_desk_plus_save(void)
         // What the game wrote while it ran.
         const std::vector<uint8_t> sram = payload(5005, MDPLUS_SRAM_SIZE);
         const std::vector<uint8_t> eeprom = payload(6006, MDPLUS_EEPROM_32K);
-        memcpy(host_reu_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE);
-        memcpy(host_reu_memory, eeprom.data(), MDPLUS_EEPROM_32K);
+        memcpy(host_store_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE);
+        memcpy(host_store_memory, eeprom.data(), MDPLUS_EEPROM_32K);
 
         files.erase("saved.sram");
         files.erase("saved.eeprom");
@@ -623,17 +623,17 @@ static void test_magic_desk_plus_save(void)
 
         // Load what was saved, and the store comes back.
         files["saved.crt"] = file;
-        memset(host_reu_memory, 0x5A, sizeof(host_reu_memory));
+        memset(host_store_memory, 0x5A, sizeof(host_store_memory));
         std::vector<uint8_t> mem(4 * MB + GUARD, 0x5A);
         cart_def def;
         rc = C64_CRT::load_crt("/", "saved.crt", &def, mem.data());
         CHECK(rc == SSRET_OK, "save %s: loading the saved cartridge returned %d", row.what, rc);
         if (row.sram) {
-            CHECK(!memcmp(host_reu_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
+            CHECK(!memcmp(host_store_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
                   "save %s: the SRAM did not survive save and load", row.what);
         }
         if (row.eeprom) {
-            CHECK(!memcmp(host_reu_memory, eeprom.data(), row.eeprom),
+            CHECK(!memcmp(host_store_memory, eeprom.data(), row.eeprom),
                   "save %s: the EEPROM did not survive save and load", row.what);
         }
     }
@@ -654,7 +654,7 @@ static SubsysResultCode_e load_mdp_as(const char *path, const char *name, uint8_
 {
     auto &files = FileManager::getFileManager()->files;
     files[FileManager::key(path, name)] = mdplus(16, rev).bytes();
-    memset(host_reu_memory, 0x5A, sizeof(host_reu_memory));
+    memset(host_store_memory, 0x5A, sizeof(host_store_memory));
     host_cart_max_rom = 4 * MB;
     std::vector<uint8_t> mem(4 * MB + GUARD, 0x5A);
     cart_def def;
@@ -677,7 +677,7 @@ static void test_magic_desk_plus_store_files(void)
     files["Usb0/games.sram"] = other;
     SubsysResultCode_e rc = load_mdp_as("", "/Usb0/games.v2/murder");
     CHECK(rc == SSRET_OK, "a CRT without an extension under a dotted directory: load returned %d", rc);
-    CHECK(!memcmp(host_reu_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
+    CHECK(!memcmp(host_store_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
           "a dot in a directory name cut the store file's name short");
 
     // The same file reached as a path and a name, as the file browser has it,
@@ -685,7 +685,7 @@ static void test_magic_desk_plus_store_files(void)
     files.clear();
     files["Usb0/games.v2/murder.v1.sram"] = sram;
     rc = load_mdp_as("/Usb0/games.v2/", "murder.v1.crt");
-    CHECK(rc == SSRET_OK && !memcmp(host_reu_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
+    CHECK(rc == SSRET_OK && !memcmp(host_store_memory + MDPLUS_SRAM_OFFSET, sram.data(), MDPLUS_SRAM_SIZE),
           "murder.v1.crt does not read murder.v1.sram");
 
     // A save that fails part way leaves the previous save as it was, and no
@@ -700,7 +700,7 @@ static void test_magic_desk_plus_store_files(void)
         room.clear();
         rc = load_mdp_as("/", "game.crt");
         CHECK(rc == SSRET_OK, "save over a full medium: load returned %d", rc);
-        memset(host_reu_memory, 0x11, sizeof(host_reu_memory));   // what the game wrote since
+        memset(host_store_memory, 0x11, sizeof(host_store_memory));   // what the game wrote since
         files["saved.sram"] = old_sram;
         files["saved.eeprom"] = old_eeprom;
         room[full] = 1000;
@@ -734,7 +734,7 @@ static void test_magic_desk_plus_store_files(void)
     CHECK(C64_CRT::store_exists("/", "new.crt"), "store_exists missed an SRAM file");
 
     // Once the cartridge is gone, as after a reboot into no cartridge, there is
-    // nothing of it left to save: the memory it used is the REU's again.
+    // nothing of it left to save.
     C64_CRT::clear_crt();
     files.clear();
     CHECK(!C64_CRT::is_valid(), "a cleared cartridge still reads as valid");
@@ -782,8 +782,8 @@ static const uint8_t mdplus_real_header[0x40] = {
 //
 // The bank payloads are this file's own, since what is regressed is the shape
 // and the header, not the manager's 6502. A store the image does not bring has
-// to read as an erased device: it lives in the memory the REU uses, and the
-// manager's own SRAM and EEPROM detection is what reads it first.
+// to read as an erased device: its memory may hold what an earlier image left
+// there, and the manager's own SRAM and EEPROM detection is what reads it first.
 //
 // https://github.com/crystalct/MagicDeskPlus/tree/main/CRT_TEST
 static void test_magic_desk_plus_real_image(void)
@@ -824,9 +824,9 @@ static void test_magic_desk_plus_real_image(void)
         CHECK(!wrong, "mdplustest.crt in %dK: %d of 32 ROM banks are not at bank * 16K, first bank %d",
               max_rom / K, wrong, first_wrong);
 
-        CHECK(all_ff(host_reu_memory, MDPLUS_EEPROM_32K),
+        CHECK(all_ff(host_store_memory, MDPLUS_EEPROM_32K),
               "mdplustest.crt in %dK: the EEPROM the image does not carry is not erased", max_rom / K);
-        CHECK(all_ff(host_reu_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
+        CHECK(all_ff(host_store_memory + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE),
               "mdplustest.crt in %dK: the SRAM the image does not carry is not erased", max_rom / K);
     }
 }

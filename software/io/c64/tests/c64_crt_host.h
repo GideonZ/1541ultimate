@@ -142,10 +142,9 @@ public:
 };
 
 #define CAPAB_EEPROM 0x00400000
-// The memory the REU uses, which is where a Magic Desk Plus keeps its store.
+// The memory above the cartridge RAM, where a Magic Desk Plus keeps its store.
 // Defined by the test, so that both it and the loader see the same bytes.
-extern uint8_t host_reu_memory[256 * 1024];
-#define REU_MEMORY_BASE host_reu_memory
+extern uint8_t host_store_memory[256 * 1024];
 extern uint32_t host_fpga_capabilities;
 extern uint32_t host_cart_max_rom;
 static inline uint32_t getFpgaCapabilities(void) { return host_fpga_capabilities; }
@@ -153,6 +152,7 @@ static inline uint32_t getFpgaCapabilities(void) { return host_fpga_capabilities
 class C64 {
 public:
     static uint32_t get_cartridge_max_rom(void) { return host_cart_max_rom; }
+    static uint8_t *get_cartridge_store_addr(void) { return host_store_memory; }
     static void set_eeprom_data(uint8_t *) {}
     static void get_eeprom_data(uint8_t *) {}
     static bool get_eeprom_dirty(void) { return false; }

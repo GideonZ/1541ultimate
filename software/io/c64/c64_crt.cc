@@ -488,11 +488,11 @@ void C64_CRT::configure_cart(cart_def *def)
 {
     printf("Total ROM size read: %6x bytes.\n", total_read);
 
-    // The store starts erased, because it lives in the memory the REU uses and
-    // would otherwise be whatever the cartridge before it left there. Whatever
-    // files beside the image bring is read over it after this (load_mdp_store).
+    // The store starts erased, because its memory would otherwise hold whatever
+    // the Magic Desk Plus before it left there. Whatever files beside the image
+    // bring is read over it after this (load_mdp_store).
     if (local_type == CART_MDPLUS) {
-        uint8_t *store = (uint8_t *)REU_MEMORY_BASE;
+        uint8_t *store = C64::get_cartridge_store_addr();
         memset(store, 0xFF, MDPLUS_EEPROM_32K);
         memset(store + MDPLUS_SRAM_OFFSET, 0xFF, MDPLUS_SRAM_SIZE);
     }
@@ -525,8 +525,8 @@ void C64_CRT::configure_cart(cart_def *def)
             break;
         case CART_MDPLUS:
             // 128 banks of 8K instead of 64, a page register at DE01, a control
-            // register at DE03 and a 256 byte window at DF00. The window lives
-            // in the memory the REU uses, so the two cannot both be on.
+            // register at DE03 and a 256 byte window at DF00 onto the store,
+            // which has its own memory above the cartridge RAM.
             //
             // The header's revision byte says which parts are fitted, and with
             // them the page mask: a 32K EEPROM has 128 pages and masks the page
@@ -546,7 +546,7 @@ void C64_CRT::configure_cart(cart_def *def)
             // The window is the whole of DF00..DFFF and the registers sit at
             // DE00..DE03, so nothing else may have either page: that rules out
             // the UCI at DF1C, the sampler, an ACIA at either address, and the
-            // REU, whose memory this cart borrows.
+            // REU, whose registers are at DF00.
             prohibit = CART_PROHIBIT_IO;
             break;
         case CART_OCEAN_8K:
@@ -803,7 +803,7 @@ static void mdp_read_part(const char *path, const char *filename, const char *ex
 // read, and a file of the wrong size is left alone rather than half applied.
 void C64_CRT::load_mdp_store(const char *path, const char *filename)
 {
-    uint8_t *store = (uint8_t *)REU_MEMORY_BASE;
+    uint8_t *store = C64::get_cartridge_store_addr();
     if (mdp_has_sram()) {
         mdp_read_part(path, filename, MDPLUS_SRAM_EXT, store + MDPLUS_SRAM_OFFSET, MDPLUS_SRAM_SIZE);
     }
@@ -905,7 +905,7 @@ SubsysResultCode_e C64_CRT::save_store(const char *path, const char *filename)
         return SSRET_OK;
     }
     FileManager *fm = FileManager::getFileManager();
-    const uint8_t *store = (const uint8_t *)REU_MEMORY_BASE;
+    const uint8_t *store = C64::get_cartridge_store_addr();
     mdp_part parts[2];
     int n = mdp_parts(crt->mdp_has_sram(), crt->mdp_eeprom_size(), parts);
 

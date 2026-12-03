@@ -6,7 +6,7 @@
 -- window and for the ROM window. Checks the four behaviours the format
 -- specifies, plus the two the Ultimate has to get right for it to be usable:
 -- the window has to stay served with the ROM switched off, and the address has
--- to stay inside the region the REU and GeoRAM share.
+-- to stay inside its own 256K right above the cartridge RAM.
 --
 -- Runs against a v3.15 checkout:
 --   ghdl -r --std=02 tb_magic_desk_plus
@@ -24,6 +24,7 @@ end entity;
 architecture arch of tb_magic_desk_plus is
     constant c_magic_desk_p : std_logic_vector(4 downto 0) := "10010";
     constant c_georam_base  : std_logic_vector(27 downto 0) := X"1000000";
+    constant c_mdp_base     : std_logic_vector(27 downto 0) := X"0F00000";
 
     signal clock       : std_logic := '0';
     signal reset       : std_logic := '1';
@@ -256,17 +257,23 @@ begin
         check(mem_addr(15 downto 8) = X"FF", "the SRAM must use all 256 pages");
 
         ------------------------------------------------------------------
-        report "everything stays inside the shared region" severity note;
+        report "everything stays inside the area above the cartridge RAM" severity note;
         ------------------------------------------------------------------
+        -- g_ram_base is left at its default, 0x0EF0000, so the area is the
+        -- 256K from 0x0F00000. The highest SRAM byte and the lowest EEPROM
+        -- byte must both be in it, away from the REU and GeoRAM at 0x1000000.
         io_wr(X"DE03", X"21");
         io_wr(X"DE01", X"FF");
         bus_at(X"DFFF");
-        -- g_georam_base is 0x1000000, so bit 24 belongs to the region itself.
-        -- What has to stay clear is everything between it and the 256K the
-        -- SRAM and EEPROM occupy.
-        check(mem_addr(25 downto 24) = "01", "the window must sit in the shared region");
-        check(mem_addr(23 downto 18) = "000000",
-              "the window must not reach past the first 256K of the region");
+        check(mem_addr(25 downto 18) = unsigned(c_mdp_base(25 downto 18)),
+              "the highest SRAM byte must be in the area above the cartridge RAM");
+        check(mem_addr(17 downto 0) = "11" & X"FFFF",
+              "the highest SRAM byte must be the last byte of the area");
+        io_wr(X"DE03", X"00");
+        io_wr(X"DE01", X"00");
+        bus_at(X"DF00");
+        check(mem_addr = unsigned(c_mdp_base(25 downto 0)),
+              "the first EEPROM byte must be the first byte of the area");
 
         ------------------------------------------------------------------
         errors <= n_err;

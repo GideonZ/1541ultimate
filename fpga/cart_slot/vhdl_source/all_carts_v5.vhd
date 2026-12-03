@@ -82,7 +82,15 @@ architecture gideon of all_carts_v5 is
     signal mdp_half     : std_logic; -- DE03 bit 0: which 64K half of the SRAM
     signal mdp_sram     : std_logic; -- DE03 bit 5: 1 = SRAM, 0 = EEPROM
     signal mdp_page_m   : std_logic_vector(7 downto 0);
-    
+
+    -- The SRAM and EEPROM live in a 256K area of their own, right above the 64K
+    -- of cartridge RAM. On the targets that have room for this mapper, the
+    -- cartridge ROM sits elsewhere (0x3C00000), so that area is free; the
+    -- firmware learns from cart_slot_registers whether the mapper is there.
+    -- The area must start on a 256K boundary.
+    constant c_mdp_base : std_logic_vector(27 downto 0) :=
+        std_logic_vector(unsigned(g_ram_base) + X"0010000");
+
     signal freeze_act_d : std_logic;
     signal cart_en      : std_logic;
     signal do_io2       : std_logic;
@@ -837,12 +845,9 @@ begin
         when GEO =>
             mem_addr_i <= g_georam_base(27 downto 24) & georam_bank & slot_addr(7 downto 0);
         when MDP =>
-            -- Shares the region the REU and GeoRAM use, so no target needs a
-            -- memory area of its own for this. The EEPROM occupies the first
-            -- 128K of it and the SRAM the second, which keeps both inside the
-            -- 256K every target has there. DE03 bit 0 picks the SRAM half
-            -- only; the EEPROM ignores it.
-            mem_addr_i <= g_georam_base(27 downto 24) & "000000" & mdp_sram &
+            -- The EEPROM occupies the first 128K of the area and the SRAM the
+            -- second. DE03 bit 0 picks the SRAM half only; the EEPROM ignores it.
+            mem_addr_i <= c_mdp_base(27 downto 18) & mdp_sram &
                           (mdp_half and mdp_sram) & mdp_page_m & slot_addr(7 downto 0);
         when others =>        
             mem_addr_i <= rom_addr;

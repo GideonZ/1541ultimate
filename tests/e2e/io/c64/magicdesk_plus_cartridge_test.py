@@ -43,9 +43,9 @@ EEPROM as it was loaded.
 Two more things about saving follow. A save under a name whose store file is
 already there without its CRT has to ask first, and answered No it has to
 leave that file alone. And once the machine is rebooted into no cartridge,
-"Save Cartridge" must be gone from the task menu: the store lived in the
-memory the REU uses, and a save then would write the REU's contents as the
-game's. The configured cartridge is set to none for that and put back after.
+"Save Cartridge" must be gone from the task menu: there is no cartridge left
+whose store a save could write. The configured cartridge is set to none for
+that and put back after.
 
 The mapper is cartridge logic in the FPGA image rather than firmware, and no
 shipped image has it, so the suite is gated on
@@ -83,7 +83,7 @@ MARKER = 0x1FF0             # $9FF0 in each bank
 ROM_DISABLE = 0x80          # $DE00 bit 7
 
 # The store, as the cartridge logic addresses it: the EEPROM first and the
-# 128K of SRAM above it, both in the memory the REU uses.
+# 128K of SRAM above it, both in the memory above the cartridge RAM.
 EEPROM_SIZE = 0x8000        # 32K, so the page register is masked to $7F
 EEPROM_PAGES = EEPROM_SIZE // 0x100
 SRAM_SIZE = 0x20000         # 128K, in address order: half 0, then half 1
