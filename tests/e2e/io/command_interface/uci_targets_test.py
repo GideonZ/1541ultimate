@@ -854,7 +854,7 @@ class VicListener:
                           f"did not ask for them")
 
 
-# More opted-in start/stop cycles than lwIP has UDP sockets (MEMP_NUM_UDP_PCB 8).
+# More opted-in start/stop cycles than lwIP has UDP sockets (MEMP_NUM_UDP_PCB 12).
 PALETTE_SOCKET_CYCLES = 20
 # A multicast group in 224-231, which #871 moved from unicast to multicast.
 PALETTE_LOW_MULTICAST_GROUP = "230.0.1.64"
@@ -1103,7 +1103,7 @@ def run_palette_stream(session: RestSession, uci: Uci) -> bool:
         with check(f"{scenario}: palette packets still arrive after "
                    f"{PALETTE_SOCKET_CYCLES} opted-in starts and stops"):
             # Each opted-in start opens the palette socket and each stop closes
-            # it. lwIP has 8 UDP sockets in all, so a socket that is not given
+            # it. lwIP has 12 UDP sockets in all, so a socket that is not given
             # back runs the pool dry well within these cycles.
             for cycle in range(1, PALETTE_SOCKET_CYCLES + 1):
                 arming.stop("video")
