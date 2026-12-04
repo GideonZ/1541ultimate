@@ -28,8 +28,12 @@
 //   - it takes a datagram from any sender address, as long as the sender used the given
 //     remote port as its source port, and drops everything else;
 //   - it is bound to every local address, and the command has no way to pick an interface;
-//   - WRITE_SOCKET on it is refused with "12,SEND ERROR: <errno>" (EDESTADDRREQ), the reply
-//     data is FF FF, and nothing is sent (the socket has no destination to send to).
+//   - broadcasts to the local port from that source port are delivered too (lwIP is built
+//     with IP_SOF_BROADCAST_RECV 0). Multicast is not, since the command cannot join a
+//     group; only a group the firmware joined for itself would reach it;
+//   - WRITE_SOCKET on it is refused with "12,SEND ERROR: <errno>", where errno is the
+//     firmware's EDESTADDRREQ (121 on the device, from newlib; the number is the firmware's,
+//     not a protocol constant). The reply data is FF FF and nothing is sent.
 // The remote port is still required: 0 is refused with "82,PARAMETER(S) OUT OF RANGE".
 #define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10

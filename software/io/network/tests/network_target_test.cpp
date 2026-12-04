@@ -734,15 +734,55 @@ static void test_udp_local_any_host_is_receive_only(void)
         int n = recv(peer.listener, got, sizeof(got), MSG_DONTWAIT);
         printf("udp-local to %s: write status=%.*s peer recv=%d\n", host, status->length, status->message, n);
         if (any) {
-            CHECK(ok && status->length > 15 && !memcmp(status->message, "12,SEND ERROR: ", 15) &&
+            char expected[32];
+            snprintf(expected, sizeof(expected), "12,SEND ERROR: %d", EDESTADDRREQ);
+            CHECK(ok && status_is(status, expected) &&
                   reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF,
-                  "write to a 0.0.0.0 socket is refused with a SEND ERROR and FF FF");
+                  "write to a 0.0.0.0 socket answers %s and FF FF", expected);
             CHECK(n < 0, "nothing left a 0.0.0.0 socket (peer recv %d)", n);
         } else {
             CHECK(ok && status_is(status, "00,OK") && n == 2, "write to a 127.0.0.1 socket arrives (recv %d)", n);
         }
         const uint8_t close_cmd[] = { 3, 0x09, s };
         run(close_cmd, 3, &reply, &status);
+    }
+    peer_stop(&peer);
+}
+
+// The receive-only mark follows its socket when another is closed: closing a 0.0.0.0 socket
+// must not make its neighbour receive-only (or free), in either order of opening.
+static void test_udp_local_flags_follow_sockets(void)
+{
+    Peer peer;
+    peer_start(&peer, SOCK_DGRAM, false);
+    for (int any_first = 1; any_first >= 0; any_first--) {
+        Message *reply, *status;
+        uint8_t any_cmd[32] = { 3, 0x0A, (uint8_t)(peer.port & 0xFF), (uint8_t)(peer.port >> 8), 0, 0 };
+        strcpy((char *)any_cmd + 6, "0.0.0.0");
+        int any = -1, plain = -1;
+        for (int step = 0; step < 2; step++) {
+            if ((step == 0) == (any_first == 1)) {
+                bool ok = run(any_cmd, 6 + 7, &reply, &status);
+                any = (ok && status_is(status, "00,OK") && reply->length == 3) ? reply->message[0] : -1;
+            } else {
+                plain = open_socket_to(0x08, peer.port);
+            }
+        }
+        CHECK(any >= 0 && plain >= 0, "both sockets opened (any first: %d)", any_first);
+        if (any < 0 || plain < 0) {
+            continue;
+        }
+        const uint8_t close_any[] = { 3, 0x09, (uint8_t)any };
+        run(close_any, 3, &reply, &status);
+        uint8_t w[] = { 3, 0x11, (uint8_t)plain, 'h', 'i' };
+        bool ok = run(w, sizeof(w), &reply, &status);
+        usleep(50000);
+        char got[16];
+        int n = recv(peer.listener, got, sizeof(got), MSG_DONTWAIT);
+        CHECK(ok && status_is(status, "00,OK") && n == 2,
+              "a plain socket still sends after the 0.0.0.0 one closed (any first: %d, recv %d)", any_first, n);
+        const uint8_t close_plain[] = { 3, 0x09, (uint8_t)plain };
+        run(close_plain, 3, &reply, &status);
     }
     peer_stop(&peer);
 }
@@ -764,6 +804,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
+    if (!only || !strcmp(only, "udp-local-flags")) test_udp_local_flags_follow_sockets();
     printf("Network target: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
