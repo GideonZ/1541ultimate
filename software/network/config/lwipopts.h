@@ -195,10 +195,13 @@
 
 /**
  * MEMP_NUM_UDP_PCB: the number of UDP protocol control blocks. One
- * per active UDP "connection".
+ * per active UDP "connection". It has to cover the UDP sockets of the
+ * firmware itself (DHCP, DNS, mDNS, SNTP, SocketDMA, the streamers, syslog)
+ * and the ones a program opens through the network command interface
+ * (OPEN_UDP, OPEN_UDP_LOCAL), which get what is left.
  * (requires the LWIP_UDP option)
  */
-#define MEMP_NUM_UDP_PCB                8
+#define MEMP_NUM_UDP_PCB                12
 
 /**
  * MEMP_NUM_TCP_PCB: the number of simultaneously active TCP connections.

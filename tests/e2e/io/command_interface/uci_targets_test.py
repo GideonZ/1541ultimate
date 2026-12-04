@@ -854,7 +854,7 @@ class VicListener:
                           f"did not ask for them")
 
 
-# More opted-in start/stop cycles than lwIP has UDP sockets (MEMP_NUM_UDP_PCB 8).
+# More opted-in start/stop cycles than lwIP has UDP sockets (MEMP_NUM_UDP_PCB 12).
 PALETTE_SOCKET_CYCLES = 20
 # A multicast group in 224-231, which #871 moved from unicast to multicast.
 PALETTE_LOW_MULTICAST_GROUP = "230.0.1.64"
