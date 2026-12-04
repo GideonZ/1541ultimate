@@ -431,6 +431,10 @@ SUITES: Sequence[Suite] = (
     # and the file system.
     Suite("e2e", "uci-targets", "tests/e2e/io/command_interface/uci_targets_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --test all"),
+    # #1169 needs a physical USB volume. It deliberately fails on firmware that
+    # acknowledges a whole-sector UCI write while storing different bytes.
+    Suite("e2e", "uci-usb-write", "tests/e2e/io/command_interface/uci_usb_write_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
     # The UCI network target's READ_SOCKET: what the requested length does, and
     # what happens to a datagram larger than it (#802). This host is the
     # device's network peer, so it binds two ports and needs the device to be
