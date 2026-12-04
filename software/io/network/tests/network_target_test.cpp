@@ -709,6 +709,44 @@ static void test_zero_write(void)
     peer_stop(&peer);
 }
 
+// OPEN_UDP_LOCAL to 0.0.0.0 is receive-only: a WRITE is refused with a SEND ERROR and
+// nothing leaves the device, while the same open to a real host sends. (On the host a
+// connect to 0.0.0.0 reaches loopback, so this does not show what the socket receives.)
+static void test_udp_local_any_host_is_receive_only(void)
+{
+    Peer peer;
+    peer_start(&peer, SOCK_DGRAM, false);
+    for (int any = 1; any >= 0; any--) {
+        const char *host = any ? "0.0.0.0" : "127.0.0.1";
+        uint8_t cmd[32] = { 3, 0x0A, (uint8_t)(peer.port & 0xFF), (uint8_t)(peer.port >> 8), 0, 0 };
+        strcpy((char *)cmd + 6, host);
+        Message *reply, *status;
+        bool ok = run(cmd, 6 + (int)strlen(host), &reply, &status);
+        CHECK(ok && status_is(status, "00,OK") && reply->length == 3, "open_udp_local to %s", host);
+        if (!ok || reply->length != 3) {
+            continue;
+        }
+        uint8_t s = reply->message[0];
+        uint8_t w[] = { 3, 0x11, s, 'h', 'i' };
+        ok = run(w, sizeof(w), &reply, &status);
+        usleep(50000);
+        char got[16];
+        int n = recv(peer.listener, got, sizeof(got), MSG_DONTWAIT);
+        printf("udp-local to %s: write status=%.*s peer recv=%d\n", host, status->length, status->message, n);
+        if (any) {
+            CHECK(ok && status->length > 15 && !memcmp(status->message, "12,SEND ERROR: ", 15) &&
+                  reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF,
+                  "write to a 0.0.0.0 socket is refused with a SEND ERROR and FF FF");
+            CHECK(n < 0, "nothing left a 0.0.0.0 socket (peer recv %d)", n);
+        } else {
+            CHECK(ok && status_is(status, "00,OK") && n == 2, "write to a 127.0.0.1 socket arrives (recv %d)", n);
+        }
+        const uint8_t close_cmd[] = { 3, 0x09, s };
+        run(close_cmd, 3, &reply, &status);
+    }
+    peer_stop(&peer);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -725,6 +763,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "nomem")) test_write_nomem();
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
+    if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
     printf("Network target: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

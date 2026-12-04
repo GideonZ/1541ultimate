@@ -22,6 +22,15 @@
 #define NET_CMD_OPEN_TCP	        0x07
 #define NET_CMD_OPEN_UDP	        0x08
 #define NET_CMD_CLOSE_SOCKET        0x09
+// OPEN_UDP_LOCAL: OPEN_UDP from a local port of the caller's choice (0 = any free port),
+//   03 0A <remote port LE> <local port LE> <host>; the reply is the handle and the bound port.
+// Host 0.0.0.0 is not the BSD "any address". It is a socket that only receives:
+//   - it takes a datagram from any sender address, as long as the sender used the given
+//     remote port as its source port, and drops everything else;
+//   - it is bound to every local address, and the command has no way to pick an interface;
+//   - WRITE_SOCKET on it is refused with "12,SEND ERROR: <errno>" (EDESTADDRREQ), the reply
+//     data is FF FF, and nothing is sent (the socket has no destination to send to).
+// The remote port is still required: 0 is refused with "82,PARAMETER(S) OUT OF RANGE".
 #define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10
 #define NET_CMD_WRITE_SOCKET        0x11
