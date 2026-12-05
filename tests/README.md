@@ -336,6 +336,7 @@ e2e:
   machine-code-monitor-harness      .      .      x      x      x
   machine-code-monitor-matrix       .      .      .      x      x
   machine-code-monitor-regression      .      .      .      x      x
+  magicdesk-plus-cartridge          .      .      x      x      x
   memory-views                      .      .      x      x      x
   menu-freeze-dma                   .      .      x      x      x
   menu-reset-race                   .      .      x      x      x
@@ -376,6 +377,7 @@ e2e:
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
   uci-targets                       .      .      x      x      x
+  uci-usb-write                     .      .      .      x      x
   ui-backend-parse                  x      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
   ultimax-cartridge                 .      .      x      x      x
@@ -409,8 +411,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39     94    114    114
-  suite runs                       16     39     94    228    342
+  suites                           16     39     95    116    116
+  suite runs                       16     39     95    232    348
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

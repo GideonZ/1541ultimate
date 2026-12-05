@@ -22,6 +22,20 @@
 #define NET_CMD_OPEN_TCP	        0x07
 #define NET_CMD_OPEN_UDP	        0x08
 #define NET_CMD_CLOSE_SOCKET        0x09
+// OPEN_UDP_LOCAL: OPEN_UDP from a local port of the caller's choice (0 = any free port),
+//   03 0A <remote port LE> <local port LE> <host>; the reply is the handle and the bound port.
+// Host 0.0.0.0 is not the BSD "any address". It is a socket that only receives:
+//   - it takes a datagram from any sender address, as long as the sender used the given
+//     remote port as its source port, and drops everything else;
+//   - it is bound to every local address, and the command has no way to pick an interface;
+//   - broadcasts to the local port from that source port are delivered too (lwIP is built
+//     with IP_SOF_BROADCAST_RECV 0). Multicast is not, since the command cannot join a
+//     group; only a group the firmware joined for itself would reach it;
+//   - WRITE_SOCKET on it is refused with "12,SEND ERROR: <errno>", where errno is the
+//     firmware's EDESTADDRREQ (121 on the device, from newlib; the number is the firmware's,
+//     not a protocol constant). The reply data is FF FF and nothing is sent.
+// The remote port is still required: 0 is refused with "82,PARAMETER(S) OUT OF RANGE".
+#define NET_CMD_OPEN_UDP_LOCAL      0x0A
 #define NET_CMD_READ_SOCKET         0x10
 #define NET_CMD_WRITE_SOCKET        0x11
 
@@ -99,14 +113,17 @@ class NetworkTarget : public CommandTarget {
     // opened for itself. Any command handing out a socket must track it here.
     int sockets[NET_MAX_SOCKETS];
     int socket_count;
+    // Set for a socket opened with remote 0.0.0.0, which can only receive.
+    bool receive_only_flags[NET_MAX_SOCKETS];
 
-    bool track_socket(int socketnr);
+    bool track_socket(int socketnr, bool receive_only = false);
     void untrack_socket(int socketnr);
     bool is_datagram_socket(int socketnr);
+    bool is_receive_only(int socketnr);
     bool owns_socket(int socketnr);
     void close_all_sockets(void);
 
-    void open_socket(Message *command, Message **reply, Message **status, int);
+    void open_socket(Message *command, Message **reply, Message **status, int, int host_offset = 4, int local_port = -1);
     void read_socket(Message *command, Message **reply, Message **status);
     void write_socket(Message *command, Message **reply, Message **status);
     void close_socket(Message *command, Message **reply, Message **status);
