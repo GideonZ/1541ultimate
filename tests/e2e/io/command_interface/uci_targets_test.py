@@ -46,6 +46,7 @@ import argparse
 import ftplib
 import itertools
 import json
+import secrets
 import select
 import socket
 import sys
@@ -224,11 +225,14 @@ IEC_TYPE_PRG = 1
 # cleared between commands, so each is sent once with a longer name and then with a short
 # one, whose name has to end with the command and not run into the rest of the first
 # (#1155). A config file of only a comment loads without changing a setting; an empty
-# one is not kept on the RAM disk (measured on an Ultimate II+L, 3.15a).
-CONFIG_FILE = "/Temp/uci_e2e.cfg"
-CONFIG_LONGER_ABSENT = "/Temp/uci_e2e_a_longer_name_nobody_has.cfg"
-SAVEMEM_FILE = "/Temp/uci_e2e_mem.bin"
-SAVEMEM_LONGER = "/Temp/uci_e2e_mem_saved_under_a_longer_name.bin"
+# one is not kept on the RAM disk (measured on an Ultimate II+L, 3.15a). These four names
+# carry a token of their own run, so the two scenarios never touch a file they did not create.
+RUN_ID = secrets.token_hex(4)
+CONFIG_FILE = f"/Temp/uci_e2e_{RUN_ID}.cfg"
+CONFIG_LONGER_ABSENT = f"/Temp/uci_e2e_{RUN_ID}_a_longer_name_nobody_has.cfg"
+SAVEMEM_FILE = f"/Temp/uci_e2e_mem_{RUN_ID}.bin"
+SAVEMEM_LONGER = f"/Temp/uci_e2e_mem_{RUN_ID}_saved_under_a_longer_name.bin"
+SAVEMEM_PREFIX = SAVEMEM_FILE.rsplit("/", 1)[1].split(".")[0]
 STATUS_CANNOT_OPEN_CONFIG = b"88,CANNOT OPEN CONFIG FILE"
 
 BUSY_TIMEOUT_SECONDS = 15.0
@@ -1436,6 +1440,8 @@ def run_load_config_name(session: RestSession, ftp: "FtpFixture", uci: Uci) -> b
     """LOAD_CONFIG opens the file the command names, whatever a longer command left (#1155)."""
     scenario = "load-config-name"
     with check(f"{scenario}: put a config file that changes nothing on the RAM disk"):
+        if session.file_exists(CONFIG_FILE):
+            raise Failure(f"{scenario}: {CONFIG_FILE} is already there and is not this run's to replace")
         ftp.upload(CONFIG_FILE, b"# uci_targets_test\n")
         if not session.file_exists(CONFIG_FILE):
             raise Failure(f"{scenario}: {CONFIG_FILE} is not on the device after the upload")
@@ -1452,13 +1458,9 @@ def run_savemem_name(session: RestSession, ftp: "FtpFixture", uci: Uci) -> bool:
     """SAVEMEM writes the file the command names, whatever a longer command left (#1155)."""
     scenario = "savemem-name"
     # Without the terminator even the longer name runs into whatever came before it, so the
-    # names written cannot be predicted; everything starting like ours is cleaned up.
-    directory, prefix = SAVEMEM_FILE.rsplit("/", 1)
-    prefix = prefix.split(".")[0]
-    with check(f"{scenario}: no file of an earlier run is left, SAVEMEM never overwrites"):
-        ftp.track(directory, prefix)
-        if not ftp.cleanup():
-            raise Failure(f"{scenario}: could not delete what an earlier run left in {directory}")
+    # names written cannot be predicted. Both names start with this run's token, so every file
+    # with that prefix is one this run wrote, and only those are cleaned up.
+    directory = SAVEMEM_FILE.rsplit("/", 1)[0]
     try:
         with check(f"{scenario}: SAVEMEM with a longer name"):
             _, status = uci.transact(bytes([TARGET_CONTROL, CTRL_CMD_U64_SAVEMEM]) + SAVEMEM_LONGER.encode("ascii"))
@@ -1471,10 +1473,10 @@ def run_savemem_name(session: RestSession, ftp: "FtpFixture", uci: Uci) -> bool:
                bytes([TARGET_CONTROL, CTRL_CMD_U64_SAVEMEM]) + SAVEMEM_FILE.encode("ascii"), STATUS_OK)
         with check(f"{scenario}: the shorter name is the file that was written"):
             if not session.file_exists(SAVEMEM_FILE):
-                written = ftp.track(directory, prefix)
+                written = ftp.track(directory, SAVEMEM_PREFIX)
                 raise Failure(f"{scenario}: {SAVEMEM_FILE} is missing, written: {', '.join(written) or 'nothing'}")
     finally:
-        ftp.track(directory, prefix)
+        ftp.track(directory, SAVEMEM_PREFIX)
     return True
 
 
