@@ -34,7 +34,7 @@ import rest as rest_lib
 from api import UltimateApi
 import targets
 from report import Failure, teardown_step, check, format_exception, suite_fail, suite_ok
-from ui_backend import Browser, add_mode_argument, make_browser, strip_frame
+from ui_backend import Browser, add_mode_argument, make_browser, plan_overlay_navigation, strip_frame
 
 FTP_USER = "user"
 FTP_DEFAULT_PASSWORD = ftp_lib.FTP_DEFAULT_PASSWORD
@@ -254,7 +254,13 @@ def run_mount_test(host: str, password: str, browser: Browser, test_dir: str) ->
 
     open_fixture_directory(browser, test_dir)
     labels = open_fixture_context_menu(browser)
-    browser.choose_overlay_item(labels, "Mount Disk")
+    prefix, delta = plan_overlay_navigation(labels, "Mount Disk")
+    for character in prefix:
+        browser.type_menu_char(character)
+    browser.press_many("DOWN" if delta > 0 else "UP", abs(delta))
+    browser._settle_overlay_selection(labels, "Mount Disk")
+    # Mount can close the menu; Drive A below is the action's read-back.
+    browser.press("ENTER")
 
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
@@ -266,9 +272,6 @@ def run_mount_test(host: str, password: str, browser: Browser, test_dir: str) ->
             return
         time.sleep(0.10)
 
-    text = browser.screen()
-    if "Opening disk file failed." in text:
-        raise Failure("Browser mount failed with 'Opening disk file failed.'")
     raise Failure(f"Drive A did not mount fixture; drive_a={get_drive_a_image(host)!r}")
 
 
@@ -301,6 +304,11 @@ def main() -> int:
     with check("reset the machine to a clean starting state"):
         reset_machine(args.host, args.password)
 
+    api = UltimateApi(args.host, args.password)
+    saved_leave = api.configs.current("Drive A Settings", "Leave Menu on Mount")
+    if saved_leave not in ("No", "Yes"):
+        raise Failure(f"Unknown Leave Menu on Mount setting: {saved_leave!r}")
+
     browser = make_browser(
         args.mode, args.host, args.password or None, args.timeout,
         entry_rows=ENTRY_ROWS, status_row=STATUS_ROW,
@@ -318,8 +326,11 @@ def main() -> int:
         with check("reseed long-name fixture for mount"):
             seed_long_fixture(args.host, args.password, args.test_dir)
 
-        with check("browser mount on long filename"):
-            run_mount_test(args.host, args.password, browser, args.test_dir)
+        for leave in ("Yes", "No"):
+            with check(f"browser mount on long filename, Leave Menu on Mount={leave}"):
+                api.configs.set("Drive A Settings", "Leave Menu on Mount", leave)
+                browser.backend.ensure_ready()
+                run_mount_test(args.host, args.password, browser, args.test_dir)
 
         suite_ok("browser_long_filename_test")
         return 0
@@ -327,8 +338,12 @@ def main() -> int:
         suite_fail("browser_long_filename_test", format_exception(exc))
         return 1
     finally:
-        teardown_step("close the browser session", browser.close)
-        cleanup_remote_state(args.host, args.password, args.test_dir)
+        try:
+            teardown_step("close the browser session", browser.close)
+            cleanup_remote_state(args.host, args.password, args.test_dir)
+        finally:
+            teardown_step("restore Leave Menu on Mount", lambda: api.configs.set(
+                "Drive A Settings", "Leave Menu on Mount", saved_leave))
 
 
 if __name__ == "__main__":
