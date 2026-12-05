@@ -3,7 +3,14 @@
  * and counts the sockets it opens and closes. Every dial that does not end in a connection
  * has to give its socket back: the stack has 16 netconns for all services together.
  */
+#include "FreeRTOS.h"
+// Host RTOS uses 1 ms ticks; the firmware uses 200 Hz.
+#undef pdMS_TO_TICKS
+#define pdMS_TO_TICKS(ms) ((TickType_t)((ms) * 200 / 1000))
+static void record_delay(TickType_t ticks);
+#define vTaskDelay record_delay
 #include "modem.cc"
+#undef vTaskDelay
 
 #include <pthread.h>
 #include <unistd.h>
@@ -14,12 +21,19 @@ static int opened = 0, closed = 0;
 static bool resolve_ok = true;
 static bool connect_ok = false;
 static volatile int responses = 0;
+static bool relay_mode = false;
+static TickType_t recorded_delay = 0;
+static int delay_calls = 0;
 
 extern "C" {
 int host_modem_socket(int, int, int) { opened++; return next_fd++; }
 int host_modem_connect(int, const struct sockaddr *, socklen_t) { return connect_ok ? 0 : -1; }
 int host_modem_closesocket(int) { closed++; return 0; }
-ssize_t host_modem_recv(int, void *, size_t, int) { return 0; }
+ssize_t host_modem_recv(int, void *buffer, size_t, int) {
+    if (!relay_mode) return 0;
+    memset(buffer, 'x', 512);
+    return 512;
+}
 ssize_t host_modem_send(int, const void *, size_t n, int) { return (ssize_t)n; }
 int host_modem_setsockopt(int, int, int, const void *, socklen_t) { return 0; }
 int host_modem_gethostbyname_r(const char *, struct hostent *h, char *, size_t, struct hostent **out, int *)
@@ -49,8 +63,8 @@ void Acia::SetDSR(uint8_t) {}
 void Acia::SetCTS(uint8_t) {}
 void Acia::EnableRTSInRx(uint8_t) {}
 void Acia::SetRxPushback(uint8_t) {}
-int Acia::GetRxSpace(void) { return 0; }
-volatile uint8_t *Acia::GetRxPointer(void) { return NULL; }
+int Acia::GetRxSpace(void) { return relay_mode ? 255 : 0; }
+volatile uint8_t *Acia::GetRxPointer(void) { static uint8_t buffer[512]; return buffer; }
 void Acia::AdvanceRx(int) {}
 InitFunction::InitFunction(const char *, initFunction_t, void *, void *, int) {}
 InitFunction::~InitFunction() {}
@@ -60,6 +74,12 @@ ListenerSocket::~ListenerSocket() {}
 int ListenerSocket::Start(int) { return 0; }
 
 static Modem *m;
+static void record_delay(TickType_t ticks)
+{
+    recorded_delay = ticks;
+    delay_calls++;
+    m->keepConnection = false;
+}
 static void *caller_thread(void *) { m->Caller(); return NULL; }
 
 static void dial(const char *host)
@@ -104,9 +124,26 @@ static void check(const char *what)
     if (!ok) failures++;
 }
 
+static void check_loop_delay(int setting, TickType_t expected)
+{
+    m->cfg->loop_delay = setting;
+    relay_mode = true;
+    recorded_delay = 0;
+    delay_calls = 0;
+    m->keepConnection = true;
+    m->RunRelay(42);
+    relay_mode = false;
+    bool ok = delay_calls == 1 && recorded_delay == expected;
+    printf("Loop Delay %d0 ms: %u tick(s), expected %u %s\n",
+           setting, (unsigned)recorded_delay, (unsigned)expected, ok ? "ok" : "FAIL");
+    if (!ok) failures++;
+}
+
 int main()
 {
     m = new Modem();
+    check_loop_delay(2, 4);
+    check_loop_delay(1, 2);
     pthread_t t;
     pthread_create(&t, NULL, caller_thread, NULL);
 
