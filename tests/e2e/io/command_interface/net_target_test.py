@@ -2006,6 +2006,7 @@ def run_set_peer_connects(net: Net, peer: Peer) -> bool:
     finally:
         other.close()
         net.close(handle)
+    return True
 
 
 # The READ does not wait on an empty socket. The host cannot time one: a READ
