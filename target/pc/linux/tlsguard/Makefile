@@ -39,12 +39,12 @@ MBED_INC = -I$(MBEDTLS_SRC)/include -I$(MBEDTLS_SRC)/library -I$(MBEDTLS_SRC)/tf
            -I$(MBEDTLS_SRC)/tf-psa-crypto/utilities -I$(MBEDTLS_SRC)/tf-psa-crypto/platform \
            -I$(MBEDTLS_SRC)/tf-psa-crypto/dispatch -I$(MBEDTLS_SRC)/tf-psa-crypto/drivers/builtin/include \
            -I$(MBEDTLS_SRC)/tf-psa-crypto/drivers/builtin/src
-CFLAGS = -std=gnu11 -DMBEDTLS_USER_CONFIG_FILE=\"tlsguard_mbedtls_config.h\" -g -O0 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -I$(TEST)/stub -I$(TEST) -I$(TLS_DIR) $(MBED_INC)
+CFLAGS = -std=gnu11 -DMBEDTLS_USER_CONFIG_FILE=\"tlsguard_mbedtls_config.h\" -g -O0 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -I$(TEST)/stub -I$(TEST) -I$(TLS_DIR) $(MBED_INC) $(SAN)
 
 # The guard is the TLS 1.2 ServerHello branch of tls_note_handshake() that tests tls_version; the red copy makes it unreachable.
 GUARD_LINE = } else if (s->ssl.tls_version != MBEDTLS_SSL_VERSION_TLS1_2) {
 
-.PHONY: all test noguard red clean
+.PHONY: all test noguard red clean groups
 
 all: $(RESULT)/tlsguard
 
@@ -74,6 +74,13 @@ red: noguard
 	elif [ $$rc -eq 0 ]; then \
 	  echo "RED IS NOT RED: the guard-disabled build passed on an Mbed TLS that accepts the ServerHello"; exit 1; \
 	else echo "RED is red as expected: the guard-disabled build fails ($$rc)"; exit 0; fi
+
+# The groups test: the key-exchange groups and the first key share of the engine's ClientHello (software/test/tls_engine/
+# tls_groups_test.c). SAN=-fsanitize=address,undefined runs it, or any other target, under sanitizers.
+groups: $(TEST)/tls_groups_test.c $(TEST)/stub_rng_gate.c $(ENGINE_SRC) $(MBEDTLS_LIB)
+	@mkdir -p $(RESULT)
+	$(CC) $(CFLAGS) -DTLS_ENGINE_SRC='"$(ENGINE_SRC)"' -o $(RESULT)/tlsgroups $(TEST)/tls_groups_test.c $(TEST)/stub_rng_gate.c $(MBEDTLS_LIB)
+	./$(RESULT)/tlsgroups
 
 clean:
 	rm -rf $(OUTPUT) $(RESULT)

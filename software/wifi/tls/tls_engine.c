@@ -116,9 +116,12 @@ static const int tls_ciphersuites[] = {
 
 // Key-exchange groups for both versions: mbedTLS 4's default list adds x448 and FFDHE
 // 2048-8192 (an 8192-bit modexp on the ESP32). mbedTLS keeps the pointer, so static.
+// X25519 stays first: mbedTLS 4 sends a key share for the first group only, and a server that prefers X25519 (Cloudflare
+// does) answers a lone P-384 share with a HelloRetryRequest, which measured +185 ms with X25519 negotiated anyway. P-384
+// comes ahead of P-256, P-521 stays last. A hybrid group (X25519MLKEM768) goes first once it is available.
 static const uint16_t tls_groups[] = {
-    MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
+    MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+    MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1,
     MBEDTLS_SSL_IANA_TLS_GROUP_NONE
 };
 
