@@ -33,7 +33,7 @@ static Message c_status_prohibited          = { 22, true, (uint8_t *)"98,FUNCTIO
 Dos::Dos(int id) :
         directoryList(16, NULL) {
     command_targets[id] = this;
-    data_message.message = new uint8_t[512];
+    data_message.message = new uint8_t[CMD_MAX_COMMAND_LEN];
     status_message.message = new uint8_t[80];
     fm = FileManager::getFileManager();
     path = fm->get_new_path("Dos");
@@ -488,9 +488,12 @@ void Dos::parse_command(Message *command, Message **reply, Message **status) {
         *reply = &c_message_empty;
         if (!file) {
             *status = &c_status_file_not_open;
+        } else if (command->length < 4 || command->length > CMD_MAX_COMMAND_LEN) {
+            *status = &c_status_truncated;
         } else {
-            res = file->write(&command->message[4], command->length - 4,
-                    &transferred);
+            // USB DMA cannot read the command buffer in I/O space.
+            memcpy(data_message.message, &command->message[4], command->length - 4);
+            res = file->write(data_message.message, command->length - 4, &transferred);
             *status = &c_status_ok;
             if (res != FR_OK) {
                 strcpy((char *) status_message.message,

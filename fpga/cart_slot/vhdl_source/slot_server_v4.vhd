@@ -511,7 +511,8 @@ begin
         g_kernal_repl   => g_kernal_repl,
         g_boot_stop     => g_boot_stop,
         g_cartreset_init=> g_cartreset_init,
-        g_ram_expansion => g_ram_expansion )
+        g_ram_expansion => g_ram_expansion,
+        g_magic_desk_p  => g_max_cart_bits >= 21 )
     port map (
         clock           => clock,
         reset           => reset,

@@ -586,6 +586,75 @@ static void test_read_hop(void)
     peer_stop(&peer);
 }
 
+// A READ that finds nothing answers at once with no data, and answers the same way again
+// and again. Data that arrives after such a reply is returned by the next READ, whole and
+// once: the empty READs neither lose it nor leave a copy behind. UDP and TCP.
+static void test_read_after_empty(void)
+{
+    for (int stream = 0; stream < 2; stream++) {
+        const char *kind = stream ? "tcp" : "udp";
+        Peer peer;
+        peer_start(&peer, stream ? SOCK_STREAM : SOCK_DGRAM, false);
+        int s = open_socket_to(stream ? 0x07 : 0x08, peer.port);
+        CHECK(s >= 0, "read after empty %s: open", kind);
+        Message *reply, *status;
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        if (stream) {
+            for (int i = 0; i < 200 && peer.client < 0; i++) usleep(10000);
+            CHECK(peer.client >= 0, "read after empty %s: the peer never accepted", kind);
+        } else {
+            uint8_t hello[] = { 3, 0x11, (uint8_t)s, 'h' };
+            run(hello, sizeof(hello), &reply, &status);
+            char got[16];
+            recvfrom(peer.listener, got, sizeof(got), 0, (struct sockaddr *)&from, &fl);
+        }
+        const uint8_t read[] = { 3, 0x10, (uint8_t)s, 16, 0 };
+        // Nothing queued: three READs, each at once, each with length $FFFF and NO DATA.
+        for (int i = 0; i < 3; i++) {
+            long start = now_ms();
+            bool answered = run(read, sizeof(read), &reply, &status, 2000);
+            long took = now_ms() - start;
+            CHECK(answered && took < 30, "read after empty %s: empty READ %d took %ld ms (not answered: %d)",
+                  kind, i, took, !answered);
+            if (!answered) {
+                // A worker stuck in a blocking receive cannot take the commands that follow,
+                // so the suite ends here rather than at its time limit.
+                printf("Network target: %d checks, %d failures\n", checks, failures);
+                fflush(stdout);
+                _exit(1);
+            }
+            CHECK(reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF,
+                  "read after empty %s: empty READ %d reply length %d", kind, i, reply->length);
+            CHECK(status->length > 12 && !memcmp(status->message, "02,NO DATA: ", 12),
+                  "read after empty %s: empty READ %d status %.*s", kind, i, status->length, status->message);
+        }
+        // Data arrives after those replies.
+        const char payload[] = "late-arrival-0123456789";
+        const int n = 16;
+        if (stream) {
+            send(peer.client, payload, n, 0);
+        } else {
+            sendto(peer.listener, payload, n, 0, (struct sockaddr *)&from, fl);
+        }
+        usleep(20000);
+        bool answered = run(read, sizeof(read), &reply, &status, 2000);
+        CHECK(answered && reply->length == n + 2 && reply->message[0] == n && reply->message[1] == 0 &&
+              !memcmp(reply->message + 2, payload, n) && status_is(status, "00,OK"),
+              "read after empty %s: the READ after the data got %d bytes, status %.*s", kind,
+              answered ? reply->length : -1, answered ? status->length : 0, answered ? (const char *)status->message : "");
+        // And once: the same READ again finds nothing.
+        answered = run(read, sizeof(read), &reply, &status, 2000);
+        CHECK(answered && reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF &&
+              status->length > 12 && !memcmp(status->message, "02,NO DATA: ", 12),
+              "read after empty %s: the data came back a second time (reply length %d)", kind,
+              answered ? reply->length : -1);
+        const uint8_t close_cmd[] = { 3, 0x09, (uint8_t)s };
+        run(close_cmd, 3, &reply, &status);
+        peer_stop(&peer);
+    }
+}
+
 // A WRITE that meets a link with no free buffer keeps trying, a tick at a time, as
 // the blocking send it was; after NET_SEND_NOMEM_MS without progress it reports the error;
 // an abort stops it within a tick. It runs on the worker, so the UCI side never waits.
@@ -1043,6 +1112,84 @@ static void test_udp_peer(void)
     peer_stop(&tcp_peer);
 }
 
+// OPEN_UDP_LOCAL to 0.0.0.0 is receive-only: a WRITE is refused with a SEND ERROR and
+// nothing leaves the device, while the same open to a real host sends. (On the host a
+// connect to 0.0.0.0 reaches loopback, so this does not show what the socket receives.)
+static void test_udp_local_any_host_is_receive_only(void)
+{
+    Peer peer;
+    peer_start(&peer, SOCK_DGRAM, false);
+    for (int any = 1; any >= 0; any--) {
+        const char *host = any ? "0.0.0.0" : "127.0.0.1";
+        uint8_t cmd[32] = { 3, 0x0A, (uint8_t)(peer.port & 0xFF), (uint8_t)(peer.port >> 8), 0, 0 };
+        strcpy((char *)cmd + 6, host);
+        Message *reply, *status;
+        bool ok = run(cmd, 6 + (int)strlen(host), &reply, &status);
+        CHECK(ok && status_is(status, "00,OK") && reply->length == 3, "open_udp_local to %s", host);
+        if (!ok || reply->length != 3) {
+            continue;
+        }
+        uint8_t s = reply->message[0];
+        uint8_t w[] = { 3, 0x11, s, 'h', 'i' };
+        ok = run(w, sizeof(w), &reply, &status);
+        usleep(50000);
+        char got[16];
+        int n = recv(peer.listener, got, sizeof(got), MSG_DONTWAIT);
+        printf("udp-local to %s: write status=%.*s peer recv=%d\n", host, status->length, status->message, n);
+        if (any) {
+            char expected[32];
+            snprintf(expected, sizeof(expected), "12,SEND ERROR: %d", EDESTADDRREQ);
+            CHECK(ok && status_is(status, expected) &&
+                  reply->length == 2 && reply->message[0] == 0xFF && reply->message[1] == 0xFF,
+                  "write to a 0.0.0.0 socket answers %s and FF FF", expected);
+            CHECK(n < 0, "nothing left a 0.0.0.0 socket (peer recv %d)", n);
+        } else {
+            CHECK(ok && status_is(status, "00,OK") && n == 2, "write to a 127.0.0.1 socket arrives (recv %d)", n);
+        }
+        const uint8_t close_cmd[] = { 3, 0x09, s };
+        run(close_cmd, 3, &reply, &status);
+    }
+    peer_stop(&peer);
+}
+
+// The receive-only mark follows its socket when another is closed: closing a 0.0.0.0 socket
+// must not make its neighbour receive-only (or free), in either order of opening.
+static void test_udp_local_flags_follow_sockets(void)
+{
+    Peer peer;
+    peer_start(&peer, SOCK_DGRAM, false);
+    for (int any_first = 1; any_first >= 0; any_first--) {
+        Message *reply, *status;
+        uint8_t any_cmd[32] = { 3, 0x0A, (uint8_t)(peer.port & 0xFF), (uint8_t)(peer.port >> 8), 0, 0 };
+        strcpy((char *)any_cmd + 6, "0.0.0.0");
+        int any = -1, plain = -1;
+        for (int step = 0; step < 2; step++) {
+            if ((step == 0) == (any_first == 1)) {
+                bool ok = run(any_cmd, 6 + 7, &reply, &status);
+                any = (ok && status_is(status, "00,OK") && reply->length == 3) ? reply->message[0] : -1;
+            } else {
+                plain = open_socket_to(0x08, peer.port);
+            }
+        }
+        CHECK(any >= 0 && plain >= 0, "both sockets opened (any first: %d)", any_first);
+        if (any < 0 || plain < 0) {
+            continue;
+        }
+        const uint8_t close_any[] = { 3, 0x09, (uint8_t)any };
+        run(close_any, 3, &reply, &status);
+        uint8_t w[] = { 3, 0x11, (uint8_t)plain, 'h', 'i' };
+        bool ok = run(w, sizeof(w), &reply, &status);
+        usleep(50000);
+        char got[16];
+        int n = recv(peer.listener, got, sizeof(got), MSG_DONTWAIT);
+        CHECK(ok && status_is(status, "00,OK") && n == 2,
+              "a plain socket still sends after the 0.0.0.0 one closed (any first: %d, recv %d)", any_first, n);
+        const uint8_t close_plain[] = { 3, 0x09, (uint8_t)plain };
+        run(close_plain, 3, &reply, &status);
+    }
+    peer_stop(&peer);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -1055,10 +1202,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "quick")) test_quick_behind_lookup();
     if (!only || !strcmp(only, "open-at-abort")) test_open_at_abort();
     if (!only || !strcmp(only, "read-hop")) test_read_hop();
+    if (!only || !strcmp(only, "read-after-empty")) test_read_after_empty();
     if (!only || !strcmp(only, "nomem")) test_write_nomem();
     if (!only || !strcmp(only, "zero")) test_zero_write();
     if (!only || !strcmp(only, "partial")) test_partial_error();
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
+    if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();
+    if (!only || !strcmp(only, "udp-local-flags")) test_udp_local_flags_follow_sockets();
     printf("Network target: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

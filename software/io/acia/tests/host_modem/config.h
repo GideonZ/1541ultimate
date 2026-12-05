@@ -22,7 +22,8 @@ struct t_cfg_definition {
 };
 class ConfigStore {
 public:
-    int get_value(uint8_t) { return 0; }
+    int loop_delay = 2;
+    int get_value(uint8_t id) { return id == 0x0F ? loop_delay : 0; }
     const char *get_string(uint8_t) { return "3000"; }
     void set_sort_order(int) {}
     void effectuate() {}
