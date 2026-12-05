@@ -11,7 +11,7 @@
 # (MBEDTLS_SRC is the source inside the image, for the headers; MBEDTLS_LIB is the library built above. For the fixed
 # library mount $LIB/fixed on /build instead; the headers are the same.)
 #
-#   make test   the guard test (default mode) on the tree's engine, then the "barrier" mode on a copy of the engine with the
+#   make test   the group-order test (make groups), the guard test (default mode) on the tree's engine, then the "barrier" mode on a copy of the engine with the
 #               guard disabled (the second barrier). Exit 0 only if both pass, on 4.1.1 and on the fixed library alike.
 #   make red    the guard test on that guard-disabled copy: on 4.1.1 it must FAIL (the guard is what stops the attack), and
 #               make red exits non-zero if it passes. On the fixed library the library refuses before the guard is reached,
@@ -44,15 +44,20 @@ CFLAGS = -std=gnu11 -DMBEDTLS_USER_CONFIG_FILE=\"tlsguard_mbedtls_config.h\" -g 
 # The guard is the TLS 1.2 ServerHello branch of tls_note_handshake() that tests tls_version; the red copy makes it unreachable.
 GUARD_LINE = } else if (s->ssl.tls_version != MBEDTLS_SSL_VERSION_TLS1_2) {
 
-.PHONY: all test noguard red clean groups
+.PHONY: all test noguard red clean groups FORCE
+
+# The binaries depend on the SAN flags: the stamp is rewritten only when SAN differs from the last build.
+$(RESULT)/san.stamp: FORCE
+	@mkdir -p $(RESULT)
+	@echo '$(SAN)' | cmp -s - $@ || echo '$(SAN)' > $@
 
 all: $(RESULT)/tlsguard
 
-$(RESULT)/tlsguard: $(TEST)/tls_guard_test.c $(TEST)/stub_rng_gate.c $(ENGINE_SRC) $(MBEDTLS_LIB)
+$(RESULT)/tlsguard: $(TEST)/tls_guard_test.c $(TEST)/stub_rng_gate.c $(ENGINE_SRC) $(MBEDTLS_LIB) $(RESULT)/san.stamp
 	@mkdir -p $(RESULT)
 	$(CC) $(CFLAGS) -DTLS_ENGINE_SRC='"$(ENGINE_SRC)"' -o $@ $(TEST)/tls_guard_test.c $(TEST)/stub_rng_gate.c $(MBEDTLS_LIB)
 
-test: all noguard
+test: all noguard groups
 	./$(RESULT)/tlsguard
 	./$(OUTPUT)/red/tlsguard barrier
 

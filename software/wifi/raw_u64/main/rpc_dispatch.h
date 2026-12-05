@@ -27,8 +27,9 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.29"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.30"
 #define IDENT_MAJOR   1
+// 1.30: the TLS engine no longer passes a NULL pointer with length 0 to memchr and memcpy (undefined behaviour).
 // 1.29: the TLS client offers its key-exchange groups as X25519, P-384, P-256, P-521 (P-384 ahead of P-256).
 // 1.27: CMD_GET_RANDOM no longer checks the random source a second time after the draw; the entropy gate
 //       it holds already keeps the radio from changing.
@@ -58,7 +59,7 @@ void send_keepalive();
 // Disconnected forever. The Ultimate's updater only reflashes the module
 // when this differs from what the module reports, so a module change that
 // does not bump it is silently never installed.
-#define IDENT_MINOR   29
+#define IDENT_MINOR   30
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072 // TLS runs on its own task, so this stays small
 

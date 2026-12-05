@@ -367,7 +367,7 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
     // Verifying without a host name would skip the name check, so only PIN may go without one
     if ((slot >= TLS_MAX_SESSIONS) || (tag == 0) || (p->trust > TLS_TRUST_PIN) ||
         (p->opts & ~TLS_OPT_REQUIRE_TLS13) || (p->time_source > TLS_TIME_NIOS) ||
-        (p->sni_len < 0) || (p->sni_len > TLS_SNI_MAX_LEN) || (memchr(p->sni, 0, p->sni_len) != NULL) ||
+        (p->sni_len < 0) || (p->sni_len > TLS_SNI_MAX_LEN) || ((p->sni_len != 0) && (memchr(p->sni, 0, p->sni_len) != NULL)) ||
         ((p->trust != TLS_TRUST_PIN) && (p->sni_len == 0))) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -410,7 +410,9 @@ int tls_open(uint8_t slot, uint16_t tag, const tls_open_params_t *p, uint8_t *re
     if (!tls_psa_ready()) {
         return ESP_FAIL;
     }
-    memcpy(hostname, p->sni, p->sni_len);
+    if (p->sni_len != 0) { // sni may be NULL with length 0: memcpy of a NULL source is undefined
+        memcpy(hostname, p->sni, p->sni_len);
+    }
     hostname[p->sni_len] = 0;
 
     if (tls_sessions_open() == 0) {
@@ -666,7 +668,9 @@ int tls_step(uint8_t slot, uint16_t tag, uint8_t flags, const uint8_t *ct_in, in
             s->in_len -= s->in_off;
             s->in_off = 0;
         }
-        memcpy(s->in_buf + s->in_len, ct_in, ct_in_len);
+        if (ct_in_len > 0) { // ct_in may be NULL with length 0: memcpy of a NULL source is undefined
+            memcpy(s->in_buf + s->in_len, ct_in, ct_in_len);
+        }
         s->in_len += ct_in_len;
         s->stats.ct_in_bytes += ct_in_len;
     }
