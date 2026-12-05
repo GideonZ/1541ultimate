@@ -53,6 +53,13 @@ first command on a bench you have not used before. When a run does not work,
 `python3 tests/lib/health.py -H u64` is the smallest thing that talks to the
 device and it says which of the device's listeners answered.
 
+The controlled `https-hardware` suite is an exception to ordinary bench setup:
+it requires `-s https-hardware` alone and is never selected by profiles, `--all`
+or `--manual`. Its default action validates a plan offline; execution requires
+an explicit action and a fresh, evidence-backed installation record. See
+[HTTPS bring-up](../doc/https-hardware-runner.md#standard-runner-entry) for
+preparation, execution, independent audit, exit statuses and stop handling.
+
 `./run-tests --help` is authoritative for every option. The rest of this file
 is the background it has no room for.
 
@@ -309,6 +316,7 @@ e2e:
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
+  https-runner-policy               .      x      x      x      x
   ident-service-switch              .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
@@ -369,6 +377,7 @@ e2e:
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
   uci-targets                       .      .      x      x      x
+  uci-usb-write                     .      .      .      x      x
   ui-backend-parse                  x      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
   ultimax-cartridge                 .      .      x      x      x
@@ -402,8 +411,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     93    113    113
-  suite runs                       16     38     93    226    339
+  suites                           16     39     95    116    116
+  suite runs                       16     39     95    232    348
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
