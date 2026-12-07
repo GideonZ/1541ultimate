@@ -72,6 +72,7 @@
 #define C64_CART_FEATURES       *((volatile uint8_t *)(C64_CARTREGS_BASE + 0xF)) // read only; 0 on older images
 
 #define CART_FEATURE_MDPLUS     0x01 // the cartridge logic has the Magic Desk Plus mapper
+#define CART_FEATURE_IDE64      0x02 // the cartridge logic has IDE64 (FPGA built with g_ide64)
 
 #define C64_MODE_ULTIMAX   0x02
 #define C64_MODE_RESET     0x04
@@ -150,6 +151,7 @@
 #define CART_TYPE_PAGEFOX     0x10
 #define CART_TYPE_EASY_FLASH  0x11 // ?
 #define CART_TYPE_MDPLUS      0x12 // Magic Desk Plus. Variant 0: 8K EEPROM, 1: 32K
+#define CART_TYPE_IDE64       0x13 // 1: V4.1, 2: V4.2 (FPGA built with g_ide64)
 
 #define CART_TYPE_FINAL12     0x18
 #define CART_TYPE_FC3         0x19 // 0: 64K, 1: 256K
@@ -538,6 +540,10 @@ public:
 
     static bool has_magic_desk_plus(void) {
         return (C64_CART_FEATURES & CART_FEATURE_MDPLUS) != 0;
+    }
+
+    static bool has_ide64(void) {
+        return (C64_CART_FEATURES & CART_FEATURE_IDE64) != 0;
     }
 
     static void get_eeprom_data(uint8_t *buffer);
