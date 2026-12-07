@@ -200,6 +200,21 @@ void C64_Subsys :: restoreCart(void)
 }
 
 
+// Takes the host back from the user interface and drops it as the machine's client.
+// False if the menu task did not let go (logged there): the menu is still up and
+// the machine must be left alone.
+bool C64_Subsys :: release_client(C64 *c64)
+{
+    if (!c64->client) {
+        return true;
+    }
+    if (!c64->client->release_host()) {
+        return false;
+    }
+    c64->client = 0;
+    return true;
+}
+
 SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
 {
     File *f = 0;
@@ -250,22 +265,31 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             c64->setButtonPushed();
             break;
         case C64_UNFREEZE:
-            if (c64->client) { // we can't execute this yet
-                c64->client->release_host(); // disconnect from user interface
-                c64->client = 0;
+            if (!release_client(c64)) {
+                result = SSRET_INTERNAL_ERROR;
+                break;
             }
             c64->unfreeze();
             break;
         case MENU_C64_RESET:
-            if (c64->client) { // we can't execute this yet
-                c64->client->release_host(); // disconnect from user interface
-                c64->client = 0;
+            if (machine_monitor_request_global_reset_cancel) {
+                machine_monitor_request_global_reset_cancel();
+            }
+            if (!release_client(c64)) {
+                result = SSRET_INTERNAL_ERROR;
+                break;
             }
             // The menu task may be in unfreeze() itself, closing the menu this very moment.
             // Both then run the restore one after the other, not interleaved: the lock is
             // held for the whole command, see below.
             c64->unfreeze();
-            c64->reset();
+            // Cold-start if Debug may have left ROM banked out.
+            if (machine_monitor_global_reset_sees_debug_session &&
+                machine_monitor_global_reset_sees_debug_session()) {
+                c64->start_cartridge(NULL);
+            } else {
+                c64->reset();
+            }
             break;
 
         case MENU_C64_PAUSE:
@@ -284,9 +308,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
 
         case MENU_C64_CLEARMEM:
 #if U64
-            if (c64->client) { // we can't execute this yet
-                c64->client->release_host(); // disconnect from user interface
-                c64->client = 0;
+            if (!release_client(c64)) {
+                result = SSRET_INTERNAL_ERROR;
+                break;
             }
             c64->clear_ram();
             c64->start_cartridge(NULL);
@@ -314,17 +338,17 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             break;
 
         case MENU_C64_REBOOT:
-            if (c64->client) { // we can't execute this yet
-                c64->client->release_host(); // disconnect from user interface
-                c64->client = 0;
+            if (!release_client(c64)) {
+                result = SSRET_INTERNAL_ERROR;
+                break;
             }
             c64->start_cartridge(NULL);
             break;
 
         case C64_START_CART:
-            if (c64->client) { // we can't execute this yet
-                c64->client->release_host(); // disconnect from user interface
-                c64->client = 0;
+            if (!release_client(c64)) {
+                result = SSRET_INTERNAL_ERROR;
+                break;
             }
             c64->start_cartridge((cart_def *)cmd->mode);
             break;
@@ -412,15 +436,32 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
                 fix_filename(buffer);
                 set_extension(buffer, ".crt", 32);
 
+                // Overwriting the CRT is asked below, and its store files go with it. Store
+                // files without that CRT belong to something else, so those are asked here.
+                {
+                    File *probe = 0;
+                    bool crt_exists = (fm->fopen(cmd->path.c_str(), buffer, FA_READ, &probe) == FR_OK);
+                    if (crt_exists) {
+                        fm->fclose(probe);
+                    }
+                    if (!crt_exists && C64_CRT::store_exists(cmd->path.c_str(), buffer) &&
+                        (cmd->user_interface->popup("Store files exist. Overwrite?", BUTTON_YES | BUTTON_NO) != BUTTON_YES)) {
+                        break;
+                    }
+                }
+
                 res = create_file_ask_if_exists(fm, cmd->user_interface, cmd->path.c_str(), buffer, &f);
                 if (res == FR_OK) {
                     // Overlay and REST get here with the C64 running; stopped, the file is one image.
                     c64->lock_ownership();
                     bool stopped = c64->begin_stopped_session();
                     SubsysResultCode_e retval = C64_CRT::save_crt(f);
+                    fm->fclose(f);
+                    if (retval == SSRET_OK) {
+                        retval = C64_CRT::save_store(cmd->path.c_str(), buffer);
+                    }
                     c64->end_stopped_session(stopped);
                     c64->unlock_ownership();
-                    fm->fclose(f);
                     if (retval != SSRET_OK) {
                         cmd->user_interface->popup(SubsysCommand::error_string(retval), BUTTON_OK);
                     }
@@ -459,7 +500,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             if (res == FR_OK) {
                 char shown[52];
                 const char *name = x00_load_name(f, cmd->filename.c_str(), shown, sizeof(shown));
-                dma_load(f, NULL, 0, name, cmd->mode, c64->cfg->get_value(CFG_C64_DMA_ID));
+                if (dma_load(f, NULL, 0, name, cmd->mode, c64->cfg->get_value(CFG_C64_DMA_ID)) < 0) {
+                    result = SSRET_INTERNAL_ERROR;
+                }
                 fm->fclose(f);
             } else {
                 result = SSRET_CANNOT_OPEN_FILE;
@@ -472,7 +515,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             if (res == FR_OK) {
                 char shown[52];
                 const char *name = x00_load_name(f, cmd->filename.c_str(), shown, sizeof(shown));
-                dma_load(f, NULL, 0, name, cmd->mode, c1541_A->get_current_iec_address());
+                if (dma_load(f, NULL, 0, name, cmd->mode, c1541_A->get_current_iec_address()) < 0) {
+                    result = SSRET_INTERNAL_ERROR;
+                }
                 fm->fclose(f);
             } else {
                 result = SSRET_CANNOT_OPEN_FILE;
@@ -485,21 +530,27 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
                 // A raw load has no name to print; the header is still skipped, because
                 // the C64 file is what follows it.
                 x00_skip_header(f, cmd->filename.c_str(), NULL);
-                dma_load_raw(f);
+                if (dma_load_raw(f) < 0) {
+                    result = SSRET_INTERNAL_ERROR;
+                }
                 fm->fclose(f);
             } else {
                 result = SSRET_CANNOT_OPEN_FILE;
             }
             break;
         case C64_DRIVE_LOAD:
-            dma_load(0, NULL, 0, cmd->filename.c_str(), cmd->mode, cmd->path.c_str()[0] & 0x1F);
+            if (dma_load(0, NULL, 0, cmd->filename.c_str(), cmd->mode, cmd->path.c_str()[0] & 0x1F) < 0) {
+                result = SSRET_INTERNAL_ERROR;
+            }
             if (cmd->user_interface) {
                 cmd->user_interface->menu_response_to_action = MENU_HIDE;
             }
             break;
         case C64_DMA_BUFFER:
-            dma_load(0, (const uint8_t *)cmd->buffer, cmd->bufferSize, cmd->filename.c_str(), cmd->mode,
-                    c64->cfg->get_value(CFG_C64_DMA_ID));
+            if (dma_load(0, (const uint8_t *)cmd->buffer, cmd->bufferSize, cmd->filename.c_str(), cmd->mode,
+                    c64->cfg->get_value(CFG_C64_DMA_ID)) < 0) {
+                result = SSRET_INTERNAL_ERROR;
+            }
             break;
         case C64_DMA_RAW_WRITE:
             if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 0) < 0) {
@@ -609,7 +660,9 @@ int C64_Subsys :: dma_load_raw(File *f)
 {
 	bool i_stopped_it = false;
 	if (c64->client) {
-    	c64->client->release_host(); // disconnect from user interface
+    	if (!c64->client->release_host()) { // disconnect from user interface
+    	    return -1;
+    	}
     	c64->release_ownership();
 	}
 	if(!c64->isFrozen) {
@@ -627,6 +680,9 @@ int C64_Subsys :: dma_load_raw(File *f)
 
 int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw)
 {
+    // Must not release the host while frozen, or it would tear down the freeze
+    // monitor; the frozen path instead routes through dma_transfer_frozen,
+    // which honours the freezer's own mode/cart banking.
     bool i_stopped_it = false;
     // freeze() and unfreeze() are not atomic: the bus is in Ultimax from the stop until isFrozen
     // is set, and a copy that sees !isFrozen then reads $FF and loses its writes. Hold the
@@ -637,7 +693,10 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
     }
     if (c64->client && !c64->isFrozen) {
         // A client that holds the host without a freeze behind it (freeze() declined, no PHI2).
-        c64->client->release_host(); // disconnect from user interface
+        if (!c64->client->release_host()) { // disconnect from user interface
+            c64->unlock_ownership();
+            return -1;
+        }
         c64->release_ownership();
     }
     if(!c64->is_stopped()) {
@@ -646,9 +705,6 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
     }
 
     if (c64->isFrozen) {
-        // The freezer menu may have its own mode/cart banked in, so route through
-        // dma_transfer_frozen, which restores the frozen C64 mode for ROM/cart
-        // ranges instead of blindly bypassing to raw RAM.
         c64->dma_transfer_frozen(offset, buffer, length, rw);
     } else {
         volatile uint8_t *dest = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
@@ -671,9 +727,15 @@ int C64_Subsys :: dma_load(File *f, const uint8_t *buffer, const int bufferSize,
 		const char *name, uint8_t run_code, uint8_t drv, uint16_t reloc)
 {
 	// prepare DMA load
-    if(c64->client) { // we are locked by a client, likely: user interface
-    	c64->client->release_host(); // disconnect from user interface
-    	c64->client = 0;
+    // Keep the client attached while a debug session owns the machine: a
+    // cartridge-target debug step's run comes back through this boot cart, and
+    // releasing it here skips the release_ownership() unfreeze, leaving the
+    // machine DMA-held after the monitor closes.
+    if(c64->client && !(machine_monitor_global_reset_sees_debug_session &&
+                        machine_monitor_global_reset_sees_debug_session())) {
+    	if (!release_client(c64)) {
+    	    return -1;
+    	}
 	}
     if(!c64->isFrozen) {
     	c64->stop(false);
