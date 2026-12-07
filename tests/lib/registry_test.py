@@ -96,6 +96,8 @@ OWN_DEVICE_ARGUMENTS = {
         "addresses the stream source, so U64_C64_HOST comes first",
     "tests/e2e/u64ctrl/power_cycle_test.py": "defaults to the computer, c64u",
     "tests/e2e/u64ctrl/wake_on_wifi_test.py": "defaults to the computer, c64u",
+    "tests/e2e/web/tokenizer_test.py": "-t is a page readiness budget, not a device timeout",
+    "tests/tools/heap_diff.py": "-H is required and -t defaults to 30 seconds",
     "tests/soak/network/connection_test.py": "its own HOST constant",
     # A fixed timeout rather than one U64_TIMEOUT can move: adopting the helper
     # would make these honour that variable, which is a change to a run.

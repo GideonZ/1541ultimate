@@ -71,6 +71,7 @@ openapi_validate:
 # the firmware targets deliberately: those build with a cross compiler, and
 # these need a host g++.
 host_tests:
+	@$(MAKE) -C software/system/tests
 	@$(MAKE) -C software/filemanager/tests
 	@$(MAKE) -C software/filetypes/tests
 	@$(MAKE) -C software/io/usb/tests
