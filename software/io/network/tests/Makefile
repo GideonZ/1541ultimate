@@ -11,11 +11,16 @@ ROUTE_SELECT_RED := $(OUTPUT_DIR)/routeSelectTestLegacy
 SEND_ALL_TEST := $(OUTPUT_DIR)/sendAllTest
 SEND_ALL_RED := $(OUTPUT_DIR)/sendAllTestLegacy
 NETWORK_TARGET_TEST := $(OUTPUT_DIR)/networkTargetTest
+NETWORK_TARGET_SRC := ../network_target.cc
+# One case of the test, by name, for udp_mutants.py; empty runs them all.
+NETWORK_TARGET_CASE :=
+# The sanitizers; udp_mutants.py turns them off, so that a mutant dies of a failed check, not of a crash.
+NETWORK_TARGET_SAN := -fsanitize=address,undefined
 # The network target with the host's sockets for lwIP's, and the UCI host stand-ins.
 # lwip/opt.h is the stand-in in target3_host (listed first); the real lwip/prot/iana.h supplies the port numbers.
 NETWORK_TARGET_FLAGS := -std=c++11 -g -Wall -DRUNS_ON_PC -include target3_host/network_interface.h -Itarget3_host -I../../command_interface/tests/host_uci \
 	-I../../command_interface/tests/host_rtos -I.. -I../../command_interface -I../../../network \
-	-I../../../lwip/src/include -fsanitize=address,undefined
+	-I../../../lwip/src/include $(NETWORK_TARGET_SAN)
 REF_POOL_TEST := $(OUTPUT_DIR)/refPoolTest
 REF_POOL_RED := $(OUTPUT_DIR)/refPoolTestLegacy
 SYS_ARCH_TEST := $(OUTPUT_DIR)/sysArchTest
@@ -191,9 +196,10 @@ timeout-pool-red:
 # Target 3 on its worker task, against loopback peers.
 network-target:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp ../network_target.cc -lpthread -o $(NETWORK_TARGET_TEST) \
-	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close
-	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST)
+	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) -lpthread -o $(NETWORK_TARGET_TEST) \
+	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
+	    -Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
+	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)
 
 clean:
 	rm -rf $(OUTPUT_DIR)
