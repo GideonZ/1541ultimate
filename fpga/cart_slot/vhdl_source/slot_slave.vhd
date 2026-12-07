@@ -54,6 +54,7 @@ port (
     serve_rom       : in  std_logic := '0'; -- ROML or ROMH
     serve_io1       : in  std_logic := '0'; -- IO1n
     serve_io2       : in  std_logic := '0'; -- IO2n
+    serve_ultimax   : in  std_logic := '0'; -- 1000-7FFF and A000-BFFF in ultimax mode, CPU reads only (no PLA strobe there)
     allow_write     : in  std_logic := '0';
     measure         : in  std_logic := '0'; -- Timing measurement mode
     measure_data    : in  std_logic_vector(7 downto 0) := X"55";
@@ -86,6 +87,7 @@ architecture gideon of slot_slave is
     signal io_write_cond: std_logic;
     signal late_write_cond  : std_logic;
     signal ultimax      : std_logic;
+    signal ultimax_area : std_logic;
     signal mem_wdata_i  : std_logic_vector(7 downto 0);
     signal kernal_probe_i   : std_logic;
     signal kernal_area_i    : std_logic;
@@ -94,6 +96,8 @@ architecture gideon of slot_slave is
     signal mem_data_0       : std_logic_vector(7 downto 0) := X"00";
     signal mem_data_1       : std_logic_vector(7 downto 0) := X"00";
     signal data_mux         : std_logic;
+    signal rd_pend          : std_logic := '0'; -- an I/O read that may still be repeated
+    signal rd_addr          : unsigned(15 downto 0) := (others => '0');
 
     type   t_state is (idle, mem_access, wait_end);
                        
@@ -132,12 +136,28 @@ begin
             end if;
 
             slot_req.bus_write <= '0';
+            slot_req.io_read_done <= '0';
             if do_sample_io='1' and PHI2 = '1' then
                 cpu_write  <= not RWn;
 
                 slot_req.bus_write  <= not RWn;
                 slot_req.io_address <= ADDRESS;
                 mem_wdata_i         <= DATA_in;
+
+                -- I/O read completion. While RDY (BA) is low the 6510 repeats a read cycle,
+                -- and the exact cycle in which it completes depends on BA timing. A real
+                -- program never reads the same I/O address in two consecutive cycles (there
+                -- is at least an opcode fetch in between), so a read has completed once a
+                -- cycle with BA high is not that same read. For reads with side effects.
+                if rd_pend = '1' and BA = '1' and not (RWn = '1' and (IO1n = '0' or IO2n = '0') and ADDRESS = rd_addr) then
+                    slot_req.io_read_done    <= '1';
+                    slot_req.io_done_address <= rd_addr;
+                    rd_pend <= '0';
+                end if;
+                if RWn = '1' and (IO1n = '0' or IO2n = '0') then
+                    rd_pend <= '1';
+                    rd_addr <= ADDRESS;
+                end if;
 
                 late_write_cond <= not RWn;
                 io_write_cond <= not RWn and (not IO2n or not IO1n);
@@ -239,6 +259,7 @@ begin
                 io_write_cond   <= '0';
                 late_write_cond <= '0';
                 slot_req.io_address <= (others => '0');
+                rd_pend         <= '0';
                 cpu_write       <= '0';
                 epyx_reset      <= '1';
                 kernal_probe_i  <= '0';
@@ -253,7 +274,12 @@ begin
     addr_is_io <= (ADDRESS(15 downto 9)="1101111"); -- DE/DF
     addr_is_kernal <= '1' when (ADDRESS(15 downto 13)="111") else '0';
 
-    process(RWn, PHI2, ADDRESS, addr_is_io, ROMLn, ROMHn, serve_128, serve_rom, serve_io1, serve_io2, ultimax, kernal_enable, BA)
+    -- CPU read in an ultimax hole that the cartridge maps itself (the C64 doesn't drive the bus there)
+    ultimax_area <= '1' when serve_ultimax='1' and PHI2='1' and RWn='1' and
+                             ((ADDRESS(15)='0' and ADDRESS(14 downto 12)/="000") or ADDRESS(15 downto 13)="101")
+                    else '0';
+
+    process(RWn, PHI2, ADDRESS, addr_is_io, ROMLn, ROMHn, serve_128, serve_rom, serve_io1, serve_io2, ultimax, kernal_enable, BA, ultimax_area)
     begin
         servicable <= '0';
         if RWn='1' or PHI2 = '0' then
@@ -272,11 +298,14 @@ begin
             if ADDRESS(15 downto 13)="111" and (kernal_enable='1') and (BA='1') then
                 servicable <= '1';
             end if;
+            if ultimax_area='1' then
+                servicable <= '1';
+            end if;
         end if;
     end process;
 
     process(RWn, PHI2, IO1n, IO2n, ROMLn, ROMHn, kernal_read, kernal_ready, data_mux, measure, measure_data,
-            mem_data_0, mem_data_1, dav, slot_resp, serve_io1, serve_io2)
+            mem_data_0, mem_data_1, dav, slot_resp, serve_io1, serve_io2, ultimax_area)
     begin
         DATA_tri <= '0';
         DATA_out <= X"FF";
@@ -309,6 +338,10 @@ begin
                 DATA_out <= measure_data;
 
             elsif (ROMLn='0' or ROMHn='0') and dav='1' then -- ROM reads
+                DATA_tri <= '1';
+                DATA_out <= mem_data_0;
+
+            elsif ultimax_area='1' and dav='1' then -- cartridge-decoded ultimax area
                 DATA_tri <= '1';
                 DATA_out <= mem_data_0;
             end if;
