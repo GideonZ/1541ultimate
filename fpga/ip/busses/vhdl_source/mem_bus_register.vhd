@@ -24,8 +24,11 @@ end entity;
 
 architecture rtl of mem_bus_register is
     signal req_c    : t_mem_req_32 := c_mem_req_32_init;
+    signal req_s    : t_mem_req_32 := c_mem_req_32_init;
+    signal skid_valid   : std_logic := '0';
+    signal req_c_inh    : std_logic := '0';
+    signal req_s_inh    : std_logic := '0';
     signal got_accepted : std_logic;
-    signal extended_inhibit : std_logic;
     -- In between register blocks
 --    signal temp_inh  : std_logic := '0';
 --    signal temp_req  : t_mem_req_32;
@@ -103,60 +106,58 @@ begin
     --     b_refr_inh <= temp_inh;
     -- end block;
 
+    -- Skid buffer implementation. The request acknowledge towards side A
+    -- (a_resp.rack) only depends on registered state (skid_valid) and on
+    -- a_req itself; it does NOT depend on b_resp. This breaks the timing path
+    -- from the downstream arbiter / memory controller accept logic back into
+    -- all clients of side A. When the output register is occupied and not
+    -- accepted, a newly acknowledged request is parked in the skid register.
     got_accepted <= '1' when (b_resp.rack = '1' and b_resp.rack_tag = req_c.tag) else '0';
 
-    -- request register
     process(clock)
+        variable v_out_free : boolean;
     begin
         if rising_edge(clock) then
-            if got_accepted = '1' then
-                req_c.request <= '0';
-            end if;
+            v_out_free := (req_c.request = '0') or (got_accepted = '1');
 
-            if req_c.request = '0' or got_accepted = '1' then -- if output_valid = '0' or output_ready = '1' ...
-                req_c.request     <= a_req.request;
-                req_c.tag         <= a_req.tag;
-                req_c.read_writen <= a_req.read_writen;
-                req_c.address     <= a_req.address;
-                req_c.byte_en     <= a_req.byte_en;
-                req_c.data        <= a_req.data;
-
-                -- If inhibit was active in the moment we send the request out,
-                -- we need to extend the refresh inhibit until the command actually
-                -- got accepted.
-                if a_req.request = '1' and a_refr_inh = '1' then
-                    extended_inhibit <= '1';
-                elsif got_accepted = '1' then
-                    extended_inhibit <= '0';
+            if v_out_free then
+                if skid_valid = '1' then
+                    req_c     <= req_s;
+                    req_c_inh <= req_s_inh;
+                    skid_valid <= '0';
+                else
+                    -- Direct load; a_req is acknowledged (or there is none)
+                    req_c     <= a_req;
+                    req_c_inh <= a_req.request and a_refr_inh;
                 end if;
-
-            else
-                req_c.tag(7) <= req_c.tag(7); -- test if we ever come here
+            elsif skid_valid = '0' and a_req.request = '1' then
+                -- Output busy: park the acknowledged request in the skid buffer
+                req_s      <= a_req;
+                req_s_inh  <= a_refr_inh;
+                skid_valid <= '1';
             end if;
+
             if reset = '1' then
-                extended_inhibit <= '0';
-            --     req_c.request <= '0';
+                req_c.request <= '0';
+                req_c_inh     <= '0';
+                req_s_inh     <= '0';
+                skid_valid    <= '0';
             end if;
         end if;
     end process;
 
-    b_refr_inh <= a_refr_inh or extended_inhibit;
+    -- If inhibit was active at the moment a request was acknowledged on side A,
+    -- extend the refresh inhibit until that request actually got accepted on
+    -- side B.
+    b_refr_inh <= a_refr_inh or (req_c.request and req_c_inh) or (skid_valid and req_s_inh);
 
-    process(b_resp, a_req, req_c, got_accepted)
-    begin
-        -- Just wire the data
-        a_resp.data     <= b_resp.data;
-        a_resp.dack_tag <= b_resp.dack_tag;
+    -- Just wire the data
+    a_resp.data     <= b_resp.data;
+    a_resp.dack_tag <= b_resp.dack_tag;
 
-        -- Control depends on when the request is loaded into the register
-        if req_c.request = '0' or got_accepted = '1' then -- if output_valid = '0' or output_ready = '1' ...
-            a_resp.rack <= a_req.request;
-            a_resp.rack_tag <= a_req.tag;
-        else
-            a_resp.rack <= '0';
-            a_resp.rack_tag <= (others => '0');
-        end if;        
-    end process;
+    -- Request acknowledge only depends on the (registered) skid state
+    a_resp.rack     <= a_req.request when skid_valid = '0' else '0';
+    a_resp.rack_tag <= a_req.tag     when skid_valid = '0' else (others => '0');
 
     b_req <= req_c;
 end architecture;
