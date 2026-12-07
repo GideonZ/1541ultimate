@@ -195,10 +195,14 @@
 
 /**
  * MEMP_NUM_UDP_PCB: the number of UDP protocol control blocks. One
- * per active UDP "connection".
+ * per active UDP "connection". Whoever asks first gets one: the firmware
+ * holds about four when idle (DHCP, DNS, SNTP and the identification
+ * service, each while it is enabled), DNS can hold up to DNS_MAX_REQUESTS
+ * while it resolves (random source ports), and programs can use up the rest
+ * through OPEN_UDP and OPEN_UDP_LOCAL, before a service that starts later.
  * (requires the LWIP_UDP option)
  */
-#define MEMP_NUM_UDP_PCB                8
+#define MEMP_NUM_UDP_PCB                12
 
 /**
  * MEMP_NUM_TCP_PCB: the number of simultaneously active TCP connections.
