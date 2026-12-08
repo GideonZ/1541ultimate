@@ -197,7 +197,7 @@ void Modem :: RunRelay(int socket)
             }
         } else {
             // we did not wait for tcp, so we just wait a little
-            vTaskDelay(loopDelay);
+            vTaskDelay(pdMS_TO_TICKS(loopDelay));
         }
 
         // Do we have TCP data to send?

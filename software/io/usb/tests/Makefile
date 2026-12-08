@@ -4,7 +4,7 @@ KEYBOARD_TEST_FLAGS := $(CXXFLAGS) -I../../c64 -DNO_FILE_ACCESS
 
 VT100_TEST_FLAGS := $(CXXFLAGS) -I../../c64
 
-all: mouse keyboard keyboard-queue keyboard-c64 selection parser-faults vt100-escape bot-policy scsi-exec
+all: mouse keyboard keyboard-queue keyboard-c64 selection parser-faults vt100-escape scsi-max-lun bot-policy scsi-exec
 
 mouse:
 	$(CXX) $(CXXFLAGS) usb_hid_mouse_test.cpp host_test_main.cpp -lpthread -o usbHidMouseTest && ./usbHidMouseTest
@@ -37,3 +37,5 @@ SCSI_SRCS := usb_scsi_exec_test.cpp scsi_sim.cpp ../usb_scsi.cc ../../../filesys
 
 scsi-exec:
 	$(CXX) $(SCSI_FLAGS) $(SCSI_SRCS) -o usbScsiExecTest && ./usbScsiExecTest
+scsi-max-lun:
+	$(CXX) $(CXXFLAGS) usb_scsi_max_lun_test.cpp host_test_main.cpp -lpthread -o usbScsiMaxLunTest && ./usbScsiMaxLunTest

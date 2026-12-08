@@ -71,7 +71,9 @@ openapi_validate:
 # the firmware targets deliberately: those build with a cross compiler, and
 # these need a host g++.
 host_tests:
+	@$(MAKE) -C software/system/tests
 	@$(MAKE) -C software/filemanager/tests
+	@$(MAKE) -C software/filetypes/tests
 	@$(MAKE) -C software/io/usb/tests
 	@$(MAKE) -C target/pc/linux/configiotest test
 	@$(MAKE) -C target/pc/linux/powerstate test
@@ -89,6 +91,8 @@ host_tests:
 	@$(MAKE) -C target/pc/linux/rasterwait test
 	@$(MAKE) -C target/pc/linux/socketdma test
 	@$(MAKE) -C target/pc/linux/syslog test
+	@$(MAKE) -C target/pc/linux/dhcp test
+	@$(MAKE) -C target/pc/linux/confighook test
 	@$(MAKE) -C target/pc/linux/ucitargets test
 	@$(MAKE) -C target/pc/linux/httpdbody test
 	@$(MAKE) -C software/io/acia/tests
