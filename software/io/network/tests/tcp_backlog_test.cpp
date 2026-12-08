@@ -203,12 +203,12 @@ struct Listener {
 // The firmware's listen() calls (see the Makefile's fw-listen-check):
 //   HTTP    network/httpd.cc, HTTP_LISTEN_BACKLOG               DEFAULT_ACCEPTMBOX_SIZE
 //   FTP     network/ftpd.cc, control connection                 FTPD_MAX_SESSIONS
-//   telnet  network/socket_gui.cc                               TELNET_MAX_SESSIONS
+//   telnet  network/socket_gui.cc, TELNET_LISTEN_BACKLOG        DEFAULT_ACCEPTMBOX_SIZE
 //   DMA     network/socket_dma.cc, port 64                      unchanged
 //   modem   io/acia/listener_socket.cc                          unchanged
 //   pasv    network/ftpd.cc, FTP passive data listener         unchanged
 const Listener kListeners[] = {
-    { "http", 80, 8 }, { "ftp", 21, 4 }, { "telnet", 23, 4 }, { "dma", 64, 5 },
+    { "http", 80, 8 }, { "ftp", 21, 4 }, { "telnet", 23, 8 }, { "dma", 64, 5 },
     { "modem", 3000, 5 }, { "pasv", 40500, 2 },
 };
 

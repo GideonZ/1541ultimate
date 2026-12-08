@@ -491,7 +491,8 @@ fw-listen-check:
 	chk network/socket_dma.cc 'listen\(sockfd, 5\);'; \
 	chk network/ftpd.cc 'listen\(sockfd, FTPD_MAX_SESSIONS\);'; \
 	chk network/ftpd.cc 'result = listen\(sockfd, 2\);'; \
-	chk network/socket_gui.cc 'listen\(sockfd, TELNET_MAX_SESSIONS\);'; \
+	chk network/socket_gui.cc 'listen\(sockfd, TELNET_LISTEN_BACKLOG\);'; \
+	chk network/socket_gui.cc '^#define TELNET_LISTEN_BACKLOG 8$$'; \
 	chk io/acia/listener_socket.cc 'listen\(listenfd, 5\);'; \
 	chk network/httpd.cc 'listen\(srv\.sock, HTTP_LISTEN_BACKLOG\);'; \
 	chk network/httpd.cc '^#define HTTP_LISTEN_BACKLOG 8$$'; \

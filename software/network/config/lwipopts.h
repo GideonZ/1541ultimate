@@ -210,7 +210,7 @@
  * Half-open connections take one each: the listen backlogs, the accepted sessions and
  * some outgoing connections have to fit.
  */
-#define MEMP_NUM_TCP_PCB                40
+#define MEMP_NUM_TCP_PCB                44
 
 /**
  * MEMP_NUM_TCP_PCB_LISTEN: the number of listening TCP connections.
