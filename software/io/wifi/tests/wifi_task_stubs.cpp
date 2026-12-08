@@ -424,6 +424,9 @@ void boot(std::initializer_list<Step> steps)
         } else if (s->code == EVENT_DISCONNECTED) {
             b->data[sizeof(rpc_header_t)] = 15; // a bare header: what follows it is no reason
         }
+        if (s->size >= 0) {
+            b->size = s->size;
+        }
     }
     wifi.netstack = &net;
     wifi.uart = &uart;
