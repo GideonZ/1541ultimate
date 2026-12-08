@@ -26,9 +26,17 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.35"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.37"
 #define IDENT_MAJOR   1
-// 1.35: built with ESP-IDF 6.1.1; the recovery code uses PSA Crypto (mbedTLS 4).
+// 1.37: built with ESP-IDF 6.1.1; the recovery code uses PSA Crypto (mbedTLS 4).
+// 1.36: "WiFi Enabled" is kept in the module's NVS: a stored Disabled leaves the radio off at
+// boot, and the Ultimate's Enable and Disable update the copy. A Disable during a recovery
+// is answered ESP_ERR_INVALID_STATE: the radio stays on, the setting is stored. A failed
+// write of the copy is retried while the connector idles. A radio start clears the Disabled
+// flag before it sends EVENT_DISCONNECTED. An Enable is written also when the copy cannot be
+// read. After a restart of its own (a crash, a watchdog, a brownout) that starts the
+// radio, the module sends EVENT_RESTARTED first, so that an Ultimate with WiFi Disabled asks
+// for the radio off again.
 // 1.34: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
 // of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
 // 1.33: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame
@@ -58,7 +66,7 @@ void send_keepalive();
 // when this is higher than what the module reports, so a module change that
 // does not bump it is silently never installed, and an older release never
 // replaces a newer module.
-#define IDENT_MINOR   35
+#define IDENT_MINOR   37
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072
 
