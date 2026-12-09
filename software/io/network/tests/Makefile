@@ -11,6 +11,8 @@ ROUTE_SELECT_RED := $(OUTPUT_DIR)/routeSelectTestLegacy
 SEND_ALL_TEST := $(OUTPUT_DIR)/sendAllTest
 SEND_ALL_RED := $(OUTPUT_DIR)/sendAllTestLegacy
 NETWORK_TARGET_TEST := $(OUTPUT_DIR)/networkTargetTest
+TCP_BACKLOG_TEST := $(OUTPUT_DIR)/tcpBacklogTest
+TCP_BACKLOG_RED := $(OUTPUT_DIR)/tcpBacklogTestOff
 NETWORK_TARGET_SRC := ../network_target.cc
 # One case of the test, by name, for udp_mutants.py; empty runs them all.
 NETWORK_TARGET_CASE :=
@@ -41,9 +43,9 @@ POOL_C := core/init.c core/def.c core/inet_chksum.c core/ip.c core/mem.c core/me
 	core/netif.c core/pbuf.c core/stats.c core/sys.c core/timeouts.c core/udp.c \
 	core/ipv4/ip4.c core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c
 
-.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red network-target
+.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
 
-all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red network-target
+all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
 
 eth-tx-frame:
 	mkdir -p $(OUTPUT_DIR)
@@ -445,6 +447,59 @@ timeout-pool-red:
 	else \
 		echo "timeout-pool-red: $$(grep RESULT $(OUTPUT_DIR)/tp_old/red.log | cut -c1-90) with the pool of 16, as required"; \
 	fi
+
+# The TCP backlog test: lwIP's tcp.c, tcp_in.c and tcp_out.c with the firmware's TCP options
+# (taken from its lwipopts.h; the build stops if one is gone) and static pools, as on the device.
+TCP_C := core/init.c core/def.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c \
+	core/netif.c core/pbuf.c core/stats.c core/sys.c core/timeouts.c core/tcp.c core/tcp_in.c \
+	core/tcp_out.c core/ipv4/ip4.c core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c
+TCP_OPTS := DEFAULT_ACCEPTMBOX_SIZE TCP_MAXRTX TCP_SYNMAXRTX TCP_LISTEN_BACKLOG MEMP_NUM_TCP_PCB MEMP_NUM_TCP_PCB_LISTEN MEMP_NUM_NETCONN MEMP_NUM_TCP_SEG TCP_SND_QUEUELEN TCP_SND_BUF TCP_MSS TCP_WND
+TCP_OPTS_RE := $(shell echo $(TCP_OPTS) | tr ' ' '|')
+TCP_INC := -Itcp_backlog_host -I../../../lwip/src/include
+
+fw-tcp-opts:
+	mkdir -p $(OUTPUT_DIR)/tcp-on $(OUTPUT_DIR)/tcp-off
+	tr -d '\r' < $(FW_CONFIG)/lwipopts.h | grep -E '^#define ($(TCP_OPTS_RE))[[:space:]]' > $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h
+	@test $$(wc -l < $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h) -eq $(words $(TCP_OPTS)) || { echo "tcp-backlog: one of $(TCP_OPTS) is missing from lwipopts.h"; exit 1; }
+	@grep -q '^#define TCP_LISTEN_BACKLOG[[:space:]]*1' $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h || { echo "tcp-backlog: lwipopts.h does not turn TCP_LISTEN_BACKLOG on"; exit 1; }
+	sed 's/^#define TCP_LISTEN_BACKLOG.*/#define TCP_LISTEN_BACKLOG 0/' $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h > $(OUTPUT_DIR)/tcp-off/fw_tcp_opts.h
+
+tcp-backlog: fw-tcp-opts
+	for f in $(TCP_C); do \
+		$(CC) -g -w $(TCP_INC) -I$(OUTPUT_DIR)/tcp-on -c $(LWIP_SRC)/$$f -o $(OUTPUT_DIR)/tcp-on/$$(basename $$f .c).o || exit 1; \
+	done
+	$(CXX) $(CXXFLAGS) $(TCP_INC) -I$(OUTPUT_DIR)/tcp-on tcp_backlog_test.cpp ../../usb/tests/host_test_main.cpp $(OUTPUT_DIR)/tcp-on/*.o -lpthread -o $(TCP_BACKLOG_TEST) && $(TCP_BACKLOG_TEST)
+
+# The same cases with the option off, as the firmware had it. It has to fail, as for
+# eth-tx-frame-red.
+tcp-backlog-red: fw-tcp-opts
+	for f in $(TCP_C); do \
+		$(CC) -g -w $(TCP_INC) -I$(OUTPUT_DIR)/tcp-off -c $(LWIP_SRC)/$$f -o $(OUTPUT_DIR)/tcp-off/$$(basename $$f .c).o || exit 1; \
+	done
+	$(CXX) $(CXXFLAGS) $(TCP_INC) -I$(OUTPUT_DIR)/tcp-off tcp_backlog_test.cpp ../../usb/tests/host_test_main.cpp $(OUTPUT_DIR)/tcp-off/*.o -lpthread -o $(TCP_BACKLOG_RED)
+	@if $(TCP_BACKLOG_RED) > $(OUTPUT_DIR)/tcp-backlog-red.log 2>&1; then \
+		echo "tcp-backlog-red: the suite passed with TCP_LISTEN_BACKLOG off -- it no longer catches the defect"; \
+		exit 1; \
+	else \
+		echo "tcp-backlog-red: $$(tail -1 $(OUTPUT_DIR)/tcp-backlog-red.log) with TCP_LISTEN_BACKLOG off, as required"; \
+	fi
+
+# The backlogs the test mirrors, as the firmware's listen() calls pass them.
+fw-listen-check:
+	@cd ../../../ && \
+	chk() { tr -d '\r' < "$$1" | grep -Eq "$$2" || { echo "fw-listen-check: $$1 no longer has: $$2 (update tcp_backlog_test.cpp)"; exit 1; }; }; \
+	chk network/socket_dma.cc 'listen\(sockfd, 5\);'; \
+	chk network/ftpd.cc 'listen\(sockfd, FTPD_MAX_SESSIONS\);'; \
+	chk network/ftpd.cc 'result = listen\(sockfd, 2\);'; \
+	chk network/socket_gui.cc 'listen\(sockfd, TELNET_LISTEN_BACKLOG\);'; \
+	chk network/socket_gui.cc '^#define TELNET_LISTEN_BACKLOG 8$$'; \
+	chk io/acia/listener_socket.cc 'listen\(listenfd, 5\);'; \
+	chk network/httpd.cc 'listen\(srv\.sock, HTTP_LISTEN_BACKLOG\);'; \
+	chk network/httpd.cc '^#define HTTP_LISTEN_BACKLOG 8$$'; \
+	chk httpd/c-version/lib/server.h '^#define MAX_HTTP_CLIENT 4$$'; \
+	chk network/ftpd.cc '^#define FTPD_MAX_SESSIONS 4$$'; \
+	chk network/socket_gui.cc '^#define TELNET_MAX_SESSIONS 4$$'; \
+	echo "fw-listen-check: ok"
 
 # Target 3 on its worker task, against loopback peers.
 network-target:

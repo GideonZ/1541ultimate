@@ -187,12 +187,31 @@ PROBE_ATTEMPTS = 3
 SOCKETS_LEFT_OPEN_AT_RESET = 4
 RESET_CYCLES = 3
 
+# http-backlog-starvation: idle connections held to the HTTP port, further attempts
+# behind them, the timeout of each, and how soon FTP has to greet and REST has to answer.
+HTTP_PORT = 80
+FTP_PORT = 21
+HTTP_IDLE_HELD = 4
+HTTP_EXTRA_ATTEMPTS = 8
+HTTP_CONNECT_TIMEOUT = 3.0
+FTP_BANNER_BOUND = 5.0
+REST_RECOVERY_BOUND = 15.0
+
+# telnet-backlog-burst: telnet sessions held, callers opened at the same moment behind
+# them, and how soon each connect() must complete. A SYN the device drops is sent again
+# after 1 s, so a connect under this bound was answered at once.
+TELNET_PORT = 23
+TELNET_SESSIONS_HELD = 4
+TELNET_BURST_CALLERS = 8
+TELNET_CONNECT_BOUND = 0.9
+TELNET_FREE_BOUND = 15.0
+
 # Device ports for OPEN_UDP_LOCAL are picked below 49152, where lwip hands out
 # ephemeral ports, so an ephemeral open can never take the one under test.
 LOCAL_PORT_RANGE = (20000, 40000)
-# More opens than the device has UDP pcbs or sockets, so one must be refused.
+# More opens than the device has UDP pcbs (12), so one must be refused.
 EXHAUSTION_ATTEMPTS = 17
-# More refused opens than the device has descriptors (16), so a leak shows.
+# More refused opens than the device has UDP pcbs (12), so a leak shows.
 REFUSED_OPENS = 20
 EPHEMERAL_PORT_MIN = 49152
 
@@ -245,6 +264,9 @@ TESTS = [
     "read-empty-latency",
     "reset-closes-uci-sockets",
 ]
+# Not a network target scenario: it needs no peer and does not depend on the route, and
+# sits here only so that it is chosen by --test like the others.
+ALL_TESTS = [*TESTS, "http-backlog-starvation", "telnet-backlog-burst"]
 
 # The scenarios that need no network peer.
 NO_PEER = {"read-length-limit", "udp-primitives-probe"}
@@ -2559,6 +2581,198 @@ def restore_settings(device, original: dict[str, str], keep: bool) -> bool:
     return ok
 
 
+def close_all(socks: list[socket.socket]) -> None:
+    for sock in socks:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    socks.clear()
+
+
+def ftp_banner(address: str) -> bytes:
+    """The first line a fresh FTP control connection receives, within FTP_BANNER_BOUND."""
+    end = time.monotonic() + FTP_BANNER_BOUND
+    try:
+        sock = socket.create_connection((address, FTP_PORT), timeout=FTP_BANNER_BOUND)
+    except OSError as exc:
+        raise Failure(f"FTP connect: {format_exception(exc)}") from exc
+    try:
+        line = b""
+        while b"\n" not in line:
+            sock.settimeout(max(end - time.monotonic(), 0.01))
+            try:
+                chunk = sock.recv(256)
+            except OSError as exc:  # a reset is what a starved device answers with
+                raise Failure(f"FTP banner: {format_exception(exc)}") from exc
+            if not chunk:
+                raise Failure(f"FTP closed the connection after {line!r}")
+            line += chunk
+        return line
+    finally:
+        sock.close()
+
+
+def run_http_backlog_starvation(address: str, device) -> bool:
+    """Idle callers of the HTTP server must not take the other services' connections.
+
+    The HTTP server serves 4 connections and stops accepting while they are
+    busy; a caller beyond them has still completed its handshake in lwIP, and
+    each such caller holds one of the MEMP_NUM_NETCONN connections all services share.
+    So 4 idle connections to the HTTP port and 8 more attempts behind them
+    (the HTTP listener queues 8) must leave FTP able to greet, and REST able to answer once the idle ones
+    are closed. Raw sockets, because the subject is what the device does with
+    connections nobody serves.
+    """
+    section("http-backlog-starvation")
+    held: list[socket.socket] = []
+    extra: list[socket.socket] = []
+    ftp_failure: Failure | None = None
+    try:
+        with check(f"{HTTP_IDLE_HELD} idle connections to the HTTP port are held, nothing sent"):
+            try:
+                for _ in range(HTTP_IDLE_HELD):
+                    held.append(socket.create_connection((address, HTTP_PORT),
+                                                         timeout=HTTP_CONNECT_TIMEOUT))
+            except OSError as exc:
+                raise Failure(format_exception(exc)) from exc
+        with check(f"{HTTP_EXTRA_ATTEMPTS} more attempts, {HTTP_CONNECT_TIMEOUT:.0f}s each"):
+            not_connected = 0
+            for _ in range(HTTP_EXTRA_ATTEMPTS):
+                try:
+                    extra.append(socket.create_connection((address, HTTP_PORT),
+                                                          timeout=HTTP_CONNECT_TIMEOUT))
+                except OSError:
+                    not_connected += 1
+            detail(f"{len(extra)} connected, {not_connected} not")
+        try:
+            with check(f"a fresh FTP connection gets its 220 banner within {FTP_BANNER_BOUND:.0f}s"):
+                line = ftp_banner(address)
+                if not line.startswith(b"220"):
+                    raise Failure(f"the first line was {line!r}")
+        except Failure as exc:
+            # Keep going: the device has to be healthy again once the idle connections
+            # are closed, whatever it did while they were held.
+            ftp_failure = exc
+        close_all(held)
+        close_all(extra)
+        with check(f"REST answers within {REST_RECOVERY_BOUND:.0f}s of closing the idle connections"):
+            end = time.monotonic() + REST_RECOVERY_BOUND
+            while True:
+                try:
+                    device.version()
+                    break
+                except (Failure, OSError) as exc:
+                    if time.monotonic() >= end:
+                        raise Failure(f"REST did not answer: {format_exception(exc)}") from exc
+                    time.sleep(0.5)
+    finally:
+        close_all(held)
+        close_all(extra)
+    if ftp_failure is not None:
+        raise ftp_failure
+    return True
+
+
+def telnet_connect_times(address: str, callers: int) -> tuple[list[float], list[socket.socket], int]:
+    """Open `callers` connections to the telnet port at the same moment.
+
+    Returns the connect time of each that connected, the sockets, and how many did not
+    connect within 3 s.
+    """
+    times: list[float] = []
+    socks: list[socket.socket] = []
+    failed = [0]
+    lock = threading.Lock()
+    start = threading.Barrier(callers)
+
+    def one() -> None:
+        start.wait()
+        began = time.monotonic()
+        try:
+            sock = socket.create_connection((address, TELNET_PORT), timeout=3.0)
+        except OSError:
+            with lock:
+                failed[0] += 1
+            return
+        with lock:
+            times.append(time.monotonic() - began)
+            socks.append(sock)
+
+    threads = [threading.Thread(target=one) for _ in range(callers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return times, socks, failed[0]
+
+
+def telnet_greeting(sock: socket.socket) -> bytes:
+    """What the device sends first on an accepted telnet connection: b"" if nothing comes."""
+    sock.settimeout(3.0)
+    try:
+        return sock.recv(256)
+    except OSError:
+        return b""
+
+
+def run_telnet_backlog_burst(address: str) -> bool:
+    """Callers that arrive together behind the telnet sessions must still connect at once.
+
+    The telnet server serves 4 sessions; a caller beyond them is accepted, told "Too many
+    connections" and closed, and the accept loop waits 100 ms after each. Callers that arrive
+    meanwhile wait in the listen backlog from their SYN until accept(); when it is full, lwIP
+    drops the next SYN, and the caller's system sends it again after 1 s. So with 4
+    sessions in use and 8 callers at once, every connect() must complete well under
+    that second. Raw sockets, because the subject is the handshake.
+    """
+    section("telnet-backlog-burst")
+    held: list[socket.socket] = []
+    burst: list[socket.socket] = []
+    try:
+        with check(f"{TELNET_SESSIONS_HELD} telnet sessions are held, each greeted"):
+            try:
+                for _ in range(TELNET_SESSIONS_HELD):
+                    held.append(socket.create_connection((address, TELNET_PORT), timeout=3.0))
+            except OSError as exc:
+                raise Failure(format_exception(exc)) from exc
+            greeted = sum(1 for sock in held if telnet_greeting(sock))
+            detail(f"{greeted} of {len(held)} greeted")
+            if greeted != len(held):
+                raise Failure(f"only {greeted} of {len(held)} sessions were greeted")
+        with check(f"{TELNET_BURST_CALLERS} callers at once each connect within {TELNET_CONNECT_BOUND:.1f}s"):
+            times, burst, failed = telnet_connect_times(address, TELNET_BURST_CALLERS)
+            ordered = sorted(times)
+            detail(f"connect times (s): {', '.join(f'{t:.3f}' for t in ordered)}; {failed} did not connect")
+            slow = [t for t in times if t >= TELNET_CONNECT_BOUND]
+            if failed or slow:
+                raise Failure(f"{failed} did not connect, {len(slow)} took {TELNET_CONNECT_BOUND:.1f}s or more "
+                              f"(slowest {max(times, default=0.0):.3f}s)")
+    finally:
+        close_all(held)
+        close_all(burst)
+    with check(f"a telnet session is free again within {TELNET_FREE_BOUND:.0f}s of closing"):
+        end = time.monotonic() + TELNET_FREE_BOUND
+        while True:
+            try:
+                sock = socket.create_connection((address, TELNET_PORT), timeout=3.0)
+            except OSError as exc:
+                sock = None
+                last = format_exception(exc)
+            else:
+                try:
+                    greeting = telnet_greeting(sock)
+                finally:
+                    sock.close()
+                if greeting and b"Too many" not in greeting:
+                    break
+                last = f"greeting {greeting[:40]!r}"
+            if time.monotonic() >= end:
+                raise Failure(f"no free telnet session: {last}")
+            time.sleep(0.5)
+    return True
+
+
 def build_driver(route: str, computer, busy_timeout: float):
     """The driver for one route, ready to use."""
     if route == "rest":
@@ -2578,7 +2792,7 @@ def main() -> int:
     parser.add_argument("-b", "--busy-timeout", type=float, default=15.0,
                         help="How long one command may stay in Command Busy before it "
                              "counts as wedged.")
-    parser.add_argument("--test", action="append", choices=["all", *TESTS])
+    parser.add_argument("--test", action="append", choices=["all", *ALL_TESTS])
     parser.add_argument("--route", action="append", choices=["all", *ROUTES],
                         help="How to reach $DF1C-$DF1F: 'rest' for DMA cycles the "
                              "Ultimate issues, 'native' for 6502 code running on the "
@@ -2587,7 +2801,8 @@ def main() -> int:
                         help="Don't restore the original Command Interface setting on exit.")
     args = parser.parse_args()
 
-    selected = TESTS if not args.test or "all" in args.test else [t for t in TESTS if t in args.test]
+    selected = (ALL_TESTS if not args.test or "all" in args.test
+                else [t for t in ALL_TESTS if t in args.test])
     routes = ROUTES if not args.route or "all" in args.route else [r for r in ROUTES if r in args.route]
     target = targets.parse(args.host)
     device = UltimateApi(target.device, args.password, args.timeout)
@@ -2711,6 +2926,10 @@ def main() -> int:
                 detail(identity.data.decode("latin-1"))
 
             run(route, "read-length-limit", run_read_length_limit, net)
+            if route == routes[0]:  # a property of the device, not of the route
+                run(route, "http-backlog-starvation", run_http_backlog_starvation,
+                    target.device, device)
+                run(route, "telnet-backlog-burst", run_telnet_backlog_burst, target.device)
             run(route, "udp-primitives-probe", run_udp_primitives_probe, net)
             if peer is None:
                 for name in needs_peer:

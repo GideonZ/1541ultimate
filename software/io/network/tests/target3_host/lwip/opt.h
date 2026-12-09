@@ -1,1 +1,1 @@
-#define MEMP_NUM_NETCONN 16
+#define MEMP_NUM_NETCONN 32
