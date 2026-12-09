@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "lwip/dhcp.h"
+#include "lwip/prot/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/sockets.h"
 #include "lwip/apps/mdns.h"
@@ -21,6 +22,7 @@ extern "C" {
 }
 
 #include "sntp_time.h"
+#include "net_counters.h"
 
 void start_sntp() __attribute__((weak));
 void start_sntp() { }
@@ -54,10 +56,34 @@ void NetworkInterface :: write_pcap(UserInterface *intf, ConfigItem *it)
 /**
  * Initialization
  */
+// Every 5 s, one line on the console (and so the syslog) when a net_counters value has changed
+// Bench builds only (NET_COUNTERS_REPORT, net_counters.h): a production build keeps the counters but never
+// prints them, so the reporter cannot load the console or, through a syslog over WiFi, feed itself.
+#if NET_COUNTERS_REPORT
+static void net_counters_task(void *a)
+{
+    net_counters_t last;
+    memset(&last, 0, sizeof(last));
+    while (1) {
+        vTaskDelay(5 * configTICK_RATE_HZ);
+        net_counters_t now = net_counters;
+        if (memcmp(&now, &last, sizeof(now)) == 0) {
+            continue;
+        }
+        last = now;
+        printf("NETCTR refused=%d ovf=%d rxlong=%d", now.wifi_tx_refused, now.uart_rx_overflow, now.uart_rx_long);
+        printf("\n");
+    }
+}
+#endif
+
 void initLwip(void *a, void *b)
 {
 //	printf("Initializing lwIP.\n");
 	tcpip_init(NULL, NULL);
+#if NET_COUNTERS_REPORT
+	xTaskCreate(net_counters_task, "Net counters", configMINIMAL_STACK_SIZE, NULL, PRIO_BACKGROUND, NULL);
+#endif
 }
 
 InitFunction lwIP_initializer("LwIP Networking", initLwip, NULL, NULL, 50);
@@ -170,6 +196,8 @@ NetworkInterface :: ~NetworkInterface()
 	dhcp_stop(&my_net_if);
 	netif_set_down(&my_net_if);
 	netif_remove(&my_net_if);
+	// dhcp_stop() keeps the client attached and netif_remove() does not free it
+	dhcp_cleanup(&my_net_if);
 
 	// quick hack to perform update on the browser
 	FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/", "");
@@ -190,6 +218,9 @@ int NetworkInterface :: dhcp_change(ConfigItem *it)
     it->store->find_item(CFG_NET_GATEWAY)->setEnabled(enable_static);
     it->store->find_item(CFG_NET_NETMASK)->setEnabled(enable_static);
     it->store->find_item(CFG_NET_DNS)->setEnabled(enable_static);
+    // A hooked item is not marked for effectuate by ConfigItem :: setChanged, and this hook
+    // only updates the menu. Without this a change of "Use DHCP" alone was never applied.
+    it->store->set_need_effectuate();
     return 1;
 }
 
@@ -433,7 +464,10 @@ void NetworkInterface :: effectuate_settings(void)
                 // change at all, including the request that asked for this:
                 // applying these settings over REST answered nothing, because
                 // the answer went out on a connection it had just aborted.
-                if (!netif_dhcp_data(&my_net_if)) {
+                // dhcp_stop() leaves the client attached, in state OFF, so a
+                // client that is stopped counts as not running.
+                struct dhcp *client = netif_dhcp_data(&my_net_if);
+                if (!client || client->state == DHCP_STATE_OFF) {
                     dhcp_start(&my_net_if);
                 }
             } else {

@@ -5,9 +5,11 @@
 #include "usb_device.h"
 #include "blockdev.h"
 #include "file_device.h"
+#include "usb_bot_policy.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "semphr.h"
+#include "usb_scsi_max_lun.h"
 
 struct t_cbw
 {
@@ -31,17 +33,19 @@ class UsbScsiDriver : public UsbDriver
 {
 	bool poll_enable;
 	FileManager *file_manager;
-	FileDevice *path_dev[16];
-	UsbScsi *scsi_blk_dev[16];
-	t_device_state state_copy[16];
-	uint16_t poll_interval[16];
-	bool media_seen[16];
+	FileDevice *path_dev[USB_SCSI_LUN_SLOTS];
+	UsbScsi *scsi_blk_dev[USB_SCSI_LUN_SLOTS];
+	t_device_state state_copy[USB_SCSI_LUN_SLOTS];
+	uint16_t poll_interval[USB_SCSI_LUN_SLOTS];
+	bool media_seen[USB_SCSI_LUN_SLOTS];
 	SemaphoreHandle_t mutex;
+	BotWriteLock write_lock; // read-only after a Reset Recovery, until the device is re-enumerated
 	
 	int max_lun;
 	int current_lun;
     int get_max_lun(UsbDevice *dev);
     int mass_storage_reset(void);
+    int reset_recovery(void);
 
     uint32_t      id;
     struct t_pipe bulk_in;
@@ -60,6 +64,7 @@ public:
 	~UsbScsiDriver();
 
 	UsbDevice  *getDevice(void) { return device; }
+	bool is_read_only(void) { return write_lock.refuses_write(); }
 	void install(UsbInterface *dev);
 	void deinstall(UsbInterface *dev);
 	void poll(void);

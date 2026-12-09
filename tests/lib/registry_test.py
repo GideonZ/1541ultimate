@@ -54,7 +54,8 @@ NAME = "registry_test"
 
 # What run-tests substitutes into a suite's argument template before starting
 # it. A token outside this set would reach the suite as a literal.
-TOKENS = {"@HOST@", "@PASS@", "@TIMEOUT@", "@MODE@", "@SOAKPROFILE@", "@KERNAL@"}
+TOKENS = {"@HOST@", "@DEVICE@", "@COMPUTER@", "@PASS@", "@TIMEOUT@",
+          "@MODE@", "@SOAKPROFILE@", "@KERNAL@"}
 
 # Files ending in _test.py that no profile should select, each with its reason.
 # A file that is not a suite belongs here rather than in the registry, so that
@@ -95,6 +96,8 @@ OWN_DEVICE_ARGUMENTS = {
         "addresses the stream source, so U64_C64_HOST comes first",
     "tests/e2e/u64ctrl/power_cycle_test.py": "defaults to the computer, c64u",
     "tests/e2e/u64ctrl/wake_on_wifi_test.py": "defaults to the computer, c64u",
+    "tests/e2e/web/tokenizer_test.py": "-t is a page readiness budget, not a device timeout",
+    "tests/tools/heap_diff.py": "-H is required and -t defaults to 30 seconds",
     "tests/soak/network/connection_test.py": "its own HOST constant",
     # A fixed timeout rather than one U64_TIMEOUT can move: adopting the helper
     # would make these honour that variable, which is a change to a run.
@@ -109,6 +112,10 @@ OWN_DEVICE_ARGUMENTS = {
     # -t is how long the page has to become ready, not a device call budget.
     "tests/e2e/web/index_test.py": "-t is READY_TIMEOUT, a page load",
     "tests/e2e/web/theme_test.py": "-t is READY_TIMEOUT, a page load",
+    # -t names a test group here, and the per-call budget is --timeout.
+    "tests/e2e/monitor/monitor_debug_test.py":
+        "-t is --test, the repeatable test-group selector; the per-call budget "
+        "is --timeout, and -P/--telnet-port sits beside -H",
 }
 
 

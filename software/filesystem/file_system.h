@@ -41,6 +41,8 @@ public:
 	virtual PathStatus_t walk_path(PathInfo& pathInfo);
 
 	virtual bool    init();              // Initialize file system
+	// Media gone: open handles fail from now on. True if none were open.
+	virtual bool    detach_handles() { return true; }
     virtual bool    is_writable() { return false; } // by default a file system is not writable, unless we implement it
 	virtual FRESULT format(const char *name);    // create initial structures of empty disk
 	virtual bool    supports_direct_sector_access(void) { return false; }

@@ -299,7 +299,7 @@ int FTPDaemon::listen_task()
             continue;
         }
 
-        listen(sockfd, 2);
+        listen(sockfd, FTPD_MAX_SESSIONS);
 
         while (enabled) {
             clilen = sizeof(cli_addr);

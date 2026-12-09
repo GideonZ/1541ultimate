@@ -9,6 +9,7 @@
 #include "network_interface.h"
 #include "socket.h"
 #include "lwip/opt.h"
+#include "lwip/prot/iana.h"
 #include "netdb.h"
 #include "socket_slices.h"
 #include <errno.h>
@@ -25,6 +26,15 @@ Message c_status_no_socket           = { 23, true, (uint8_t *)"85,ERROR OPENING 
 Message c_status_socket_closed       = { 28, true, (uint8_t *)"01,CONNECTION CLOSED BY HOST" };
 Message c_status_net_no_data         = { 26, true, (uint8_t *)"03,MORE DATA NOT SUPPORTED" };
 Message c_status_internal_error      = { 17, true, (uint8_t *)"86,INTERNAL ERROR" };
+Message c_status_port_in_use         = { 14, true, (uint8_t *)"89,PORT IN USE" };
+
+// Local UDP ports that firmware services bind themselves, now or later. OPEN_UDP_LOCAL
+// refuses them whether or not the service is up, so it cannot hold one when the service starts.
+static const uint16_t reserved_udp_ports[] = {
+    64,    // ident service (socket_dma.cc, identThread)
+    LWIP_IANA_PORT_DHCP_CLIENT, // DHCP client (lwIP dhcp.c, one pcb for all interfaces)
+    53248, // VIC stream palette (data_streamer.cc on master, U64 family)
+};
 
 // lwIP also uses SO_SNDTIMEO as the time a close may wait for a buffer for the FIN (20 s without
 // it); with the send slice it would reset the connection after 100 ms and drop unsent data.
@@ -394,6 +404,46 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
             }
         	open_socket(command, reply, status, SOCK_DGRAM);
         	break;
+        case NET_CMD_OPEN_UDP_LOCAL:
+            {
+                // Same layout as OPEN_UDP with the local port at 4..5 and the
+                // host at 6. One trailing $00 is allowed after the host.
+                int host_end = command->length;
+                if (host_end > 6 && command->message[host_end - 1] == 0) {
+                    host_end--;
+                }
+                int host_length = host_end - 6;
+                // A command that asks for no reply could never close the
+                // socket it gets, and the port would stay bound
+                if ((command->message[0] & CMD_IF_NO_REPLY) || (host_length < 1) || (host_length > 253) ||
+                    (memchr(&command->message[6], 0, host_length) != NULL)) {
+                    *reply = &c_message_empty;
+                    *status = &c_status_invalid_params;
+                    break;
+                }
+                // Remote port 0 is never valid, which also makes it the probe
+                // for whether this command exists
+                if (command->message[2] == 0 && command->message[3] == 0) {
+                    *reply = &c_message_empty;
+                    *status = &c_status_param_out_of_range;
+                    break;
+                }
+                int local_port = int(command->message[4]) | (int(command->message[5]) << 8);
+                bool reserved = false;
+                for (unsigned i = 0; i < sizeof(reserved_udp_ports) / sizeof(reserved_udp_ports[0]); i++) {
+                    if (local_port == reserved_udp_ports[i]) {
+                        reserved = true;
+                        break;
+                    }
+                }
+                if (reserved) {
+                    *reply = &c_message_empty;
+                    *status = &c_status_port_in_use;
+                    break;
+                }
+                open_socket(command, reply, status, SOCK_DGRAM, 6, local_port);
+            }
+            break;
         case NET_CMD_CLOSE_SOCKET:
             if (command->length != 3) { // 2 + 1
                 *reply = &c_message_empty;
@@ -421,6 +471,14 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
                 break;
             }
             write_socket_chunk(command, reply, status);
+        case NET_CMD_SEND_TO:
+            send_to(command, reply, status);
+            break;
+        case NET_CMD_RECV_FROM:
+            recv_from(command, reply, status);
+            break;
+        case NET_CMD_SET_PEER:
+            set_peer(command, reply, status);
             break;
         default:
             *reply  = &c_message_empty;
@@ -428,7 +486,7 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
     }
 }
 
-void NetworkTarget :: open_socket(Message *command, Message **reply, Message **status, int type)
+void NetworkTarget :: open_socket(Message *command, Message **reply, Message **status, int type, int host_offset, int local_port)
 {
 	*reply = &c_message_empty;
 	*status = &c_status_ok;
@@ -446,7 +504,7 @@ void NetworkTarget :: open_socket(Message *command, Message **reply, Message **s
 	struct hostent *hent_result;
 	int h_errno;
 
-	gethostbyname_r((const char *)&command->message[4], &hent, (char *)buffer, NET_CMD_BUFSIZE, &hent_result, &h_errno);
+	gethostbyname_r((const char *)&command->message[host_offset], &hent, (char *)buffer, NET_CMD_BUFSIZE, &hent_result, &h_errno);
 
 	if (hent_result) {
 		struct in_addr *s;
@@ -463,6 +521,21 @@ void NetworkTarget :: open_socket(Message *command, Message **reply, Message **s
 		return;
 	}
 
+	// local_port is -1 for the plain opens. 0 leaves the port to connect().
+	if (local_port > 0) {
+		struct sockaddr_in local;
+		memset(&local, 0, sizeof(local));
+		local.sin_len = sizeof(local);
+		local.sin_family = AF_INET;
+		local.sin_addr.s_addr = PP_HTONL(INADDR_ANY);
+		local.sin_port = PP_HTONS(local_port);
+		if (bind(socket, (struct sockaddr *)&local, sizeof(local)) < 0) {
+			*status = (errno == EADDRINUSE) ? &c_status_port_in_use : &c_status_no_socket;
+			lwip_close(socket);
+			return;
+		}
+	}
+
 	SliceWait wait(cancel, 0); // as long as lwIP tries, unless the command is aborted
 	int ret = connect_sliced(socket, &addr, wait);
 	if (ret < 0) {
@@ -471,6 +544,20 @@ void NetworkTarget :: open_socket(Message *command, Message **reply, Message **s
 		this->status_message.length = strlen((char *)this->status_message.message);
 		lwip_close(socket);
 		return;
+	}
+
+	uint16_t bound_port = 0;
+	if (local_port >= 0) {
+		struct sockaddr_in name;
+		socklen_t name_length = sizeof(name);
+		if (getsockname(socket, (struct sockaddr *)&name, &name_length) == 0) {
+			bound_port = PP_NTOHS(name.sin_port);
+		}
+		if (bound_port == 0) {
+			*status = &c_status_internal_error;
+			lwip_close(socket);
+			return;
+		}
 	}
 
 	if (socket > 255) {
@@ -482,7 +569,7 @@ void NetworkTarget :: open_socket(Message *command, Message **reply, Message **s
 	// The table has room for every socket lwip can create, so this cannot
 	// fail. Refusing rather than writing past the table keeps that a check
 	// instead of an assumption.
-	if (!track_socket(socket)) {
+	if (!track_socket(socket, local_port >= 0 && addr.sin_addr.s_addr == 0)) {
 		*status = &c_status_no_socket;
 		lwip_close(socket);
 		return;
@@ -491,13 +578,16 @@ void NetworkTarget :: open_socket(Message *command, Message **reply, Message **s
 	*reply = &data_message;
 	this->data_message.message[0] = (uint8_t)socket;
 	this->data_message.length = 1;
+	if (local_port >= 0) {
+		this->data_message.message[1] = bound_port & 0xFF;
+		this->data_message.message[2] = bound_port >> 8;
+		this->data_message.length = 3;
+	}
 	data_message.last_part = true;
 
+	// A send waits in slices, so that an abort or a reset reaches a stalled WRITE.
 	struct timeval tv;
 	tv.tv_sec = 0;
-	tv.tv_usec = 40000; // 40 ms
-	setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, sizeof(struct timeval));
-	// A send waits in slices, so that an abort or a reset reaches a stalled WRITE.
 	tv.tv_usec = SOCKET_SLICE_MS * 1000;
 	setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, (char *)&tv, sizeof(struct timeval));
 }
@@ -534,7 +624,10 @@ void NetworkTarget :: read_socket(Message *command, Message **reply, Message **s
     msg.msg_iovlen = 1;
     int ret;
     if (owns_socket(socketnr)) {
-        ret = lwip_recvmsg(socketnr, &msg, 0);
+        // Never wait: an empty socket answers at once with -1/EWOULDBLOCK (reported
+        // as NO DATA below). MSG_DONTWAIT rather than O_NONBLOCK, which would
+        // also make TCP writes non-blocking.
+        ret = lwip_recvmsg(socketnr, &msg, MSG_DONTWAIT);
     } else {
         errno = EBADF;
         ret = -1;
@@ -572,7 +665,7 @@ void NetworkTarget :: read_socket(Message *command, Message **reply, Message **s
 			this->status_message.length = strlen((char *)this->status_message.message);
 			result = &status_message;
 		}
-		start_read_reply(copied, result, reply, status);
+		start_read_reply(copied, 2, result, reply, status);
 		return;
 	}
 	*status = &status_message;
@@ -580,16 +673,19 @@ void NetworkTarget :: read_socket(Message *command, Message **reply, Message **s
 	this->status_message.length = strlen((char *)this->status_message.message);
 }
 
-void NetworkTarget :: start_read_reply(int payload_length, Message *result, Message **reply, Message **status)
+// The header, header_length bytes, is already in data_message and goes out
+// with the first block only.
+void NetworkTarget :: start_read_reply(int payload_length, int header_length, Message *result, Message **reply, Message **status)
 {
     read_total = payload_length;
     read_offset = 0;
     read_status = result;
 
-    int chunk = (payload_length > NET_FIRST_BLOCK_PAYLOAD) ? NET_FIRST_BLOCK_PAYLOAD : payload_length;
-    memcpy(&data_message.message[2], buffer, chunk);
+    int first_block = NET_MAX_REPLY_BLOCK - header_length;
+    int chunk = (payload_length > first_block) ? first_block : payload_length;
+    memcpy(&data_message.message[header_length], buffer, chunk);
     read_offset = chunk;
-    data_message.length = chunk + 2;
+    data_message.length = chunk + header_length;
     data_message.last_part = (read_offset >= read_total);
 
     *reply = &data_message;
@@ -617,7 +713,12 @@ void NetworkTarget :: discard_read_reply(void)
 void NetworkTarget :: send_to_socket(int socketnr, uint8_t *src, int length, Message **reply, Message **status)
 {
     int ret;
-    if (owns_socket(socketnr)) {
+    if (is_receive_only(socketnr)) {
+        // Remote 0.0.0.0 only filters what the socket receives. Sending to it
+        // would put a broadcast frame addressed to 0.0.0.0 on the wire.
+        errno = EDESTADDRREQ;
+        ret = -1;
+    } else if (owns_socket(socketnr)) {
         SliceWait wait(cancel, 0); // no limit, as before, unless the command is aborted
         int sent = 0, waited_ms = 0;
         while (1) {
@@ -757,6 +858,189 @@ void NetworkTarget :: close_socket(Message *command, Message **reply, Message **
     }
 }
 
+// The address and port of SEND_TO and SET_PEER: four bytes a.b.c.d, then the
+// port LE.
+static void peer_address(const uint8_t *p, struct sockaddr_in *addr)
+{
+    memset(addr, 0, sizeof(*addr));
+    addr->sin_len = sizeof(*addr);
+    addr->sin_family = AF_INET;
+    memcpy(&addr->sin_addr.s_addr, p, 4);
+    addr->sin_port = PP_HTONS(uint16_t(p[4]) | (uint16_t(p[5]) << 8));
+}
+
+void NetworkTarget :: send_to(Message *command, Message **reply, Message **status)
+{
+    *reply = &c_message_empty;
+    // The handle first, then the layout: the header, and at most what is left
+    // of a command block for the datagram.
+    if (!is_udp_handle(command) || (command->length < NET_SEND_TO_HEADER) ||
+        (command->length > NET_SEND_TO_HEADER + NET_SEND_TO_MAX)) {
+        *status = &c_status_invalid_params;
+        return;
+    }
+    const uint8_t *dest = &command->message[3];
+    // Broadcast is not refused: lwIP does not gate it here (IP_SOF_BROADCAST is 0), and WRITE
+    // on a socket connected to one already sends it.
+    bool any = (dest[0] | dest[1] | dest[2] | dest[3]) == 0;
+    if (any || ((dest[4] | dest[5]) == 0)) {
+        *status = &c_status_param_out_of_range;
+        return;
+    }
+    struct sockaddr_in addr;
+    peer_address(dest, &addr);
+
+    // sendto leaves the socket's own peer, if it has one, as it was. With no free buffer on
+    // the link (ENOMEM) it is tried again a tick later, as WRITE does, for at most
+    // NET_SEND_NOMEM_MS, and stops at an abort.
+    uint8_t socketnr = command->message[2];
+    SliceWait wait(cancel, 0);
+    int ret, waited_ms = 0;
+    while (1) {
+        ret = lwip_sendto(socketnr, &command->message[NET_SEND_TO_HEADER], command->length - NET_SEND_TO_HEADER, 0,
+                          (struct sockaddr *)&addr, sizeof(addr));
+        if ((ret >= 0) || (errno != ENOMEM) || wait.cancelled() || (waited_ms >= NET_SEND_NOMEM_MS)) {
+            break;
+        }
+        vTaskDelay(1);
+        waited_ms += portTICK_PERIOD_MS;
+    }
+
+    *reply = &data_message;
+    data_message.length = 2;
+    data_message.last_part = true;
+    data_message.message[0] = (ret & 0xFF);
+    data_message.message[1] = (ret & 0xFF00) >> 8;
+
+    if (ret < 0) {
+        *status = &status_message;
+        sprintf((char *)this->status_message.message, "12,SEND ERROR: %d", errno);
+        this->status_message.length = strlen((char *)this->status_message.message);
+    } else {
+        *status = &c_status_ok;
+    }
+}
+
+// Adds no receive wait: with no datagram queued it answers 02,NO DATA at once, not after the
+// socket's 40 ms receive timeout. Like every socket command it is queued on the worker, behind
+// the commands still running.
+void NetworkTarget :: recv_from(Message *command, Message **reply, Message **status)
+{
+    *reply = &c_message_empty;
+    // The handle, then the layout, then the no-reply bit: the reply is the
+    // datagram, so a command that drops it would lose one.
+    if (!is_udp_handle(command) || (command->length != 5) || (command->message[0] & CMD_IF_NO_REPLY)) {
+        *status = &c_status_invalid_params;
+        return;
+    }
+    uint8_t socketnr = command->message[2];
+    int length = int(command->message[3]) | (int(command->message[4]) << 8);
+    if ((length < 1) || (length > NET_MAX_SOCKET_READ)) {
+        *status = &c_status_param_out_of_range;
+        return;
+    }
+
+    // One receive, of the whole datagram, as read_socket does, and with the
+    // address it came from.
+    struct sockaddr_in from;
+    struct iovec iov;
+    struct msghdr msg;
+    iov.iov_base = buffer;
+    iov.iov_len = length;
+    memset(&from, 0, sizeof(from));
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_name = &from;
+    msg.msg_namelen = sizeof(from);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    int ret = lwip_recvmsg(socketnr, &msg, MSG_DONTWAIT);
+
+    *reply = &data_message;
+    data_message.last_part = true;
+    if (ret < 0) {
+        // No data is the header alone, as READ_SOCKET's: there is no source.
+        data_message.length = 2;
+        data_message.message[0] = 0xFF;
+        data_message.message[1] = 0xFF;
+        *status = &status_message;
+        sprintf((char *)this->status_message.message, "02,NO DATA: %d", errno);
+        this->status_message.length = strlen((char *)this->status_message.message);
+        return;
+    }
+    int copied = (ret > length) ? length : ret;
+    uint16_t port = PP_NTOHS(from.sin_port);
+    data_message.message[0] = (copied & 0xFF);
+    data_message.message[1] = (copied & 0xFF00) >> 8;
+    memcpy(&data_message.message[2], &from.sin_addr.s_addr, 4);
+    data_message.message[6] = port & 0xFF;
+    data_message.message[7] = port >> 8;
+
+    Message *result = &c_status_ok;
+    if (msg.msg_flags & MSG_TRUNC) {
+        sprintf((char *)this->status_message.message, "04,DATAGRAM TRUNCATED: %d", ret);
+        this->status_message.length = strlen((char *)this->status_message.message);
+        result = &status_message;
+    }
+    start_read_reply(copied, NET_RECV_FROM_HEADER, result, reply, status);
+}
+
+void NetworkTarget :: set_peer(Message *command, Message **reply, Message **status)
+{
+    *reply = &c_message_empty;
+    if (!is_udp_handle(command) || (command->length != 9)) {
+        *status = &c_status_invalid_params;
+        return;
+    }
+    const uint8_t *peer = &command->message[3];
+    bool no_address = (peer[0] | peer[1] | peer[2] | peer[3]) == 0;
+    bool no_port = (peer[4] | peer[5]) == 0;
+    if (no_address != no_port) {
+        *status = &c_status_param_out_of_range;
+        return;
+    }
+    uint8_t socketnr = command->message[2];
+    struct sockaddr_in addr;
+    peer_address(peer, &addr);
+    if (no_address) {
+        // Disconnect. The socket then takes datagrams from any source on its
+        // local port, and can send only with SEND_TO.
+        addr.sin_family = AF_UNSPEC;
+    }
+    int ret = connect(socketnr, (struct sockaddr *)&addr, sizeof(addr));
+    if (ret < 0) {
+        int error = errno;
+        // Disconnected rather than left as it was, so that a failed SET_PEER
+        // never leaves the socket filtering on the old peer. lwIP's UDP connect only records
+        // the peer: it fails for an unbound socket with no free port, or while another
+        // connect is running, and a handle from an OPEN is neither. This is a guard; the
+        // host's kernel refuses more.
+        addr.sin_family = AF_UNSPEC;
+        connect(socketnr, (struct sockaddr *)&addr, sizeof(addr));
+        set_receive_only(socketnr, true);
+        *status = &status_message;
+        sprintf((char *)this->status_message.message, "11,ERROR ON CONNECT: %d", error);
+        this->status_message.length = strlen((char *)this->status_message.message);
+        return;
+    }
+    // A datagram queued before this stays queued: lwIP filters on arrival,
+    // not on receive.
+    set_receive_only(socketnr, no_address);
+
+    struct sockaddr_in name;
+    socklen_t name_length = sizeof(name);
+    uint16_t local_port = 0;
+    if (getsockname(socketnr, (struct sockaddr *)&name, &name_length) == 0) {
+        local_port = PP_NTOHS(name.sin_port);
+    }
+    *reply = &data_message;
+    data_message.message[0] = socketnr;
+    data_message.message[1] = local_port & 0xFF;
+    data_message.message[2] = local_port >> 8;
+    data_message.length = 3;
+    data_message.last_part = true;
+    *status = &c_status_ok;
+}
+
 // A socket handed to the client without a table entry would survive a C64
 // reset, which is the defect in #808, so the table must cover every descriptor
 // lwip can return. lwip's NUM_SOCKETS is MEMP_NUM_NETCONN, tested here rather
@@ -764,11 +1048,12 @@ void NetworkTarget :: close_socket(Message *command, Message **reply, Message **
 static_assert(NET_MAX_SOCKETS >= MEMP_NUM_NETCONN,
               "the socket table is smaller than the number of lwip sockets");
 
-bool NetworkTarget :: track_socket(int socketnr)
+bool NetworkTarget :: track_socket(int socketnr, bool receive_only)
 {
     if (socket_count >= NET_MAX_SOCKETS) {
         return false;
     }
+    receive_only_flags[socket_count] = receive_only;
     sockets[socket_count++] = socketnr;
     return true;
 }
@@ -780,6 +1065,7 @@ void NetworkTarget :: untrack_socket(int socketnr)
             socket_count--;
             for (; i < socket_count; i++) {
                 sockets[i] = sockets[i + 1];
+                receive_only_flags[i] = receive_only_flags[i + 1];
             }
             return;
         }
@@ -791,6 +1077,32 @@ bool NetworkTarget :: is_datagram_socket(int socketnr)
     int type = 0;
     socklen_t len = sizeof(type);
     return (lwip_getsockopt(socketnr, SOL_SOCKET, SO_TYPE, &type, &len) == 0) && (type == SOCK_DGRAM);
+}
+
+bool NetworkTarget :: is_receive_only(int socketnr)
+{
+    for (int i = 0; i < socket_count; i++) {
+        if (sockets[i] == socketnr) {
+            return receive_only_flags[i];
+        }
+    }
+    return false;
+}
+
+void NetworkTarget :: set_receive_only(int socketnr, bool receive_only)
+{
+    for (int i = 0; i < socket_count; i++) {
+        if (sockets[i] == socketnr) {
+            receive_only_flags[i] = receive_only;
+        }
+    }
+}
+
+// The handle in a command's third byte is one the UDP commands ($17-$19) take:
+// a datagram socket this target opened.
+bool NetworkTarget :: is_udp_handle(Message *command)
+{
+    return (command->length >= 3) && owns_socket(command->message[2]) && is_datagram_socket(command->message[2]);
 }
 
 bool NetworkTarget :: owns_socket(int socketnr)

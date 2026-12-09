@@ -195,16 +195,22 @@
 
 /**
  * MEMP_NUM_UDP_PCB: the number of UDP protocol control blocks. One
- * per active UDP "connection".
+ * per active UDP "connection". Whoever asks first gets one: the firmware
+ * holds about four when idle (DHCP, DNS, SNTP and the identification
+ * service, each while it is enabled), DNS can hold up to DNS_MAX_REQUESTS
+ * while it resolves (random source ports), and programs can use up the rest
+ * through OPEN_UDP and OPEN_UDP_LOCAL, before a service that starts later.
  * (requires the LWIP_UDP option)
  */
-#define MEMP_NUM_UDP_PCB                8
+#define MEMP_NUM_UDP_PCB                12
 
 /**
  * MEMP_NUM_TCP_PCB: the number of simultaneously active TCP connections.
  * (requires the LWIP_TCP option)
+ * Half-open connections take one each: the listen backlogs, the accepted sessions and
+ * some outgoing connections have to fit.
  */
-#define MEMP_NUM_TCP_PCB                30
+#define MEMP_NUM_TCP_PCB                44
 
 /**
  * MEMP_NUM_TCP_PCB_LISTEN: the number of listening TCP connections.
@@ -243,8 +249,22 @@
 /**
  * MEMP_NUM_SYS_TIMEOUT: the number of simulateously active timeouts.
  * (requires NO_SYS==0)
+ * An empty pool stops the caller: sys_timeout() asserts, and the assert spins for ever in the
+ * calling task. mDNS input and the lwIP timers call it from the tcpip thread, which holds the
+ * core lock, so then the stack stops. The worst case, counted from the sources:
+ *   6  lwIP's own: TCP (while a pcb is active), ARP, DHCP coarse and fine, IGMP, DNS
+ *      (opt.h LWIP_NUM_SYS_TIMEOUT_INTERNAL; no IPv6, ACD or reassembly)
+ *   2  SNTP: sntp_request (next poll or retry) and sntp_try_next_server (receive timeout)
+ *   4  truncated mDNS questions: mdns.c arms one timer for each stored TC question, capped by
+ *      MDNS_MAX_STORED_PKTS (4); this part depends on mDNS traffic from other hosts
+ *   6  per netif, mDNS: probe_and_announce, the three multicast rate limit timers and the
+ *      delayed unicast and multicast responses (mdns_out.c, mdns.c)
+ * 12 + 6N for N netifs: 18, 24, 30, 36 for N = 1..4 (Ethernet, WiFi, a USB NIC, a second USB NIC;
+ * nothing caps the USB NICs). 36 is the bound for four; a fifth needs 42. The count assumes no
+ * interface restart in the last 30 s: after a WiFi restart or a USB re-plug up to five timers of
+ * the old mDNS netif can still be armed. io/network/tests, timeout-pool.
  */
-#define MEMP_NUM_SYS_TIMEOUT            16
+#define MEMP_NUM_SYS_TIMEOUT            36
 
 /**
  * MEMP_NUM_NETBUF: the number of struct netbufs.
@@ -255,8 +275,11 @@
 /**
  * MEMP_NUM_NETCONN: the number of struct netconns.
  * (only needed if you use the sequential API, like api_lib.c)
+ * Every socket takes one. Sized for the listeners and sockets that stay open, the
+ * clients and waiting connections of HTTP and DMA (which stop accepting when busy), one
+ * FTP transfer (3 sockets) and one telnet session. NET_MAX_SOCKETS follows this number.
  */
-#define MEMP_NUM_NETCONN                16
+#define MEMP_NUM_NETCONN                32
 
 /**
  * MEMP_NUM_TCPIP_MSG_API: the number of struct tcpip_msg, which are used
@@ -683,8 +706,14 @@
 
 /**
  * TCP_LISTEN_BACKLOG: Enable the backlog option for tcp listen pcb.
+ * A connection counts against its listener from its SYN until accept() takes it, so
+ * `backlog` SYNs that never complete keep that listener shut until TCP_SYN_RCVD_TIMEOUT.
+ * With the option off, about MEMP_NUM_TCP_PCB such SYNs to any port leave no PCB for any
+ * listener or outgoing connection, and every established caller takes a netconn before
+ * accept().
+ * A backlog must not exceed DEFAULT_ACCEPTMBOX_SIZE, or a connection beyond it is reset.
  */
-#define TCP_LISTEN_BACKLOG              0
+#define TCP_LISTEN_BACKLOG              1
 
 /**
  * The maximum allowed backlog for TCP listen netconns.
