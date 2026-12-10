@@ -559,7 +559,7 @@ void Modem :: CollectCommand(ModemCommand_t *cmd, char *buf, int len)
             if (c == 'T') {
                 cmd->state = 2;
                 cmd->length = 0;
-            } else {
+            } else if (c != 'A') { // "AAT" is still "AT"
                 cmd->state = 0;
             }
             break;
