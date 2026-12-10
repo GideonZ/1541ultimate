@@ -479,7 +479,7 @@ SubsysResultCode_e ConfigIO :: S_load_and_effectuate(SubsysCommand *cmd)
 
 SubsysResultCode_e ConfigIO :: S_load_associated_config(SubsysCommand *cmd)
 {
-    int size = 4 + cmd->filename.length();
+    int size = 5 + cmd->filename.length(); // ".", 3 letters, 0: also when there is no extension
     char *cfg_name = new char[size];
     strncpy(cfg_name, cmd->filename.c_str(), size);
     set_extension(cfg_name, ".cfg", size);
@@ -493,7 +493,7 @@ SubsysResultCode_e ConfigIO :: S_load_associated_config(SubsysCommand *cmd)
 
 SubsysResultCode_e ConfigIO :: S_load_associated_config_usr(SubsysCommand *cmd)
 {
-    int size = 4 + cmd->filename.length();
+    int size = 5 + cmd->filename.length(); // ".", 3 letters, 0: also when there is no extension
     char *cfg_name = new char[size];
     strncpy(cfg_name, cmd->filename.c_str(), size);
     set_extension(cfg_name, ".usr", size);
