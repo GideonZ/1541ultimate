@@ -30,7 +30,7 @@ TEST(WifiScanLinkTask, provider_observes_link_loss_at_receive)
     command_buf_t packet = {};
     packet.size = sizeof(rpc_header_t);
     rpc_header_t *header = (rpc_header_t *)packet.data;
-    for (uint8_t event : { EVENT_DISABLED, EVENT_DISCONNECTED }) {
+    for (uint8_t event : { EVENT_DISABLED, EVENT_DISCONNECTED, EVENT_RESTARTED }) {
         OperationCancellation session = wifi.provider_lifetime();
         header->command = EVENT_RESCAN;
         CHECK(!wifi_provider_receive(&packet) && !session.cancelled(), "scan keeps the session and is passed to the task");

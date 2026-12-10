@@ -40,7 +40,8 @@ bool wifi_provider_receive(command_buf_t *buffer)
 {
     if (wifi.ReceiveProviderIdentity(buffer) || wifi.ReceiveProviderControl(buffer)) return true;
     const rpc_header_t *header = (const rpc_header_t *)buffer->data;
-    if (header->command == EVENT_DISCONNECTED || header->command == EVENT_DISABLED)
+    if (header->command == EVENT_DISCONNECTED || header->command == EVENT_DISABLED ||
+        header->command == EVENT_RESTARTED)
         WiFi::ProviderLinkLoss();
     return false;
 }
