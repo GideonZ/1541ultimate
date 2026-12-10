@@ -40,6 +40,12 @@ drained one DMA cycle per byte, so the size of the payload is the cost of the
 suite, and every property under test is visible at 64 bytes as clearly as at
 894.
 
+The UDP commands SEND_TO ($17), RECV_FROM ($18) and SET_PEER ($19) are
+checked the same way: a second host socket is the second address
+or source, and SEND_TO's own probe datagram tells this host where the device
+sends from. On firmware without them, udp-primitives-probe reports 21 and
+the scenarios that use them fail.
+
 Supported on any Ultimate whose FPGA provides the command interface. The suite
 enables the "Command Interface" setting and restores it on exit.
 """
@@ -85,6 +91,9 @@ NET_CMD_CLOSE_SOCKET = 0x09
 NET_CMD_OPEN_UDP_LOCAL = 0x0A
 NET_CMD_READ_SOCKET = 0x10
 NET_CMD_WRITE_SOCKET = 0x11
+NET_CMD_SEND_TO = 0x17
+NET_CMD_RECV_FROM = 0x18
+NET_CMD_SET_PEER = 0x19
 
 STATUS_OK = b"00,OK"
 STATUS_OUT_OF_RANGE = b"82,PARAMETER(S) OUT OF RANGE"
@@ -95,6 +104,7 @@ STATUS_PORT_IN_USE = b"89,PORT IN USE"
 # 121 is newlib's EDESTADDRREQ; lwIP uses the C library errno.
 STATUS_SEND_ERROR_DESTINATION_REQUIRED = b"12,SEND ERROR: 121"
 STATUS_UNKNOWN_COMMAND = b"21,UNKNOWN COMMAND"
+STATUS_SEND_ERROR_PREFIX = b"12,SEND ERROR"
 # Not in the network target document, but what the firmware answers when
 # lwip_recv returns -1. The number is the errno: 9 is EBADF for a handle that
 # was never opened, 11 is EAGAIN for an open socket with nothing pending.
@@ -158,6 +168,12 @@ OVERRUN_LIMIT = REPLY_QUEUE_BYTES + 128
 # not wait for one in flight.
 DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
+# The most one RECV_FROM on an empty socket may take, over the suite's transport. The transport
+# (a DMA cycle per byte over REST) dominates, and WRITE_WAIT_SECONDS below is what this file allows
+# for one reply, so this is a third of it: it catches a hang or a long block. It cannot tell the
+# socket's 40 ms receive wait from none, which a host cannot time over REST; the host test
+# (MSG_DONTWAIT on the call) and a timing from the 6510 do.
+EMPTY_RECV_FROM_SECONDS = 1.0
 # How long one WRITE of write_reaches_peer is given before it is sent again.
 WRITE_WAIT_SECONDS = 3.0
 # How often a lost probe datagram is resent before the socket is judged
@@ -171,14 +187,44 @@ PROBE_ATTEMPTS = 3
 SOCKETS_LEFT_OPEN_AT_RESET = 4
 RESET_CYCLES = 3
 
+# http-backlog-starvation: idle connections held to the HTTP port, further attempts
+# behind them, the timeout of each, and how soon FTP has to greet and REST has to answer.
+HTTP_PORT = 80
+FTP_PORT = 21
+HTTP_IDLE_HELD = 4
+HTTP_EXTRA_ATTEMPTS = 8
+HTTP_CONNECT_TIMEOUT = 3.0
+FTP_BANNER_BOUND = 5.0
+REST_RECOVERY_BOUND = 15.0
+
+# telnet-backlog-burst: telnet sessions held, callers opened at the same moment behind
+# them, and how soon each connect() must complete. A SYN the device drops is sent again
+# after 1 s, so a connect under this bound was answered at once.
+TELNET_PORT = 23
+TELNET_SESSIONS_HELD = 4
+TELNET_BURST_CALLERS = 8
+TELNET_CONNECT_BOUND = 0.9
+TELNET_FREE_BOUND = 15.0
+
 # Device ports for OPEN_UDP_LOCAL are picked below 49152, where lwip hands out
 # ephemeral ports, so an ephemeral open can never take the one under test.
 LOCAL_PORT_RANGE = (20000, 40000)
-# More opens than the device has UDP pcbs or sockets, so one must be refused.
+# More opens than the device has UDP pcbs (12), so one must be refused.
 EXHAUSTION_ATTEMPTS = 17
-# More refused opens than the device has descriptors (16), so a leak shows.
+# More refused opens than the device has UDP pcbs (12), so a leak shows.
 REFUSED_OPENS = 20
 EPHEMERAL_PORT_MIN = 49152
+
+# RECV_FROM's reply starts with eight bytes: the count, the source address and
+# the source port. That leaves this much payload in the first block.
+RECV_FROM_HEADER = 8
+RECV_FROM_FIRST_BLOCK = MAX_BLOCK_BYTES - RECV_FROM_HEADER
+
+# The capability probe for $17-$19: SEND_TO on handle $FF, which is never owned.
+# Firmware with the commands answers 81 for the handle; firmware without them
+# answers 21.
+UDP_PRIMITIVES_PROBE = bytes([TARGET_NETWORK, NET_CMD_SEND_TO, 0xFF, 0, 0, 0, 0, 0, 0])
+
 
 # The two ways of reaching the registers, described at the top of this file.
 ROUTES = ["rest", "native"]
@@ -205,12 +251,25 @@ TESTS = [
     "udp-local-support-probe",
     "udp-local-pcb-exhaustion",
     "udp-local-reset-frees-port",
+    "udp-primitives-probe",
+    "send-to-any-address",
+    "recv-from-any-source",
+    "recv-from-spans-reply-blocks",
+    "recv-from-empty",
+    "set-peer-connects",
+    "udp-local-remote-port-filters",
     "read-empty-answers-at-once",
     "read-returns-waiting-data",
     "read-data-after-empty-reply",
     "read-empty-latency",
     "reset-closes-uci-sockets",
 ]
+# Not a network target scenario: it needs no peer and does not depend on the route, and
+# sits here only so that it is chosen by --test like the others.
+ALL_TESTS = [*TESTS, "http-backlog-starvation", "telnet-backlog-burst"]
+
+# The scenarios that need no network peer.
+NO_PEER = {"read-length-limit", "udp-primitives-probe"}
 
 
 def pattern(size: int, seed: int = 0) -> bytes:
@@ -272,6 +331,26 @@ class ReadResult:
                 f", blocks {self.block_lengths}"
                 f", status {self.status_text!r}"
                 + (f", overrun {self.overrun.hex(' ')}" if self.overrun else ""))
+
+
+class RecvFrom:
+    """One RECV_FROM: the count, the source, the payload, over however many blocks."""
+
+    def __init__(self, transaction) -> None:
+        self.reply = transaction.data
+        self.status_text = transaction.status_text
+        self.block_lengths = [len(b.data) for b in transaction.blocks]
+        self.count = None
+        self.source = None
+        self.payload = b""
+        if len(self.reply) >= RECV_FROM_HEADER:
+            self.count = int.from_bytes(self.reply[:2], "little")
+            self.source = (socket.inet_ntoa(self.reply[2:6]), int.from_bytes(self.reply[6:8], "little"))
+            self.payload = self.reply[RECV_FROM_HEADER:]
+
+    def describe(self) -> str:
+        return (f"reply {len(self.reply)} bytes, count {self.count}, source {self.source}, "
+                f"blocks {self.block_lengths}, status {self.status_text!r}")
 
 
 def describe_mismatch(actual: bytes, expected: bytes) -> str:
@@ -373,6 +452,32 @@ class Net:
 
     def close(self, handle: int):
         return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_CLOSE_SOCKET, handle]))
+
+    def send_to(self, handle: int, ip: str, port: int, payload: bytes):
+        return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SEND_TO, handle])
+                                 + socket.inet_aton(ip) + port.to_bytes(2, "little") + payload)
+
+    def recv_from(self, handle: int, maxlen: int, single_part: bool = True) -> "RecvFrom":
+        """One RECV_FROM, which never waits: an empty socket answers at once."""
+        command = bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle,
+                         maxlen & 0xFF, (maxlen >> 8) & 0xFF])
+        return RecvFrom(self.uci.transact(command, single_part=single_part))
+
+    def set_peer(self, handle: int, ip: str, port: int):
+        return self.uci.transact(bytes([TARGET_NETWORK, NET_CMD_SET_PEER, handle])
+                                 + socket.inet_aton(ip) + port.to_bytes(2, "little"))
+
+    def open_receive_only(self) -> tuple[int, int]:
+        """A UDP handle that takes datagrams from any source: OPEN_UDP, then SET_PEER 0/0.
+
+        Returns the handle and its local port.
+        """
+        handle = self.open_udp("0.0.0.0", 1)
+        result = self.set_peer(handle, "0.0.0.0", 0)
+        if result.status_text != STATUS_OK or len(result.data) != 3 or result.data[0] != handle:
+            self.close(handle)
+            raise Failure(f"SET_PEER 0/0 answered {result.status_text!r} with reply {result.data!r}")
+        return handle, int.from_bytes(result.data[1:3], "little")
 
     def largest_accepted_length(self) -> int:
         """The largest length READ_SOCKET accepts, found by bisection.
@@ -1625,6 +1730,307 @@ def run_udp_local_reset_frees_port(net: Net, peer: Peer, reset) -> bool:
     return True
 
 
+def udp_socket(bind_ip: str) -> socket.socket:
+    """A second host-side UDP endpoint, so a scenario has two sources or two destinations."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((bind_ip, 0))
+    sock.settimeout(PEER_TIMEOUT_SECONDS)
+    return sock
+
+
+def device_address(net: Net, handle: int, peer: Peer) -> tuple[str, int]:
+    """Where the device's handle sends from, as the peer sees it: SEND_TO a probe and look."""
+    peer.udp.setblocking(False)
+    try:
+        while True:
+            peer.udp.recvfrom(2048)
+    except OSError:
+        pass
+    finally:
+        peer.udp.setblocking(True)
+    for attempt in range(PROBE_ATTEMPTS):
+        sent = net.send_to(handle, peer.ip, peer.udp_port, b"PROBE")
+        if sent.status_text != STATUS_OK:
+            raise Failure(f"SEND_TO answered {sent.status_text!r}")
+        peer.udp.settimeout(PEER_TIMEOUT_SECONDS)
+        try:
+            _, address = peer.udp.recvfrom(2048)
+        except TimeoutError:
+            detail(f"probe datagram {attempt + 1} of {PROBE_ATTEMPTS} did not arrive")
+            continue
+        return address
+    raise Failure(f"no probe datagram arrived from handle {handle} in {PROBE_ATTEMPTS} attempts")
+
+
+def run_udp_primitives_probe(net: Net) -> bool:
+    """SEND_TO on handle $FF is the probe for $17-$19: 81 with them, 21 without."""
+    section("udp-primitives-probe")
+    result = net.uci.transact(UDP_PRIMITIVES_PROBE)
+    with check("SEND_TO on handle $FF answers 81, so the UDP commands are present"):
+        detail(f"probe: {result.status_text!r}, reply {result.data!r}")
+        if result.status_text == STATUS_UNKNOWN_COMMAND:
+            raise Failure("21,UNKNOWN COMMAND: this firmware has no SEND_TO")
+        if result.status_text != STATUS_INVALID_PARAMS or result.data:
+            raise Failure(f"expected {STATUS_INVALID_PARAMS!r} and no reply, got {result.status_text!r} "
+                          f"with {result.data!r}")
+    for command in (NET_CMD_RECV_FROM, NET_CMD_SET_PEER):
+        name = "RECV_FROM" if command == NET_CMD_RECV_FROM else "SET_PEER"
+        other = net.uci.transact(bytes([TARGET_NETWORK, command, NEVER_OPENED, 0, 0, 0, 0, 0, 0])
+                                 if command == NET_CMD_SET_PEER
+                                 else bytes([TARGET_NETWORK, command, NEVER_OPENED, 64, 0]))
+        with check(f"{name} on a handle that was never opened answers 81"):
+            if other.status_text != STATUS_INVALID_PARAMS or other.data:
+                raise Failure(f"got {other.status_text!r} with {other.data!r}")
+    return True
+
+
+def run_send_to_any_address(net: Net, peer: Peer) -> bool:
+    """SEND_TO reaches an address the socket is not connected to, and leaves the connection alone."""
+    section("send-to-any-address")
+    other = udp_socket(peer.ip)
+    handle = net.open_udp(peer.ip, peer.udp_port)
+    try:
+        source = peer.learn_udp_peer(net, handle)
+        payload = pattern(BIG_DATAGRAM, seed=5)
+        sent = net.send_to(handle, peer.ip, other.getsockname()[1], payload)
+        with check("SEND_TO answers the byte count and OK"):
+            detail(f"send_to: {sent.status_text!r}, reply {sent.data!r}")
+            if sent.status_text != STATUS_OK or sent.data != len(payload).to_bytes(2, "little"):
+                raise Failure(f"got {sent.status_text!r} with {sent.data!r}")
+        with check("the datagram reaches the second address, from the handle's own port"):
+            try:
+                received, address = other.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("nothing arrived") from None
+            if received != payload or address != source:
+                raise Failure(f"got {len(received)} bytes from {address}, expected "
+                              f"{len(payload)} from {source}")
+        with check("WRITE still goes to the connected peer"):
+            net.write(handle, b"W")
+            try:
+                received, _ = peer.udp.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("the WRITE never reached the peer") from None
+            if received != b"W":
+                raise Failure(f"the peer received {received!r}")
+        for ip, port, why in (("0.0.0.0", 4000, "destination 0.0.0.0"),
+                              (peer.ip, 0, "port 0")):
+            refused = net.send_to(handle, ip, port, b"x")
+            with check(f"SEND_TO to {why} answers 82"):
+                if refused.status_text != STATUS_OUT_OF_RANGE:
+                    raise Failure(f"got {refused.status_text!r}")
+        refused = net.send_to(NEVER_OPENED, peer.ip, peer.udp_port, b"x")
+        with check("SEND_TO on a handle that was never opened answers 81"):
+            if refused.status_text != STATUS_INVALID_PARAMS:
+                raise Failure(f"got {refused.status_text!r}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
+def run_recv_from_any_source(net: Net, peer: Peer) -> bool:
+    """After SET_PEER 0/0 a handle takes datagrams from any source, and RECV_FROM says which."""
+    section("recv-from-any-source")
+    other = udp_socket(peer.ip)
+    handle, local_port = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        with check("SET_PEER reports the local port the device sends from"):
+            detail(f"SET_PEER local port {local_port}, the peer saw {device}")
+            if device[1] != local_port:
+                raise Failure(f"SET_PEER said {local_port}, datagrams come from {device[1]}")
+        nothing = net.recv_from(handle, SMALL_READ)
+        with check("no data is FF FF alone, with 02,NO DATA"):
+            detail(nothing.describe())
+            if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(nothing.describe())
+        senders = [(peer.udp, pattern(SMALL_READ, seed=1)), (other, pattern(SMALL_READ // 2, seed=2))]
+        for sock, payload in senders:
+            sock.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        for sock, payload in senders:
+            got = net.recv_from(handle, SAFE_READ)
+            with check(f"the datagram from {sock.getsockname()} arrives with its source"):
+                detail(got.describe())
+                if (got.status_text != STATUS_OK or got.count != len(payload) or got.payload != payload
+                        or got.source != sock.getsockname()):
+                    raise Failure(got.describe())
+        refused = net.write(handle, b"W")
+        with check("WRITE on the disconnected handle is refused with FF FF and 12"):
+            detail(f"write: {refused.status_text!r}, reply {refused.data!r}")
+            if refused.data != b"\xff\xff" or not refused.status_text.startswith(STATUS_SEND_ERROR_PREFIX):
+                raise Failure(f"got {refused.status_text!r} with {refused.data!r}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
+def run_recv_from_empty(net: Net, peer: Peer) -> bool:
+    """RECV_FROM on an empty socket answers 02,NO DATA without a long block, and a sixth byte is refused."""
+    section("recv-from-empty")
+    handle, _ = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        started = time.monotonic()
+        nothing = net.recv_from(handle, SMALL_READ)
+        elapsed = time.monotonic() - started
+        with check("an empty socket is FF FF alone, with 02,NO DATA"):
+            detail(nothing.describe())
+            if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(nothing.describe())
+        with check(f"an empty RECV_FROM answers, with no long block, within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
+            detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
+            if elapsed >= EMPTY_RECV_FROM_SECONDS:
+                raise Failure(f"took {elapsed:.2f} s")
+        sixth = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle, SMALL_READ, 0, 0]))
+        with check("a sixth byte answers 81"):
+            if sixth.status_text != STATUS_INVALID_PARAMS or sixth.data:
+                raise Failure(f"got {sixth.status_text!r} with {sixth.data!r}")
+        payload = pattern(SMALL_READ, seed=9)
+        peer.udp.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SAFE_READ)
+        with check("a datagram that is already queued is taken, with its source"):
+            detail(got.describe())
+            if (got.status_text != STATUS_OK or got.payload != payload
+                    or got.source != peer.udp.getsockname()):
+                raise Failure(got.describe())
+        again = net.recv_from(handle, SAFE_READ)
+        with check("the datagram was taken once"):
+            detail(again.describe())
+            if not again.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(again.describe())
+    finally:
+        net.close(handle)
+    return True
+
+
+def run_recv_from_spans_reply_blocks(net: Net, peer: Peer) -> bool:
+    """A 1472-byte datagram: 8 header bytes and 887 payload bytes in the first block, 585 in the second."""
+    section("recv-from-spans-reply-blocks")
+    handle, _ = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        payload = pattern(UNFRAGMENTED_MAX, seed=7)
+        peer.udp.sendto(payload, device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, UNFRAGMENTED_MAX, single_part=False)
+        with check("the reply is two blocks, 895 and 585 bytes, with the whole datagram"):
+            detail(got.describe())
+            expected = [MAX_BLOCK_BYTES, UNFRAGMENTED_MAX - RECV_FROM_FIRST_BLOCK]
+            if got.block_lengths != expected:
+                raise Failure(f"blocks {got.block_lengths}, expected {expected}")
+            if got.count != len(payload) or got.source != peer.udp.getsockname():
+                raise Failure(got.describe())
+            if got.payload != payload:
+                raise Failure(describe_mismatch(got.payload, payload))
+            if got.status_text != STATUS_OK:
+                raise Failure(f"status {got.status_text!r}")
+    finally:
+        net.close(handle)
+    return True
+
+
+def run_udp_local_remote_port_filters(net: Net, peer: Peer) -> bool:
+    """A socket from OPEN_UDP_LOCAL stays connected to its remote port until SET_PEER 0/0.
+
+    The trap: a datagram from another port is dropped on arrival, not queued, so it is not there to
+    read after SET_PEER 0/0 either; only one sent after the disconnect arrives.
+    """
+    section("udp-local-remote-port-filters")
+    port = fresh_port()
+    device_ip = net.ip_address()
+    other = udp_socket(peer.ip)
+    handle = None
+    try:
+        handle, _ = net.open_udp_local(peer.ip, peer.udp_port, port)
+        other_source = other.getsockname()
+        peer.udp.sendto(pattern(SMALL_READ, seed=1), (device_ip, port))
+        other.sendto(pattern(SMALL_READ, seed=2), (device_ip, port))
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        first = net.recv_from(handle, SAFE_READ)
+        with check("the datagram from the remote port is received, with its source"):
+            detail(first.describe())
+            if first.status_text != STATUS_OK or first.payload != pattern(SMALL_READ, seed=1) \
+                    or first.source != peer.udp.getsockname():
+                raise Failure(first.describe())
+        second = net.recv_from(handle, SAFE_READ)
+        with check("the datagram from another port was not queued"):
+            detail(second.describe())
+            if not second.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(second.describe())
+        freed = net.set_peer(handle, "0.0.0.0", 0)
+        with check("SET_PEER 0/0 answers 00,OK"):
+            if freed.status_text != STATUS_OK:
+                raise Failure(f"got {freed.status_text!r}")
+        again = net.recv_from(handle, SAFE_READ)
+        with check("the dropped datagram does not come back after SET_PEER 0/0"):
+            detail(again.describe())
+            if not again.status_text.startswith(STATUS_NO_DATA_PREFIX):
+                raise Failure(again.describe())
+        other.sendto(pattern(SMALL_READ, seed=3), (device_ip, port))
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SAFE_READ)
+        with check("a datagram from the other port, sent after SET_PEER 0/0, is received"):
+            detail(got.describe())
+            if got.status_text != STATUS_OK or got.payload != pattern(SMALL_READ, seed=3) \
+                    or got.source != other_source:
+                raise Failure(got.describe())
+    finally:
+        other.close()
+        if handle is not None:
+            net.close(handle)
+    return True
+
+
+def run_set_peer_connects(net: Net, peer: Peer) -> bool:
+    """SET_PEER to an address connects: WRITE works again, and only that peer's datagrams arrive."""
+    section("set-peer-connects")
+    other = udp_socket(peer.ip)
+    handle, local_port = net.open_receive_only()
+    try:
+        device = device_address(net, handle, peer)
+        net.drain_socket(handle)
+        mixed = [net.set_peer(handle, "0.0.0.0", 5000), net.set_peer(handle, peer.ip, 0)]
+        with check("SET_PEER with only one of address and port zero answers 82"):
+            if any(m.status_text != STATUS_OUT_OF_RANGE for m in mixed):
+                raise Failure(f"got {[m.status_text for m in mixed]!r}")
+        other_ip, other_port = other.getsockname()
+        connected = net.set_peer(handle, other_ip, other_port)
+        with check("SET_PEER answers the handle and the same local port"):
+            detail(f"set_peer: {connected.status_text!r}, reply {connected.data!r}")
+            if (connected.status_text != STATUS_OK
+                    or connected.data != bytes([handle]) + local_port.to_bytes(2, "little")):
+                raise Failure(f"got {connected.status_text!r} with {connected.data!r}")
+        with check("WRITE now reaches the new peer"):
+            written = net.write(handle, b"CONNECTED")
+            if written.status_text != STATUS_OK:
+                raise Failure(f"WRITE answered {written.status_text!r}")
+            try:
+                received, _ = other.recvfrom(2048)
+            except TimeoutError:
+                raise Failure("nothing arrived") from None
+            if received != b"CONNECTED":
+                raise Failure(f"received {received!r}")
+        peer.udp.sendto(b"FILTERED", device)
+        other.sendto(b"PEER", device)
+        time.sleep(DELIVERY_SETTLE_SECONDS)
+        got = net.recv_from(handle, SMALL_READ)
+        with check("only the connected peer's datagram arrives"):
+            detail(got.describe())
+            if got.payload != b"PEER" or got.source != (other_ip, other_port):
+                raise Failure(got.describe())
+            after = net.recv_from(handle, SMALL_READ)
+            if after.reply != b"\xff\xff":
+                raise Failure(f"a second datagram arrived: {after.describe()}")
+    finally:
+        other.close()
+        net.close(handle)
+    return True
+
+
 # The READ does not wait on an empty socket. The host cannot time one: a READ
 # costs it 0.1-0.4 s of requests, which varies by more than a 40 ms wait would.
 # net_read_timing.asm issues the READs from the 6510 and counts PHI2 cycles on
@@ -2175,6 +2581,198 @@ def restore_settings(device, original: dict[str, str], keep: bool) -> bool:
     return ok
 
 
+def close_all(socks: list[socket.socket]) -> None:
+    for sock in socks:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    socks.clear()
+
+
+def ftp_banner(address: str) -> bytes:
+    """The first line a fresh FTP control connection receives, within FTP_BANNER_BOUND."""
+    end = time.monotonic() + FTP_BANNER_BOUND
+    try:
+        sock = socket.create_connection((address, FTP_PORT), timeout=FTP_BANNER_BOUND)
+    except OSError as exc:
+        raise Failure(f"FTP connect: {format_exception(exc)}") from exc
+    try:
+        line = b""
+        while b"\n" not in line:
+            sock.settimeout(max(end - time.monotonic(), 0.01))
+            try:
+                chunk = sock.recv(256)
+            except OSError as exc:  # a reset is what a starved device answers with
+                raise Failure(f"FTP banner: {format_exception(exc)}") from exc
+            if not chunk:
+                raise Failure(f"FTP closed the connection after {line!r}")
+            line += chunk
+        return line
+    finally:
+        sock.close()
+
+
+def run_http_backlog_starvation(address: str, device) -> bool:
+    """Idle callers of the HTTP server must not take the other services' connections.
+
+    The HTTP server serves 4 connections and stops accepting while they are
+    busy; a caller beyond them has still completed its handshake in lwIP, and
+    each such caller holds one of the MEMP_NUM_NETCONN connections all services share.
+    So 4 idle connections to the HTTP port and 8 more attempts behind them
+    (the HTTP listener queues 8) must leave FTP able to greet, and REST able to answer once the idle ones
+    are closed. Raw sockets, because the subject is what the device does with
+    connections nobody serves.
+    """
+    section("http-backlog-starvation")
+    held: list[socket.socket] = []
+    extra: list[socket.socket] = []
+    ftp_failure: Failure | None = None
+    try:
+        with check(f"{HTTP_IDLE_HELD} idle connections to the HTTP port are held, nothing sent"):
+            try:
+                for _ in range(HTTP_IDLE_HELD):
+                    held.append(socket.create_connection((address, HTTP_PORT),
+                                                         timeout=HTTP_CONNECT_TIMEOUT))
+            except OSError as exc:
+                raise Failure(format_exception(exc)) from exc
+        with check(f"{HTTP_EXTRA_ATTEMPTS} more attempts, {HTTP_CONNECT_TIMEOUT:.0f}s each"):
+            not_connected = 0
+            for _ in range(HTTP_EXTRA_ATTEMPTS):
+                try:
+                    extra.append(socket.create_connection((address, HTTP_PORT),
+                                                          timeout=HTTP_CONNECT_TIMEOUT))
+                except OSError:
+                    not_connected += 1
+            detail(f"{len(extra)} connected, {not_connected} not")
+        try:
+            with check(f"a fresh FTP connection gets its 220 banner within {FTP_BANNER_BOUND:.0f}s"):
+                line = ftp_banner(address)
+                if not line.startswith(b"220"):
+                    raise Failure(f"the first line was {line!r}")
+        except Failure as exc:
+            # Keep going: the device has to be healthy again once the idle connections
+            # are closed, whatever it did while they were held.
+            ftp_failure = exc
+        close_all(held)
+        close_all(extra)
+        with check(f"REST answers within {REST_RECOVERY_BOUND:.0f}s of closing the idle connections"):
+            end = time.monotonic() + REST_RECOVERY_BOUND
+            while True:
+                try:
+                    device.version()
+                    break
+                except (Failure, OSError) as exc:
+                    if time.monotonic() >= end:
+                        raise Failure(f"REST did not answer: {format_exception(exc)}") from exc
+                    time.sleep(0.5)
+    finally:
+        close_all(held)
+        close_all(extra)
+    if ftp_failure is not None:
+        raise ftp_failure
+    return True
+
+
+def telnet_connect_times(address: str, callers: int) -> tuple[list[float], list[socket.socket], int]:
+    """Open `callers` connections to the telnet port at the same moment.
+
+    Returns the connect time of each that connected, the sockets, and how many did not
+    connect within 3 s.
+    """
+    times: list[float] = []
+    socks: list[socket.socket] = []
+    failed = [0]
+    lock = threading.Lock()
+    start = threading.Barrier(callers)
+
+    def one() -> None:
+        start.wait()
+        began = time.monotonic()
+        try:
+            sock = socket.create_connection((address, TELNET_PORT), timeout=3.0)
+        except OSError:
+            with lock:
+                failed[0] += 1
+            return
+        with lock:
+            times.append(time.monotonic() - began)
+            socks.append(sock)
+
+    threads = [threading.Thread(target=one) for _ in range(callers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return times, socks, failed[0]
+
+
+def telnet_greeting(sock: socket.socket) -> bytes:
+    """What the device sends first on an accepted telnet connection: b"" if nothing comes."""
+    sock.settimeout(3.0)
+    try:
+        return sock.recv(256)
+    except OSError:
+        return b""
+
+
+def run_telnet_backlog_burst(address: str) -> bool:
+    """Callers that arrive together behind the telnet sessions must still connect at once.
+
+    The telnet server serves 4 sessions; a caller beyond them is accepted, told "Too many
+    connections" and closed, and the accept loop waits 100 ms after each. Callers that arrive
+    meanwhile wait in the listen backlog from their SYN until accept(); when it is full, lwIP
+    drops the next SYN, and the caller's system sends it again after 1 s. So with 4
+    sessions in use and 8 callers at once, every connect() must complete well under
+    that second. Raw sockets, because the subject is the handshake.
+    """
+    section("telnet-backlog-burst")
+    held: list[socket.socket] = []
+    burst: list[socket.socket] = []
+    try:
+        with check(f"{TELNET_SESSIONS_HELD} telnet sessions are held, each greeted"):
+            try:
+                for _ in range(TELNET_SESSIONS_HELD):
+                    held.append(socket.create_connection((address, TELNET_PORT), timeout=3.0))
+            except OSError as exc:
+                raise Failure(format_exception(exc)) from exc
+            greeted = sum(1 for sock in held if telnet_greeting(sock))
+            detail(f"{greeted} of {len(held)} greeted")
+            if greeted != len(held):
+                raise Failure(f"only {greeted} of {len(held)} sessions were greeted")
+        with check(f"{TELNET_BURST_CALLERS} callers at once each connect within {TELNET_CONNECT_BOUND:.1f}s"):
+            times, burst, failed = telnet_connect_times(address, TELNET_BURST_CALLERS)
+            ordered = sorted(times)
+            detail(f"connect times (s): {', '.join(f'{t:.3f}' for t in ordered)}; {failed} did not connect")
+            slow = [t for t in times if t >= TELNET_CONNECT_BOUND]
+            if failed or slow:
+                raise Failure(f"{failed} did not connect, {len(slow)} took {TELNET_CONNECT_BOUND:.1f}s or more "
+                              f"(slowest {max(times, default=0.0):.3f}s)")
+    finally:
+        close_all(held)
+        close_all(burst)
+    with check(f"a telnet session is free again within {TELNET_FREE_BOUND:.0f}s of closing"):
+        end = time.monotonic() + TELNET_FREE_BOUND
+        while True:
+            try:
+                sock = socket.create_connection((address, TELNET_PORT), timeout=3.0)
+            except OSError as exc:
+                sock = None
+                last = format_exception(exc)
+            else:
+                try:
+                    greeting = telnet_greeting(sock)
+                finally:
+                    sock.close()
+                if greeting and b"Too many" not in greeting:
+                    break
+                last = f"greeting {greeting[:40]!r}"
+            if time.monotonic() >= end:
+                raise Failure(f"no free telnet session: {last}")
+            time.sleep(0.5)
+    return True
+
+
 def build_driver(route: str, computer, busy_timeout: float):
     """The driver for one route, ready to use."""
     if route == "rest":
@@ -2194,7 +2792,7 @@ def main() -> int:
     parser.add_argument("-b", "--busy-timeout", type=float, default=15.0,
                         help="How long one command may stay in Command Busy before it "
                              "counts as wedged.")
-    parser.add_argument("--test", action="append", choices=["all", *TESTS])
+    parser.add_argument("--test", action="append", choices=["all", *ALL_TESTS])
     parser.add_argument("--route", action="append", choices=["all", *ROUTES],
                         help="How to reach $DF1C-$DF1F: 'rest' for DMA cycles the "
                              "Ultimate issues, 'native' for 6502 code running on the "
@@ -2203,7 +2801,8 @@ def main() -> int:
                         help="Don't restore the original Command Interface setting on exit.")
     args = parser.parse_args()
 
-    selected = TESTS if not args.test or "all" in args.test else [t for t in TESTS if t in args.test]
+    selected = (ALL_TESTS if not args.test or "all" in args.test
+                else [t for t in ALL_TESTS if t in args.test])
     routes = ROUTES if not args.route or "all" in args.route else [r for r in ROUTES if r in args.route]
     target = targets.parse(args.host)
     device = UltimateApi(target.device, args.password, args.timeout)
@@ -2269,7 +2868,7 @@ def main() -> int:
             return 0
 
         needs_peer = [name for name in TESTS
-                      if name != "read-length-limit" and name in selected]
+                      if name not in NO_PEER and name in selected]
         if needs_peer:
             check_start("this host can act as the device's network peer")
             try:
@@ -2327,6 +2926,11 @@ def main() -> int:
                 detail(identity.data.decode("latin-1"))
 
             run(route, "read-length-limit", run_read_length_limit, net)
+            if route == routes[0]:  # a property of the device, not of the route
+                run(route, "http-backlog-starvation", run_http_backlog_starvation,
+                    target.device, device)
+                run(route, "telnet-backlog-burst", run_telnet_backlog_burst, target.device)
+            run(route, "udp-primitives-probe", run_udp_primitives_probe, net)
             if peer is None:
                 for name in needs_peer:
                     results.setdefault(f"{name} [{route}]", None)
@@ -2344,6 +2948,12 @@ def main() -> int:
                 run_empty_datagram_keeps_udp_open, net, peer)
             run(route, "multi-block-state-does-not-leak",
                 run_multi_block_state_does_not_leak, net, peer)
+            run(route, "send-to-any-address", run_send_to_any_address, net, peer)
+            run(route, "recv-from-any-source", run_recv_from_any_source, net, peer)
+            run(route, "recv-from-empty", run_recv_from_empty, net, peer)
+            run(route, "recv-from-spans-reply-blocks", run_recv_from_spans_reply_blocks, net, peer)
+            run(route, "set-peer-connects", run_set_peer_connects, net, peer)
+            run(route, "udp-local-remote-port-filters", run_udp_local_remote_port_filters, net, peer)
             run(route, "read-returns-waiting-data", run_read_returns_waiting_data, net, peer)
             run(route, "read-data-after-empty-reply",
                 run_read_data_after_empty_reply, net, peer)

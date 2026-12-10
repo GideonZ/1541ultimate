@@ -39,6 +39,14 @@ void send_keepalive();
 // 1.38: boot identity extension, sampled after RF startup without changing ADC
 // reset/power state. Default and provider images must have distinct versions.
 // Reconcile these numbers with other module changes before merging/installing.
+// 1.36: "WiFi Enabled" is kept in the module's NVS: a stored Disabled leaves the radio off at
+// boot, and the Ultimate's Enable and Disable update the copy. A Disable during a recovery
+// is answered ESP_ERR_INVALID_STATE: the radio stays on, the setting is stored. A failed
+// write of the copy is retried while the connector idles. A radio start clears the Disabled
+// flag before it sends EVENT_DISCONNECTED. An Enable is written also when the copy cannot be
+// read. After a restart of its own (a crash, a watchdog, a brownout) that starts the
+// radio, the module sends EVENT_RESTARTED first, so that an Ultimate with WiFi Disabled asks
+// for the radio off again.
 // 1.30: the recovery's root list drops the roots NSS master has deleted, no longer trusts
 // for websites or distrusts for every certificate still valid (Buypass Class 2 and 3,
 // QuoVadis Root CA 1 and 3 G3, Certigna Root CA, Izenpe.com).

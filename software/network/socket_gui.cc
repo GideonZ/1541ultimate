@@ -39,6 +39,11 @@ static void socket_gui_listen_task(void *a)
 // sessions cannot drain the shared lwIP netconn pool (which would also take
 // REST/FTP down).
 #define TELNET_MAX_SESSIONS 4
+// Callers that arrive together wait in the listen backlog from their SYN until accept(); each
+// one beyond the sessions is accepted, told so and closed, with 100 ms between them. A backlog of
+// just TELNET_MAX_SESSIONS fills in a burst, and lwIP then drops the next SYN, which the caller
+// sends again after 1 s. So it is larger, as that of HTTP; it must not exceed DEFAULT_ACCEPTMBOX_SIZE.
+#define TELNET_LISTEN_BACKLOG 8
 static int telnet_sessions = 0;
 
 static void socket_gui_set_timeouts(int socket_fd)
@@ -261,7 +266,7 @@ int SocketGui :: listenTask(void)
 			continue;
 		}
 
-		listen(sockfd, 2);
+		listen(sockfd, TELNET_LISTEN_BACKLOG);
 
 		while(enabled) {
 			clilen = sizeof(cli_addr);

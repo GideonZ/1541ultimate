@@ -22,6 +22,10 @@
 #include "rpc_calls.h"
 #include "filemanager.h"
 #include "network_esp32.h"
+#include "net_counters.h"
+#include "lwip/tcpip.h"
+#include "lwip/priv/tcp_priv.h"
+#include "lwip/priv/tcpip_priv.h"
 #if U64 == 2
 #include "u64_config.h"
 #endif
@@ -66,11 +70,9 @@ WiFi :: WiFi()
     my_ip = 0;
     my_gateway = 0;
     my_netmask = 0;
-#if U64 != 2
     memset(&radio_switch, 0, sizeof(radio_switch));
     radio_setting_due = false;
     radio_setting_applied = -1;
-#endif
 }
 
 void WiFi :: Init(void *obj, void *param)
@@ -80,8 +82,8 @@ void WiFi :: Init(void *obj, void *param)
     wifi.netstack->attach_config();
 
     // Unconditionally enable the WiFi module: it always runs, also with "WiFi Enabled"
-    // stored as Disabled, which means its radio is off. On the U64 and U2+L the
-    // application tells the module, which starts with its radio off, to turn it on or not.
+    // stored as Disabled, which means its radio is off. The application tells the module
+    // to turn its radio on or not.
     wifi.Enable();
     wifi.netstack->effectuate_registered_settings();
 }
@@ -107,14 +109,13 @@ void WiFi :: Disable()
     esp32.StopApp();
 }
 
-// On the U64 and U2+L, RadioOn and RadioOff run in the caller (the "WiFi Enabled" hook,
+// RadioOn and RadioOff run in the caller (the "WiFi Enabled" hook,
 // network_esp32.cc) and only mark the setting for the WiFi task to apply, and wake it
 // (EVENT_RADIO_SETTING); the task sends the request and waits for its confirmation
 // (wifi_switch.h). The mark is what counts: if the wake does not fit in the task's queue,
 // the queue is full, and the task's next pass, which comes soon, applies the setting.
 void WiFi :: RadioOn()
 {
-#if U64 != 2
     if (state == eWifi_Off) {
         // The application is held off with a module without the switch (or not running):
         // it is started again, and reads the setting, Enabled, when it finds the module
@@ -123,12 +124,6 @@ void WiFi :: RadioOn()
     }
     radio_setting_due = true;
     sendEvent(EVENT_RADIO_SETTING);
-#else
-    WhenEnabledFromNow();
-    if (wifi_enable() != 0) {
-        event_when_enabled = 0; // the radio does not come on: nothing is to follow it
-    }
-#endif
 }
 
 void WiFi :: RadioOff()
@@ -136,12 +131,8 @@ void WiFi :: RadioOff()
     // The module may still report the failure of a pick that was under way (its refusal can
     // come before it confirms the radio off): the user has left that, so nothing is said
     pick_cancelled = true;
-#if U64 != 2
     radio_setting_due = true;
     sendEvent(EVENT_RADIO_SETTING);
-#else
-    wifi_disable();
-#endif
 }
 
 BaseType_t wifi_rx_isr(command_buf_context_t *context, command_buf_t *buf, BaseType_t *w);
@@ -247,6 +238,7 @@ void WiFi :: Init(DmaUART *uart, command_buf_context_t *packets)
     }
 #endif
     wifi_command_init();
+    wifi_tx_wake_init(uart);
 }
 
 void WiFi :: Start()
@@ -368,9 +360,7 @@ void WiFi :: RunModeThread()
     static char boot_message[256];
     int len;
     voltages_t voltages;
-#if U64 != 2
     int32_t wait;
-#endif
 
     while(1) {
         switch(state) {
@@ -449,14 +439,16 @@ void WiFi :: RunModeThread()
 
             wifi_getmac(my_mac);
             netstack->set_mac_address(my_mac);
-#if U64 != 2
-            // The setting is applied here; a change from now on, by the event loop
+            // The setting is applied here; a change from now on, by the event loop. It wins
+            // over a copy the module keeps of its own (the control module of the Elite II
+            // and C64 Ultimate, which a module swap or a failed write can leave stale).
             radio_setting_due = false;
             radio_setting_applied = netstack->enabled_in_config() ? 1 : 0;
             // Stored as Disabled: the radio goes off before the interface is up, and the
             // link stays down. Disabled is shown once the module confirms (wifi_switch.h).
-            if (wifi_switch_wants_off(&radio_switch, radio_setting_applied != 0)) {
-                result = wifi_disable();
+            // A refusal for a recovery leaves the radio on: the link is taken as below.
+            if (wifi_switch_wants_off(&radio_switch, radio_setting_applied != 0) &&
+                !wifi_switch_refused(result = wifi_disable())) {
                 netstack->start(); // link down
                 // Only a module without the switch is held off; any other error, or a
                 // request that never left, is asked again at the deadline
@@ -492,12 +484,13 @@ void WiFi :: RunModeThread()
             // A module without the switch, whose radio is on already, ignores this. Not
             // taken as applied when it fails: the next effectuate asks again, and so does
             // the task at its deadlines (wifi_switch.h).
-            result = wifi_enable();
-            if ((result != 0) && !wifi_switch_unsupported(result)) {
-                radio_setting_applied = -1;
-                wifi_switch_on_failed(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS));
+            if (radio_setting_applied) {
+                result = wifi_enable();
+                if ((result != 0) && !wifi_switch_unsupported(result)) {
+                    radio_setting_applied = -1;
+                    wifi_switch_on_failed(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS));
+                }
             }
-#endif
             netstack->start(); // always starts in link down state
             state = eWifi_NotConnected;
             if (wifi_is_connected(conn) == 0) {
@@ -535,7 +528,6 @@ void WiFi :: RunModeThread()
         case eWifi_NotConnected:
         case eWifi_Connected:
         case eWifi_Disabled:
-#if U64 != 2
             // "WiFi Enabled" changed, or the settings were reset or loaded (RadioOn,
             // RadioOff, network_esp32.cc). The request is sent from here, so that the
             // requests go out one at a time and in the order of the changes, and the wait
@@ -557,7 +549,10 @@ void WiFi :: RunModeThread()
                             wifi_switch_on_failed(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS));
                         }
                     }
-                } else if (!wifi_switch_unsupported(result = wifi_disable())) {
+                } else if (wifi_switch_refused(result = wifi_disable())) {
+                    // A recovery keeps the radio on (wifi_switch.h): nothing is waited for
+                    wifi_switch_on(&radio_switch);
+                } else if (!wifi_switch_unsupported(result)) {
                     // Disabled is shown when the module confirms (wifi_switch.h); an open AP
                     // list says WiFi is disabled from now on
                     wifi_switch_asked_off(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS));
@@ -584,7 +579,6 @@ void WiFi :: RunModeThread()
                     }
                 }
             }
-#endif
             if (pick_cancelled) {
                 pick_cancelled = false;
                 feedback.cancel();
@@ -608,23 +602,28 @@ void WiFi :: RunModeThread()
                 UserInterface :: postMessage(feedback_msg);
             }
             wait_ticks = feedback.waitTicks(xTaskGetTickCount());
-#if U64 != 2
             wait = wifi_switch_wait(&radio_switch, xTaskGetTickCount());
             if ((wait >= 0) && ((TickType_t)wait < wait_ticks)) {
                 wait_ticks = wait;
             }
-#endif
             if (cmd_buffer_received(packets, &buf, wait_ticks) != pdTRUE) {
-#if U64 != 2
                 // The radio off was not confirmed in time: it is asked for again, and its
                 // link events are still dropped. After WIFI_SWITCH_ASKS waits the user is
                 // told, the link goes down, and the radio off is asked for at a slower pace
                 // for as long as WiFi stays Disabled: the link is never taken with Disabled
-                // stored.
+                // stored. Only a recovery's refusal lets the link follow the module.
                 if (wifi_switch_expired(&radio_switch, xTaskGetTickCount())) {
                     printf("WiFi module did not confirm the radio off\n");
-                    wifi_disable();
-                    if (wifi_switch_ask_again(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS), pdMS_TO_TICKS(WIFI_SWITCH_SLOW_MS))) {
+                    if (wifi_switch_refused(wifi_disable())) {
+                        wifi_switch_on(&radio_switch);
+                        state = eWifi_NotConnected;
+                        if ((wifi_is_connected(conn) == 0) && conn) {
+                            wifi_modem_enable(true); // take control!
+                            netstack->link_up();
+                            state = eWifi_Connected;
+                        }
+                        RefreshRoot();
+                    } else if (wifi_switch_ask_again(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS), pdMS_TO_TICKS(WIFI_SWITCH_SLOW_MS))) {
                         UserInterface :: postMessage("WiFi module did not turn its radio off");
                         if (state == eWifi_Connected) {
                             netstack->link_down();
@@ -644,7 +643,6 @@ void WiFi :: RunModeThread()
                         UserInterface :: postMessage("WiFi module did not turn its radio on");
                     }
                 }
-#endif
                 break; // the wait for the outcome of a connect ran out; the next pass reports it
             }
             if (pick_cancelled) { // the Disable came while this event was on its way
@@ -655,12 +653,10 @@ void WiFi :: RunModeThread()
 #if DEBUG_INPUT
             printf("Pkt %d. Ev %b. Sz %d. Seq: %d\n", buf->bufnr, hdr->command, buf->size, hdr->sequence);
 #endif
-#if U64 != 2
             if (wifi_switch_drop_event(&radio_switch, hdr->command)) {
                 uart->FreeBuffer(buf);
                 break;
             }
-#endif
             switch(hdr->command) {
             case EVENT_RESCAN: // requested from user interface
                 uart->FreeBuffer(buf);
@@ -677,23 +673,24 @@ void WiFi :: RunModeThread()
                 RefreshRoot();
                 break;
 
-#if U64 != 2
             case EVENT_RADIO_SETTING: // a wake: the setting is applied at the top of the pass
                 uart->FreeBuffer(buf);
                 break;
 
-            // The module restarted on its own (radio_boot.h). It put its radio back as it
-            // was, or, with no record of that, turned it on: while Disabled, the radio off
-            // is asked for again, and confirmed as at boot.
+            // The module restarted on its own (radio_boot.h; the control module of the Elite II
+            // and C64 Ultimate sends it too, when its radio starts after a restart). It put its
+            // radio back as it was, or, with no record of that, turned it on: while Disabled,
+            // the radio off is asked for again, and confirmed as at boot.
             case EVENT_RESTARTED:
                 uart->FreeBuffer(buf);
-                if (state == eWifi_Disabled) {
+                // The setting decides, not the state: an Enable that is in the setting and
+                // waits to be applied is not answered with a radio off
+                if (!netstack->enabled_in_config()) {
                     wifi_disable();
                     wifi_switch_asked_off(&radio_switch, xTaskGetTickCount(), pdMS_TO_TICKS(WIFI_SWITCH_CONFIRM_MS));
                 }
                 break;
 
-#endif
             case EVENT_DISABLED:
                 InvalidateProvider();
                 uart->FreeBuffer(buf);
@@ -918,13 +915,70 @@ SubsysResultCode_e BrowsableWifiAP :: connect_ap(SubsysCommand *cmd)
     return SSRET_OK;
 }
 
+// wifi_tx_packet never waits: lwIP calls it with the core lock held, and a wait for a TX buffer
+// would stop every network of the Ultimate for as long as the module does not drain the UART.
+// It refuses (ERR_MEM, which lwIP's TCP answers by keeping the segment and remembering
+// TF_NAGLEMEMERR) when the pool is down to the buffers kept for requests (WIFI_TX_RESERVE),
+// and sets wifi_tx_starved. The TX-done interrupt (wifi_tx_free_isr) then sees the flag, and
+// once the pool is WIFI_TX_WAKE_HYSTERESIS buffers above the reserve has the tcpip thread send
+// what was held back (tcp_txnow), so that TCP does not wait for the next ACK or its retransmit timer.
+static volatile uint8_t wifi_tx_starved;
+// A static message: nothing to allocate, so no failure to handle and nothing to free. Posted again while
+// it is still queued is harmless (the callback only calls tcp_txnow).
+static struct tcpip_msg wifi_txnow_msg;
+
+static void wifi_txnow_cb(void *ctx)
+{
+    tcp_txnow();
+}
+
+// Interrupt, after a transmitted buffer was freed (DmaUART::SetTxFreeCallback)
+static void wifi_tx_free_isr(command_buf_context_t *context, BaseType_t *w)
+{
+    if (wifi_tx_starved &&
+        uxQueueMessagesWaitingFromISR(context->freeTxQueue) > WIFI_TX_RESERVE + WIFI_TX_WAKE_HYSTERESIS) {
+        err_t posted = tcpip_callbackmsg_trycallback_fromisr((struct tcpip_callback_msg *)&wifi_txnow_msg);
+        if (posted != ERR_MEM) { // the tcpip mailbox was full: the next freed buffer tries again
+            wifi_tx_starved = 0;
+            if (posted == ERR_NEED_SCHED) {
+                *w = pdTRUE;
+            }
+        }
+    }
+}
+
+void wifi_tx_wake_init(DmaUART *uart)
+{
+    wifi_txnow_msg.type = TCPIP_MSG_CALLBACK_STATIC;
+    wifi_txnow_msg.msg.cb.function = wifi_txnow_cb;
+    wifi_txnow_msg.msg.cb.ctx = NULL;
+    wifi_tx_starved = 0;
+    uart->SetTxFreeCallback(wifi_tx_free_isr);
+}
+
 err_t wifi_tx_packet(void *driver, void *buffer, int length)
 {
     if (wifi.getState() != eWifi_Connected) {
         return ERR_CONN;
     }
-    
-    BUFARGS_NOREPLY(send_eth, CMD_SEND_PACKET, ERR_MEM); // the module does not answer frames
+
+    command_buf_t *buf;
+    BaseType_t gotbuf = esp32.uart->GetBufferKeeping(&buf, WIFI_TX_RESERVE);
+    if (gotbuf == pdFALSE) {
+        // Raise the flag, then look once more: a buffer freed before the flag was up
+        // did not wake anyone
+        wifi_tx_starved = 1;
+        gotbuf = esp32.uart->GetBufferKeeping(&buf, WIFI_TX_RESERVE);
+    }
+    if (gotbuf == pdFALSE) {
+        net_counters.wifi_tx_refused++;
+        return ERR_MEM;
+    }
+    rpc_send_eth_req *args = (rpc_send_eth_req *)buf->data;
+    args->hdr.command = CMD_SEND_PACKET;
+    args->hdr.sequence = 0;
+    args->hdr.thread = 0xFF;
+    buf->size = sizeof(rpc_send_eth_req);
 
     uint32_t chunkSize = length;
     if (chunkSize > CMD_BUF_PAYLOAD) {
