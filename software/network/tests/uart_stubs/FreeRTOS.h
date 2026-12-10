@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <assert.h>
 typedef int BaseType_t;
+typedef unsigned UBaseType_t;
 typedef unsigned TickType_t;
 typedef void *QueueHandle_t;
 enum { pdFALSE = 0, pdTRUE = 1 };
