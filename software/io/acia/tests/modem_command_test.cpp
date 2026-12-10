@@ -144,6 +144,14 @@ int main()
     c64_writes("AAT\r");
     expect_ok("AAT CR");
 
+    // A partial command when the C64 drops DTR (a reset, or the program ends).
+    c64_writes("AT");
+    settle();
+    c64_sets_dtr(false);
+    c64_sets_dtr(true);
+    c64_writes("AT\r");
+    expect_ok("AT, DTR low and high again, then AT CR");
+
     c64_writes("AT\r");
     expect_ok("AT CR");
 
