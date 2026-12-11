@@ -406,5 +406,6 @@ int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens
 
 #define JSON_VALID_ONLY     1   // refuse a text that is not valid JSON
 #define JSON_EXACT_INTEGERS 2   // a null, or a number that is not a 32 bit integer, has the type eBase
+#define JSON_RAW_STRINGS    4   // do not decode the escapes in strings
 
 #endif

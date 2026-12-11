@@ -1,3 +1,4 @@
+#include "json_file.h"
 #include "iec_drive.h"
 #include "dump_hex.h"
 #include "filemanager.h"
@@ -5327,6 +5328,108 @@ static void s11_load_partitions_replaces(FileManager *fm, IecDrive *dr)
     REQUIRE(vfs->CountPartitions() == before);
 }
 
+// A file that ends early, or can't be read.
+class FaultyFile : public File
+{
+    const char *text;
+    uint32_t available;
+    FRESULT result;
+public:
+    FaultyFile(const char *text, uint32_t available, FRESULT result)
+        : File(NULL), text(text), available(available), result(result) { }
+    uint32_t get_size(void) { return strlen(text); }
+    FRESULT read(void *buffer, uint32_t len, uint32_t *transferred)
+    {
+        memcpy(buffer, text, available);
+        *transferred = available;
+        return result;
+    }
+};
+
+static bool file_contains(FileManager *fm, const char *name, const char *contents)
+{
+    char text[1024] = { 0 };
+    uint32_t transferred = 0;
+    return (fm->load_file("/Temp", name, (uint8_t *)text, sizeof(text) - 1, &transferred) == FR_OK) &&
+           (strstr(text, contents) != NULL);
+}
+
+// The partition file is read back as it was saved, quotes in a name included. A file with a
+// mistake in it is not read, and saving over it keeps it, and any file kept before.
+static void s11_partition_file_contents(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-PartitionFileContents";
+    IecFileSystem *vfs = dr->get_file_system();
+    const char *quoted = "A\"B\\nC";
+    char broken[2][128];
+    int before = vfs->CountPartitions();
+    int number = vfs->GetUnusedPartition();
+    REQUIRE(vfs->SavePartitions("/Temp", "EARLIER.IPR") == FR_OK);
+
+    dr->add_partition(number, "/Temp", quoted);
+    REQUIRE(vfs->SavePartitions("/Temp", "QUOTED.IPR") == FR_OK);
+    vfs->GetPartition(number)->SetName("CHANGED");
+    dr->load_partitions("/Temp", "QUOTED.IPR");
+    printf("%s: the name read back is '%s'\n", testname, vfs->GetPartition(number)->GetName());
+    REQUIRE(strcmp(vfs->GetPartition(number)->GetName(), quoted) == 0);
+    vfs->RemovePartition(number);
+
+    // Two broken files in a row. Saving a third time finds a good one, and keeps nothing.
+    for (int i = 0; i < 3; i++) {
+        if (i < 2) {
+            sprintf(broken[i], "{ \"version\": 2, \"partitions\": [ { \"number\": 4, \"path\": \"/Temp/\", "
+                               "\"name\": \"BROKEN%d\" }, ] }", i);
+            fm->delete_file("/Temp/BROKEN.IPR");
+            save_fixture_file(fm, "/Temp", "BROKEN.IPR", broken[i]);
+            dr->load_partitions("/Temp", "BROKEN.IPR");
+            REQUIRE(vfs->CountPartitions() == before);
+        }
+        REQUIRE(vfs->SavePartitions("/Temp", "BROKEN.IPR") == FR_OK);
+    }
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad", broken[0]));
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad2", broken[1]));
+    REQUIRE(!file_contains(fm, "BROKEN.IPR.bad3", ""));
+
+    // With every name taken, the file is left as it is.
+    for (char n = '3'; n <= '9'; n++) {
+        char name[24];
+        sprintf(name, "BROKEN.IPR.bad%c", n);
+        save_fixture_file(fm, "/Temp", name, "kept");
+    }
+    fm->delete_file("/Temp/BROKEN.IPR");
+    save_fixture_file(fm, "/Temp", "BROKEN.IPR", broken[0]);
+    REQUIRE(vfs->SavePartitions("/Temp", "BROKEN.IPR") == FR_EXIST);
+    REQUIRE(file_contains(fm, "BROKEN.IPR", broken[0]));
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad", broken[0]));
+
+    // Older firmware wrote the name as it was, and took a comma too many.
+    save_fixture_file(fm, "/Temp", "OLDER.IPR",
+        "{ \"version\" : 1, \"partitions\" : [ { \"number\" : 1, \"path\" : \"/Temp/\", \"name\" : \"A\\nB\" }, ] }");
+    for (int i = 0; i < 2; i++) { // the second time, as the new firmware saved it
+        dr->load_partitions("/Temp", "OLDER.IPR");
+        printf("%s: the name in the older file is '%s'\n", testname, vfs->GetPartition(1)->GetName());
+        REQUIRE(vfs->CountPartitions() == 1);
+        REQUIRE(strcmp(vfs->GetPartition(1)->GetName(), "A\\nB") == 0);
+        REQUIRE(vfs->SavePartitions("/Temp", "OLDER.IPR") == FR_OK);
+        vfs->GetPartition(1)->SetName("CHANGED");
+    }
+    REQUIRE(file_contains(fm, "OLDER.IPR", "\"version\" : 2"));
+    REQUIRE(file_contains(fm, "OLDER.IPR", "\"A\\\\nB\""));
+    REQUIRE(!file_contains(fm, "OLDER.IPR.bad", ""));
+
+    // The start of a file may be a valid object, but it is not what the file holds.
+    const char *longer = "{ \"a\" : 1 }  { \"b\" : 2 }";
+    JSON_Object *root = NULL;
+    FaultyFile shortened(longer, 11, FR_OK), failing(longer, strlen(longer), FR_DISK_ERR);
+    REQUIRE(read_json_file(&shortened, 100, &root) == FR_DISK_ERR);
+    REQUIRE(root == NULL);
+    REQUIRE(read_json_file(&failing, 100, &root) == FR_DISK_ERR);
+    REQUIRE(root == NULL);
+
+    dr->load_partitions("/Temp", "EARLIER.IPR");
+    REQUIRE(vfs->CountPartitions() == before);
+}
+
 // SI-107: "IEC Drive" puts the drive on the bus and gives a UCI KERNAL its number at $DF1B
 // when Enabled, keeps only the UCI side when UCI Only, and turns off both when Disabled, where
 // the KERNAL is given 31, no device a program opens.
@@ -7108,6 +7211,7 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI105-MemoryCommands",    s11_si105_memory_commands },
     { "Suite11-SI107-SettingModes",      s11_si107_setting_modes },
     { "Suite11-LoadPartitionsReplaces",  s11_load_partitions_replaces },
+    { "Suite11-PartitionFileContents",   s11_partition_file_contents },
     { "Suite11-SI021-LongNames",         s11_si021_long_names },
     { "Suite11-SI022-TooLong",           s11_si022_too_long },
     { "Suite11-SI016-SecondTerminator",  s11_si016_second_terminator },

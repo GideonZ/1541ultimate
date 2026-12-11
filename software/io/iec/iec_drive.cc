@@ -443,11 +443,15 @@ SubsysResultCode_e IecDrive :: executeCommand(SubsysCommand *cmd)
 
             strcpy(temp, "default");
             cmd->user_interface->string_box("Give filename or 'default'", temp, 31);
+            FRESULT fres;
             if(strcasecmp(temp, "default") == 0) {
-                vfs->SavePartitions(CFG_FILEPATH, IEC_PARTITION_CONFIG);
+                fres = vfs->SavePartitions(CFG_FILEPATH, IEC_PARTITION_CONFIG);
             } else {
                 set_extension(temp, "ipr", 32);
-                vfs->SavePartitions(cmd->path.c_str(), temp);
+                fres = vfs->SavePartitions(cmd->path.c_str(), temp);
+            }
+            if (fres != FR_OK) {
+                cmd->user_interface->popup(FileSystem :: get_error_string(fres), BUTTON_OK);
             }
             break;
         case MENU_IEC_SHOW_PARTS:

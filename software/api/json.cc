@@ -324,7 +324,9 @@ static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens, int flags
         switch (current->type) {
         case JSMN_STRING:
             // printf("STR %.*s\n", current->end - current->start, raw_space + current->start);
-            unescape(text + current->start);
+            if (!(flags & JSON_RAW_STRINGS)) {
+                unescape(text + current->start);
+            }
             //  If the parent is an object, then the string is a key value. For key values
             //  we don't create a string object.
             if (!parent || (parent->type != JSMN_OBJECT)) {

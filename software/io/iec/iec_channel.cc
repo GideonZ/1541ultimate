@@ -3,6 +3,7 @@
 #include "rtc.h"
 #include "iec_log.h"
 #include "blockdev_file.h"
+#include "json_file.h"
 #include "filesystem_d64.h"
 #include <stdlib.h>
 #ifndef RUNS_ON_PC
@@ -3293,6 +3294,8 @@ bool IecPartition::IsValid()
     return fm->is_path_valid(GetFullPath());
 }
 
+static const size_t IEC_PARTITION_TOKENS = 2048;
+
 FRESULT IecFileSystem :: LoadPartitions(const char *path, const char *file)
 {
     IecDriveLock guard(drive);
@@ -3313,7 +3316,7 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
 
     JSON_Object *root = JSON::Obj();
     JSON_List *json_parts = JSON::List();
-    root->add("version", 1);
+    root->add("version", JSON_FILE_VERSION);
     root->add("partitions", json_parts);
 
     for(int i=1; i<MAX_PARTITIONS; i++) {
@@ -3326,7 +3329,10 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
         }
     }
 
-    FRESULT fres = fm->fopen(path, filename, FA_CREATE_ALWAYS | FA_WRITE, &fo);
+    FRESULT fres = keep_unreadable_json_file(path, filename, IEC_PARTITION_TOKENS);
+    if (fres == FR_OK) {
+        fres = fm->fopen(path, filename, FA_CREATE_ALWAYS | FA_WRITE, &fo);
+    }
     if (fres == FR_OK) {
         const char *text = root->render();
         int len = strlen(text);
@@ -3345,19 +3351,10 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
 // alone, so the drive is never left without a partition.
 void IecFileSystem :: LoadPartitions(File *f)
 {
-    uint32_t size = f->get_size();
-    if ((size > 12288) || (size < 8)) { // max 12K partition paths file
-        return;
-    }
-    char *buffer = new char[size+1];
-    uint32_t transferred;
-    f->read(buffer, size, &transferred);
-    buffer[transferred] = 0;
-
-    JSON *root_json = NULL;
-    int tokens = convert_text_to_json_objects(buffer, transferred, 2048, &root_json);
-    if ((tokens > 0) && root_json && (root_json->type() == eObject)) {
-        JSON *servers_json = ((JSON_Object *)root_json)->get("partitions");
+    JSON_Object *root_json;
+    read_json_file(f, IEC_PARTITION_TOKENS, &root_json);
+    if (root_json) {
+        JSON *servers_json = root_json->get("partitions");
         if (servers_json && (servers_json->type() == eList)) {
             JSON_List *servers = (JSON_List *)servers_json;
             bool named[MAX_PARTITIONS] = { false };
@@ -3400,5 +3397,4 @@ void IecFileSystem :: LoadPartitions(File *f)
         }
     }
     delete root_json;
-    delete[] buffer;
 }
