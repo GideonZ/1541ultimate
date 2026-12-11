@@ -7,13 +7,15 @@ Ultimate DOS has two clock commands on the command interface, GET_TIME ($26)
 and SET_TIME ($27). A client that sets the time and reads it straight back
 expects to get what it set, whatever the time zone and whatever the season.
 
-The C64 Ultimate target builds software/io/rtc/rtc_dummy.cc, whose
-Rtc::set_time() fills a `struct tm` on the stack, leaves tm_isdst unset and
-calls mktime(). A positive stray tm_isdst makes mktime treat the wall time as
-daylight-saving time, so in a zone that has DST a winter time is stored one
-hour early and a summer time is stored correctly. get_time() reads back
-through localtime_r. The Ultimate 64 Elite builds rtc_i2c.cc, which stores the
-wall-clock fields in the chip without conversion, so it is the control.
+Regression guard for a bug in the C64 Ultimate target, which builds
+software/io/rtc/rtc_dummy.cc. Its Rtc::set_time() filled a `struct tm` on the
+stack without setting tm_isdst and called mktime(). The stray value is
+indeterminate and can differ from build to build; when it is positive mktime()
+treats the wall time as daylight-saving time, so in a zone that has DST a winter
+time is stored one hour early (and a summer time is stored as given). get_time()
+reads back through localtime_r. The Ultimate 64 Elite builds rtc_i2c.cc, which
+stores the wall-clock fields in the chip without conversion, so it is the
+control.
 
 For each zone in ZONES (one with DST, one without) and each test value (a
 winter and a summer date) the suite sends SET_TIME, records the device's own
@@ -29,16 +31,20 @@ the CPU until the machine is reset, so the suite resets the C64 on the way out.
 Settings, all runtime only (the suite never saves the configuration to flash):
   Command Interface    enabled for the run, restored on exit
   TimeZone             set per zone, restored on exit
-  SNTP Enable          left as found, but the clock only follows TimeZone while
-                       it is enabled (start_sntp() applies TZ), and a time zone
-                       change restarts SNTP, whose first request arrives after
-                       a short random delay. The suite therefore waits for the
-                       clock to agree with the host before each SET/GET pair,
-                       so that a resync is unlikely to land between them.
+  SNTP Enable          enabled for the run, restored on exit. The zone only
+                       reaches the C library through start_sntp(), which returns
+                       before setenv("TZ") when SNTP is off, and with no zone rule
+                       mktime() ignores tm_isdst, so a run with SNTP off could not
+                       show the bug. A time zone change restarts SNTP, whose first
+                       request arrives after a short random delay, so the suite
+                       waits for the clock to agree with the host before the pairs,
+                       and repeats a pair in which a resync is seen.
 
-The suite leaves the clock correct: after restoring the zone it restarts SNTP
-and waits for the clock to agree with the host, and if SNTP is disabled or never
-answers it sets the clock from the host's time and says so.
+The suite leaves the clock correct: after restoring the zone it restarts SNTP and
+waits for the clock to agree with the host (and only then restores SNTP Enable),
+and if SNTP never answers it sets the clock from the host's time and says so.
+It ends as skipped, with the settings put back, where the device has no command
+interface at $DF1B-$DF1F or no time server answers.
 
 Needs the host's time zone database (the standard library's zoneinfo).
 """
@@ -59,8 +65,8 @@ import cli  # noqa: E402
 import targets  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (  # noqa: E402
-    Failure, check, check_fail, check_ok, check_start, detail, format_exception,
-    section, suite_fail, suite_ok, warn)
+    Failure, check, check_fail, check_ok, check_skip, check_start, detail, format_exception,
+    section, suite_fail, suite_ok, suite_skip, warn)
 from uci import Uci, interface_present  # noqa: E402
 from uci_native import NativeUci  # noqa: E402
 
@@ -92,6 +98,9 @@ LATER_GET_SECONDS = 5.0
 SNTP_SETTLE_SECONDS = 8.0
 SYNC_TIMEOUT_SECONDS = 60.0
 SYNC_POLL_SECONDS = 3.0
+# A pair is repeated when a GET shows the clock back on host time (an SNTP reply landed).
+RESYNC_WINDOW_SECONDS = 30
+CELL_ATTEMPTS = 3
 
 GET_REPLY = re.compile(rb"^(\d{4})/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)$")
 SET_REPLY = re.compile(rb"^[A-Za-z]{3} (\d{4})/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)$")
@@ -147,8 +156,14 @@ def wait_for_sync(clock: Clock, iana: str, timeout: float) -> int | None:
         time.sleep(SYNC_POLL_SECONDS)
 
 
-def run_cell(clock: Clock, zone: str, label: str, when: datetime) -> dict:
-    """One SET/GET pair. Returns the record; the caller decides what a failure means."""
+def resynced(got: datetime | None, when: datetime, iana: str) -> bool:
+    """True when `got` is on host time although the clock was set to a date far from it."""
+    host = host_wall_clock(iana)
+    return (got is not None and abs((got - host).total_seconds()) <= RESYNC_WINDOW_SECONDS
+            and abs((when - host).total_seconds()) > 86400)
+
+
+def one_pair(clock: Clock, zone: str, label: str, when: datetime) -> dict:
     command, set_data, set_status, set_parsed = clock.set(when)
     get_data, get_status, get_parsed = clock.get()
     time.sleep(LATER_GET_SECONDS)
@@ -161,8 +176,30 @@ def run_cell(clock: Clock, zone: str, label: str, when: datetime) -> dict:
         "set_delta": seconds_between(set_parsed, when),
         "get_data": get_data, "get_status": get_status, "get_delta": delta,
         "later_data": later_data, "later_status": later_status, "later_delta": later_delta,
+        "get_parsed": get_parsed, "later_parsed": later_parsed,
         "passed": delta is not None and abs(delta) <= TOLERANCE_SECONDS,
+        "unstable": False,
     }
+
+
+def run_cell(clock: Clock, iana: str, zone: str, label: str, when: datetime) -> dict:
+    """One SET/GET pair, repeated if an SNTP reply landed inside it.
+
+    A GET back on host time means the clock was overwritten after the SET, so
+    that pair says nothing about SET_TIME. A pair that is overwritten on every
+    attempt fails the cell, because nothing could be measured.
+    """
+    for attempt in range(1, CELL_ATTEMPTS + 1):
+        record = one_pair(clock, zone, label, when)
+        record["attempts"] = attempt
+        if not (resynced(record["get_parsed"], when, iana)
+                or resynced(record["later_parsed"], when, iana)):
+            return record
+        detail(f"attempt {attempt}: the clock came back to host time during the pair "
+               f"(an SNTP reply); {describe(record)}")
+    record["passed"] = False
+    record["unstable"] = True
+    return record
 
 
 def describe(record: dict) -> str:
@@ -176,6 +213,10 @@ def describe(record: dict) -> str:
             f"{shown(record['later_data'], record['later_status'], record['later_delta'])}")
 
 
+class Unmet(Exception):
+    """A precondition the suite cannot create: the run ends as skipped."""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Verify that DOS SET_TIME is read back unchanged by GET_TIME, per "
@@ -185,8 +226,9 @@ def main() -> int:
                         help="How long one command may stay in Command Busy before it "
                              "counts as wedged.")
     parser.add_argument("--keep-config", action="store_true",
-                        help="Don't restore the zone, SNTP and Command Interface settings "
-                             "(the clock is still resynchronised).")
+                        help="Don't restore the zone, SNTP Enable and Command Interface "
+                             "settings, and don't resynchronise the clock: the run leaves "
+                             "them, and the clock on a test date, as it ended.")
     args = parser.parse_args()
 
     target = targets.parse(args.host)
@@ -197,8 +239,10 @@ def main() -> int:
     original: dict[tuple[str, str], str] = {}
     records: list[dict] = []
     interface_enabled = False
+    present = False
     agent_started = False
     setup_failed = False
+    skipped = ""
     cleanup_ok = True
     clock: Clock | None = None
     start_offset: int | None = None
@@ -221,9 +265,17 @@ def main() -> int:
         with check("enable the Command Interface registers at $DF1B-$DF1F"):
             device.configs.set(CONFIG_CATEGORY, CFG_CMD_IF, "Enabled")
             interface_enabled = True
-            rest_uci.release()
-        if not interface_present(rest_uci):
-            raise Failure("$DF1B-$DF1F all read $FF, so no command interface is present")
+            present = interface_present(rest_uci)
+            if present:
+                rest_uci.release()
+        if not present:
+            check_start("this machine answers at the Command Interface registers")
+            skipped = "$DF1B-$DF1F all read $FF, so no command interface is present"
+            check_skip(skipped)
+            raise Unmet(skipped)
+
+        with check("enable SNTP for the run (the zone only reaches the C library through it)"):
+            device.configs.set(NET_CATEGORY, CFG_SNTP, "Enabled")
 
         with check("start the 6502 agent"):
             computer.machine.reset(force=True)
@@ -249,97 +301,96 @@ def main() -> int:
                 device.configs.set(NET_CATEGORY, CFG_ZONE, zone)
                 if device.configs.current(NET_CATEGORY, CFG_ZONE) != zone:
                     raise Failure("the zone did not read back")
-            detail(f"SNTP Enable is {device.configs.current(NET_CATEGORY, CFG_SNTP)!r}; "
-                   f"waiting {SNTP_SETTLE_SECONDS:.0f} s for its first request, then for "
-                   f"the clock to agree with the host")
+            detail(f"waiting {SNTP_SETTLE_SECONDS:.0f} s for SNTP's first request, then "
+                   f"for the clock to agree with the host")
             time.sleep(SNTP_SETTLE_SECONDS)
             check_start(f"the clock agrees with the host in {zone!r} before the pairs")
             offset = wait_for_sync(clock, iana, SYNC_TIMEOUT_SECONDS)
             if offset is None:
-                # Not a verdict on the firmware under test; the cells below still run.
-                check_fail("no sync within the time allowed (SNTP unreachable or disabled?)")
-                warn("the pairs below run without a synchronised clock")
-            else:
-                check_ok(f"offset {offset} s")
+                # Without a time server nothing proves the zone took effect or that no
+                # reply is still to come, so the pairs would not be evidence either way.
+                skipped = "no time server answered, so the clock could not be synchronised"
+                check_skip(skipped)
+                raise Unmet(skipped)
+            check_ok(f"offset {offset} s")
 
             for label, when in VALUES:
                 name = f"{zone} {label} {when:%Y-%m-%d %H:%M:%S}: SET_TIME then GET_TIME"
                 check_start(name)
-                record = run_cell(clock, zone, label, when)
+                record = run_cell(clock, iana, zone, label, when)
                 records.append(record)
                 detail(describe(record))
                 if record["passed"]:
                     check_ok()
+                elif record["unstable"]:
+                    check_fail(f"the clock was overwritten by SNTP in all {CELL_ATTEMPTS} attempts")
                 else:
                     check_fail(f"GET_TIME differs from the value set by "
                                f"{record['get_delta']} s")
 
+    except Unmet:
+        pass
     except Failure as exc:
         setup_failed = True
         suite_fail("uci_time_roundtrip_test", format_exception(exc))
     finally:
-        # Leave the clock right: the pairs above left it on a made-up date. The zone
-        # goes back first, then SNTP is restarted, which asks for the time again.
-        if original and clock is not None and not args.keep_config:
-            zone = original[(NET_CATEGORY, CFG_ZONE)]
+        zone = original.get((NET_CATEGORY, CFG_ZONE))
+
+        def resynchronise() -> None:
+            # The pairs left the clock on a made-up date. Put the zone back, restart SNTP
+            # (still enabled here) so it asks for the time again, and only then let the
+            # original SNTP setting go back.
+            device.configs.set(NET_CATEGORY, CFG_ZONE, zone)
+            device.configs.set(NET_CATEGORY, CFG_SNTP, "Disabled")
+            device.configs.set(NET_CATEGORY, CFG_SNTP, "Enabled")
+            time.sleep(SNTP_SETTLE_SECONDS)
             iana = KNOWN_ZONES.get(zone)
-            try:
-                with check(f"restore TimeZone {zone!r} and SNTP, then resynchronise the clock"):
-                    device.configs.set(NET_CATEGORY, CFG_ZONE, zone)
-                    sntp = original[(NET_CATEGORY, CFG_SNTP)]
-                    if sntp == "Enabled":
-                        device.configs.set(NET_CATEGORY, CFG_SNTP, "Disabled")
-                        device.configs.set(NET_CATEGORY, CFG_SNTP, "Enabled")
-                        time.sleep(SNTP_SETTLE_SECONDS)
-                    else:
-                        device.configs.set(NET_CATEGORY, CFG_SNTP, sntp)
-                    if iana is None:
-                        warn(f"zone {zone!r} is not in this suite's table: the clock "
-                             f"was not verified")
-                    elif sntp == "Enabled" and wait_for_sync(clock, iana,
-                                                             SYNC_TIMEOUT_SECONDS) is not None:
-                        detail("the clock follows the host again (SNTP)")
-                    else:
-                        # SNTP off or silent: set the host's time. In a zone with DST
-                        # this goes through the very path under test, so it is read
-                        # back, and a remaining difference is reported, not hidden.
-                        clock.set(host_wall_clock(iana).replace(microsecond=0))
-                        offset = wait_for_sync(clock, iana, 0.0)
-                        if offset is None:
-                            raise Failure("the clock could not be set to the host's time")
-                        detail(f"the clock was set from the host; offset {offset} s")
-            except Failure as exc:
-                cleanup_ok = False
-                detail(f"clock restore failed: {format_exception(exc)}")
-        if agent_started:
-            # The agent runs with interrupts off and never returns, so the machine
-            # has to be reset before anything else can use it.
-            try:
-                with check("reset the C64 so the 6502 agent releases the machine"):
-                    computer.machine.reset(force=True)
-            except Failure:
-                cleanup_ok = False
-        if interface_enabled:
+            if iana is None:
+                warn(f"zone {zone!r} is not in this suite's table: the clock was not verified")
+            elif wait_for_sync(clock, iana, SYNC_TIMEOUT_SECONDS) is not None:
+                detail("the clock follows the host again (SNTP)")
+            else:
+                # No time server: set the host's time. In a zone with DST this goes
+                # through the very path under test, so it is read back and a remaining
+                # difference is reported, not hidden.
+                clock.set(host_wall_clock(iana).replace(microsecond=0))
+                offset = wait_for_sync(clock, iana, 0.0)
+                if offset is None:
+                    raise Failure("the clock could not be set to the host's time")
+                detail(f"the clock was set from the host; offset {offset} s")
+
+        def reset_machine() -> None:
+            # The agent runs with interrupts off and never returns, so the machine has
+            # to be reset before anything else can use it.
+            computer.machine.reset(force=True)
+
+        def hand_back() -> None:
             if not rest_uci.release():
                 warn("the command interface did not return to Idle")
+
+        steps: list[tuple[str, object]] = []
+        if clock is not None and not args.keep_config:
+            steps.append((f"restore TimeZone {zone!r}, resynchronise the clock", resynchronise))
+        if agent_started:
+            steps.append(("reset the C64 so the 6502 agent releases the machine", reset_machine))
+        if present and interface_enabled:
+            steps.append(("hand any pending reply back", hand_back))
         if original and not args.keep_config:
-            for (category, item), value in original.items():
-                if category == NET_CATEGORY:
-                    continue  # restored above, with the clock
-                try:
-                    with check(f"restore {item!r} to {value!r}"):
-                        device.configs.set(category, item, value)
-                except Failure:
-                    cleanup_ok = False
             if clock is None:
-                # The agent never started, so the clock was not touched; still put the
-                # network items back if they were read.
-                for (category, item), value in original.items():
-                    if category == NET_CATEGORY:
-                        try:
-                            device.configs.set(category, item, value)
-                        except Failure:
-                            cleanup_ok = False
+                steps.append((f"restore TimeZone {zone!r}", lambda: device.configs.set(
+                    NET_CATEGORY, CFG_ZONE, zone)))
+            for (category, item), value in ((k, original[k]) for k in
+                                            ((NET_CATEGORY, CFG_SNTP), (CONFIG_CATEGORY, CFG_CMD_IF))):
+                steps.append((f"restore {item!r} to {value!r}",
+                              lambda c=category, i=item, v=value: device.configs.set(c, i, v)))
+        # Every step is attempted, whatever an earlier one raised.
+        for label, action in steps:
+            try:
+                with check(label):
+                    action()
+            except Exception as exc:  # noqa: BLE001 - a connection error must not skip the rest
+                cleanup_ok = False
+                detail(f"{label} failed: {format_exception(exc)}")
 
     section("summary")
     if start_offset is not None:
@@ -349,10 +400,15 @@ def main() -> int:
         detail(f"{record['zone']} / {record['label']}: "
                f"{'PASS' if record['passed'] else 'FAIL'}; {describe(record)}")
         all_ok = all_ok and record["passed"]
-    if len(records) != len(ZONES) * len(VALUES):
-        all_ok = False
     detail(f"cleanup: {'ok' if cleanup_ok else 'FAILED'}")
 
+    if setup_failed:
+        return 1
+    if skipped:
+        suite_skip("uci_time_roundtrip_test", skipped)
+        return 0 if cleanup_ok else 1
+    if len(records) != len(ZONES) * len(VALUES):
+        all_ok = False
     if all_ok:
         suite_ok("uci_time_roundtrip_test")
         return 0
