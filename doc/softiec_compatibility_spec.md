@@ -2237,8 +2237,7 @@ the answer given there, so that a later implementation has to change a test on p
 
 `target/pc/linux/iecdrive_unsigned` builds the same suite with `-funsigned-char`, because
 the U64 II and U2+L are RISC-V, where `char` is unsigned, and SI-147 depended on it.
-`target/pc/linux/iecdrive_asan` builds it under AddressSanitizer; run it with
-`ASAN_OPTIONS=detect_leaks=0`, because the suite does not free what it set up at exit.
+`target/pc/linux/iecdrive_asan` builds it under AddressSanitizer, which also reports leaks.
 
 **T3. Hardware, `tests/e2e/io/iec`.** Only what a host build cannot reach. Two
 classes qualify and both have already caught defects:
