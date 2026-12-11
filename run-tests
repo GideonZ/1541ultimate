@@ -446,6 +446,11 @@ SUITES: Sequence[Suite] = (
     # it skips when the device has no second address on this host's subnet.
     Suite("e2e", "uci-net-route", "tests/e2e/io/command_interface/net_route_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.DEEP),
+    # DOS SET_TIME then GET_TIME must return the time that was set, in a zone with
+    # and without DST and in winter and summer. Changes the clock and the runtime
+    # TimeZone, then restores both (never saved to flash).
+    Suite("e2e", "uci-time-roundtrip", "tests/e2e/io/command_interface/uci_time_roundtrip_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.DEEP),
     # Two checks that are genuinely about the Telnet transport itself (a
     # concurrent poll-mode connection, per-keystroke output volume) only run
     # under --mode telnet.
