@@ -87,7 +87,9 @@ begin
     process(clock_2x)
     begin
         if rising_edge(clock_2x) then
-            if busy = '0' then
+            -- Take the request only on the mid edge. On the edge that coincides with clock_1x the
+            -- sources are switching, and a capture there could mix old and new bits (#1173).
+            if busy = '0' and toggle = '0' then
                 req_2x_i <= mem_req_1x;
             end if;
             req_2x_i.request <= (mem_req_1x.request or busy) and not toggle;
