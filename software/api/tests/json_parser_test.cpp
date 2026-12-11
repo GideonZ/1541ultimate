@@ -99,6 +99,7 @@ static JsonType_t element_type(const char *body, int flags)
 TEST(JsonValidTest, MalformedJsonIsRefused)
 {
     static const char *const bodies[] = {
+        "[}", "{]", "]", "[]]", "{1:2}", "[\"\\x\"]", "[\"\\u12G4\"]", "[\"\\u123\"]",
         "[1,]", "[,1]", "[1,,2]", "[1 2]", "{\"a\":1,}", "{,}", "{\"a\":}", "{\"a\":,\"b\":1}",
         "{\"a\",\"b\"}", "{\"a\" \"b\"}", "[1abc]", "[01]", "[-01]", "[0x10]", "[-]", "[1.]", "[.5]",
         "[1e]", "[+1]", "[truex]", "[fals]", "[nul]", "[True]", "[] x", "{},", "[]:",
@@ -109,6 +110,49 @@ TEST(JsonValidTest, MalformedJsonIsRefused)
         JSON *obj = parse(bodies[i], result, JSON_VALID_ONLY);
         EXPECT_EQ(-2, result);
         EXPECT_TRUE(obj == NULL);
+        delete obj;
+    }
+}
+
+TEST(JsonValidTest, IncompleteJsonIsRefused)
+{
+    static const char *const bodies[] = {
+        "[", "{", "[1,", "[1", "{\"a\"", "{\"a\":", "{\"a\":1", "[[]", "\"a", "[\"a\\", "1", "true",
+    };
+    for (size_t i = 0; i < sizeof(bodies) / sizeof(bodies[0]); i++) {
+        int result;
+        JSON *obj = parse(bodies[i], result, JSON_VALID_ONLY);
+        EXPECT_EQ(JSON_INCOMPLETE, result);
+        EXPECT_TRUE(obj == NULL);
+        delete obj;
+    }
+}
+
+// These numbers are in the replies of the REST API.
+TEST(JsonValidTest, TheErrorTellsWhatIsWrong)
+{
+    static const struct { const char *body; int error; } cases[] = {
+        { "", -4 }, { " ", -2 }, { "[] []", -2 }, { "[,,", -3 }, { "{\"a\":[1,}", -2 }, { "{\"a\":[1,,2}", -2 },
+        { "{\"a\" 1", -2 }, { "{\"a\" \"b\"", -3 }, { "[1,,x", -2 }, { "[1 2", -3 }, { "[01", -3 }, { "{}}", -2 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int result;
+        JSON *obj = parse(cases[i].body, result, JSON_VALID_ONLY);
+        EXPECT_EQ(cases[i].error, result);
+        EXPECT_TRUE(obj == NULL);
+        delete obj;
+    }
+}
+
+// Names count as well.
+TEST(JsonValidTest, TheNumberOfValuesIsLimited)
+{
+    for (int max = 5; max <= 6; max++) {
+        char text[] = "{\"a\":[1,{},\"b\"]}";
+        JSON *obj = NULL;
+        int result = convert_text_to_json_objects(text, strlen(text), max, &obj, STRICT);
+        EXPECT_EQ((max == 6) ? 6 : JSON_TOO_MANY_VALUES, result);
+        EXPECT_EQ((max == 6), (obj != NULL));
         delete obj;
     }
 }

@@ -399,13 +399,17 @@ public:
     }
 };
 
-// Returns the number of JSON values, or one of these, or another jsmn error.
-#define JSON_TOO_MANY_VALUES (-1)       // JSMN_ERROR_NOMEM: more than max_tokens
-#define JSON_ALLOC_FAILED (-10)         // the token array could not be allocated
-int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out, int flags = 0);
+// Returns the number of JSON values, names included, or one of these errors. They are
+// part of the replies of the REST API. The text is overwritten.
+#define JSON_TOO_MANY_VALUES (-1)       // more than max_values
+#define JSON_INVALID (-2)
+#define JSON_INCOMPLETE (-3)            // the text ends too early
+#define JSON_ILLEGAL (-4)               // there is no text, or its values do not form a whole
+#define JSON_ALLOC_FAILED (-10)
+int convert_text_to_json_objects(char *text, size_t text_size, size_t max_values, JSON **out, int flags = 0);
 
 #define JSON_VALID_ONLY     1   // refuse a text that is not valid JSON
-#define JSON_EXACT_INTEGERS 2   // a null, or a number that is not a 32 bit integer, has the type eBase
+#define JSON_EXACT_INTEGERS 2   // with the above: a null, or a number that is not a 32 bit integer, has the type eBase
 #define JSON_RAW_STRINGS    4   // do not decode the escapes in strings
 
 #endif
