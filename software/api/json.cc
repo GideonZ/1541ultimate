@@ -20,6 +20,74 @@ static int parse_json(char *text, size_t text_size, jsmntok_t *tokens, size_t to
     return num_tokens;
 }
 
+static int hex_value(char c)
+{
+    return (c <= '9') ? (c - '0') : ((c & 0x0f) + 9);
+}
+
+static int hex_code(const char *s)
+{
+    int code = 0;
+    for (int i = 0; i < 4; i++) {
+        code = (code << 4) | hex_value(s[i]);
+    }
+    return code;
+}
+
+// Decodes the escapes of the string at `s`, which jsmn has checked. The result is
+// never longer. A code above 7F becomes UTF-8; a zero or half of a surrogate pair
+// becomes '?'.
+static void unescape(char *s)
+{
+    char *d = s;
+    for (; *s; s++) {
+        if (*s != '\\') {
+            *d++ = *s;
+            continue;
+        }
+        s++;
+        switch (*s) {
+        case 'b': *d++ = '\b'; break;
+        case 'f': *d++ = '\f'; break;
+        case 'n': *d++ = '\n'; break;
+        case 'r': *d++ = '\r'; break;
+        case 't': *d++ = '\t'; break;
+        case 'u': {
+            int code = hex_code(s + 1);
+            s += 4;
+            if ((code >= 0xD800) && (code < 0xDC00) && (s[1] == '\\') && (s[2] == 'u')) {
+                int low = hex_code(s + 3);
+                if ((low >= 0xDC00) && (low < 0xE000)) {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    s += 6;
+                }
+            }
+            if ((code == 0) || ((code >= 0xD800) && (code < 0xE000))) {
+                code = '?';
+            }
+            if (code < 0x80) {
+                *d++ = code;
+            } else if (code < 0x800) {
+                *d++ = 0xC0 | (code >> 6);
+                *d++ = 0x80 | (code & 0x3F);
+            } else {
+                if (code < 0x10000) {
+                    *d++ = 0xE0 | (code >> 12);
+                } else {
+                    *d++ = 0xF0 | (code >> 18);
+                    *d++ = 0x80 | ((code >> 12) & 0x3F);
+                }
+                *d++ = 0x80 | ((code >> 6) & 0x3F);
+                *d++ = 0x80 | (code & 0x3F);
+            }
+            break;
+        }
+        default: *d++ = *s; break; // a quote, a slash or a backslash
+        }
+    }
+    *d = 0;
+}
+
 static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens)
 {
     if (num_tokens == 0) {
@@ -44,6 +112,7 @@ static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens)
         switch (current->type) {
         case JSMN_STRING:
             // printf("STR %.*s\n", current->end - current->start, raw_space + current->start);
+            unescape(text + current->start);
             //  If the parent is an object, then the string is a key value. For key values
             //  we don't create a string object.
             if (!parent || (parent->type != JSMN_OBJECT)) {
