@@ -118,6 +118,11 @@ bool apply_store(ResponseWrapper *resp, ConfigStore *store, JSON_Object *obj)
             success = false;
             continue;
         }
+        if (itemvalue->type() == eBase) {
+            resp->error("Value given for '%s' should be a string or an integer.", (*keys)[i]);
+            success = false;
+            continue;
+        }
         const char *valuestr;
         if (itemvalue->type() == eString) {
             valuestr = ((JSON_String *)itemvalue)->get_string();
@@ -353,7 +358,8 @@ API_CALL(POST, configs, none, &attachment_writer, ARRAY ( { } ))
     }
     JSON *obj = NULL;
     char *text = (char *)handler->get_buffer(0);
-    int tokens = convert_text_to_json_objects(text, handler->get_filesize(0), 1024, &obj);
+    int tokens = convert_text_to_json_objects(text, handler->get_filesize(0), 1024, &obj,
+        JSON_VALID_ONLY | JSON_EXACT_INTEGERS);
     if (tokens < 0) {
         resp->error("JSON content could not be parsed. Error: %d", tokens);
         resp->json_response(HTTP_BAD_REQUEST);

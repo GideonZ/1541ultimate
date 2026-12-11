@@ -45,6 +45,7 @@
 # tests/lib/machine.py knows some releases lack.
 
 import argparse
+import json
 import posixpath
 import re
 import socket
@@ -385,6 +386,23 @@ def _configuration_writes_cases() -> list[Case]:
                     lambda: ctx.api.configs.apply({"No Such Category": {"x": "1"}}))
     case(("POST", "/v1/configs"), "refuses an unknown category", "negative",
          _config_apply_bad)
+
+    def _config_apply_malformed(ctx: Ctx) -> None:
+        category, item, value = ctx.suite.config_target(ctx)
+        valid = json.dumps({category: {item: value}})
+        for text in (valid[:-1] + ",}", valid + ",",
+                     json.dumps({category: {item: 1.5}}),
+                     json.dumps({category: {item: None}})):
+            code, _, body = ctx.api.rest.request(
+                "POST", "/v1/configs", body=text.encode("utf-8"),
+                headers={"Content-Type": "application/json"})
+            if code != 400:
+                raise Failure(f"{text} returned HTTP {code}: {body[:160]!r}")
+        after = ctx.api.configs.current(category, item)
+        if after != value:
+            raise Failure(f"a refused body changed {value!r} to {after!r}")
+    case(("POST", "/v1/configs"), "refuses malformed JSON and values of the wrong type",
+         "negative", _config_apply_malformed, exclusive=True)
 
     return c
 

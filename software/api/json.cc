@@ -88,7 +88,219 @@ static void unescape(char *s)
     *d = 0;
 }
 
-static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens)
+static const char *skip_space(const char *p, const char *end)
+{
+    while ((p < end) && ((*p == ' ') || (*p == '\t') || (*p == '\r') || (*p == '\n'))) {
+        p++;
+    }
+    return p;
+}
+
+// The skip functions below return the position after what they skip, or NULL if it
+// is not there.
+
+// jsmn has checked the escapes, but not for control characters.
+static const char *skip_string(const char *p, const char *end)
+{
+    if ((p >= end) || (*p != '"')) {
+        return NULL;
+    }
+    for (p++; (p < end) && (*p != '"'); p++) {
+        if ((uint8_t)*p < 0x20) {
+            return NULL;
+        }
+        if (*p == '\\') {
+            p++;
+        }
+    }
+    return (p < end) ? p + 1 : NULL;
+}
+
+static const char *skip_digits(const char *p, const char *end)
+{
+    const char *start = p;
+    while ((p < end) && (*p >= '0') && (*p <= '9')) {
+        p++;
+    }
+    return (p > start) ? p : NULL;
+}
+
+static const char *skip_number(const char *p, const char *end)
+{
+    if ((p < end) && (*p == '-')) {
+        p++;
+    }
+    const char *start = p;
+    p = skip_digits(p, end);
+    if (!p || ((*start == '0') && (p > start + 1))) {
+        return NULL;
+    }
+    if ((p < end) && (*p == '.')) {
+        p = skip_digits(p + 1, end);
+        if (!p) {
+            return NULL;
+        }
+    }
+    if ((p < end) && ((*p == 'e') || (*p == 'E'))) {
+        p++;
+        if ((p < end) && ((*p == '+') || (*p == '-'))) {
+            p++;
+        }
+        p = skip_digits(p, end);
+    }
+    return p;
+}
+
+// A string, a number, true, false or null.
+static const char *skip_scalar(const char *p, const char *end)
+{
+    static const char *const words[] = { "true", "false", "null" };
+
+    if ((p < end) && (*p == '"')) {
+        return skip_string(p, end);
+    }
+    for (int i = 0; i < 3; i++) {
+        size_t length = strlen(words[i]);
+        if (((size_t)(end - p) >= length) && (memcmp(p, words[i], length) == 0)) {
+            return p + length;
+        }
+    }
+    return skip_number(p, end);
+}
+
+// The name of an object member and the colon after it.
+static const char *skip_name(const char *p, const char *end)
+{
+    p = skip_string(skip_space(p, end), end);
+    if (!p) {
+        return NULL;
+    }
+    p = skip_space(p, end);
+    return ((p < end) && (*p == ':')) ? p + 1 : NULL;
+}
+
+// Checks what jsmn does not: commas, colons and the spelling of literals. Keeps the
+// open brackets in a bit field instead of recursing, as task stacks are small.
+static bool is_valid_json(const char *p, size_t size)
+{
+    const char *end = p + size;
+    uint32_t objects = 0; // bit n is set if the bracket at depth n is a brace
+    int depth = 0;
+
+    while (p) {
+        // a value is next
+        p = skip_space(p, end);
+        bool closed = false;
+        if ((p < end) && ((*p == '{') || (*p == '['))) {
+            bool object = (*p == '{');
+            if (++depth >= 32) {
+                return false;
+            }
+            objects = object ? (objects | (1UL << depth)) : (objects & ~(1UL << depth));
+            p = skip_space(p + 1, end);
+            closed = (p < end) && (*p == (object ? '}' : ']'));
+            if (!closed) {
+                if (object) {
+                    p = skip_name(p, end);
+                }
+                continue;
+            }
+        } else {
+            p = skip_scalar(p, end);
+            if (!p) {
+                return false;
+            }
+        }
+        // after a value: closing brackets, then a comma or the end
+        for (;;) {
+            p = skip_space(p, end);
+            bool object = (objects & (1UL << depth)) != 0;
+            if (depth == 0) {
+                return p == end;
+            }
+            if (p == end) {
+                return false;
+            }
+            if (*p != (object ? '}' : ']')) {
+                break;
+            }
+            p++;
+            depth--;
+        }
+        if (*p != ',') {
+            return false;
+        }
+        p = ((objects & (1UL << depth)) != 0) ? skip_name(p + 1, end) : p + 1;
+    }
+    return false;
+}
+
+// Appends `digit` to `value`, unless the result does not fit an integer.
+static bool add_digit(uint32_t &value, uint32_t digit)
+{
+    if (value > (0x80000000UL - digit) / 10) {
+        return false;
+    }
+    value = value * 10 + digit;
+    return true;
+}
+
+// Reads a JSON number, which may be an integer although it is written as 1.0 or 1e3.
+// Returns false if it is not, does not fit, or is a null.
+static bool exact_integer(const char *p, int &out)
+{
+    bool negative = (*p == '-');
+    bool fraction = false;
+    uint32_t value = 0; // without the zeros at its end
+    int scale = 0;      // the power of ten to multiply it with
+
+    if (*p == 'n') {
+        return false;
+    }
+    int zeros = 0;
+    for (p += negative ? 1 : 0; *p && (*p != 'e') && (*p != 'E'); p++) {
+        if (*p == '.') {
+            fraction = true;
+            continue;
+        }
+        scale -= fraction ? 1 : 0;
+        if (*p == '0') {
+            zeros++;
+            continue;
+        }
+        for (; zeros && value; zeros--) {
+            if (!add_digit(value, 0)) {
+                return false;
+            }
+        }
+        zeros = 0;
+        if (!add_digit(value, *p - '0')) {
+            return false;
+        }
+    }
+    if (value) {
+        scale += zeros;
+        if (*p) {
+            long exponent = strtol(p + 1, NULL, 10);
+            scale += (exponent > 99) ? 99 : (exponent < -9999) ? -9999 : exponent;
+        }
+        if (scale < 0) {
+            return false;
+        }
+        for (; scale; scale--) {
+            if (!add_digit(value, 0)) {
+                return false;
+            }
+        }
+    }
+    if ((value == 0x80000000UL) && !negative) {
+        return false;
+    }
+    out = negative ? (int)(0 - value) : (int)value;
+    return true;
+}
+
+static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens, int flags)
 {
     if (num_tokens == 0) {
         return NULL;
@@ -131,7 +343,13 @@ static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens)
                 objects[i] = new JSON_Bool(false);
                 break;
             default:
-                int value = strtol(text + current->start, NULL, 0);
+                int value;
+                if (!(flags & JSON_EXACT_INTEGERS)) {
+                    value = strtol(text + current->start, NULL, 0);
+                } else if (!exact_integer(text + current->start, value)) {
+                    objects[i] = new JSON();
+                    break;
+                }
                 objects[i] = new JSON_Integer(value);
             }
             break;
@@ -206,7 +424,7 @@ static JSON *convert(char *text, jsmntok_t *tokens, size_t num_tokens)
     return retval;
 }
 
-int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out)
+int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out, int flags)
 {
     *out = NULL;
     if ((text_size == 0) || (max_tokens == 0)) {
@@ -224,12 +442,15 @@ int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens
     //     printf("%d %s (%d-%d):'%.*s' P=%d\n", i, types[t->type], t->start, t->end, t->end - t->start, text + t->start, t->parent);
     // }
 
+    if ((tokens_used >= 0) && (flags & JSON_VALID_ONLY) && !is_valid_json(text, text_size)) {
+        tokens_used = JSMN_ERROR_INVAL;
+    }
     if (tokens_used < 0) {
         printf("Parsing JSON failed with error %d\n", tokens_used);
         free(tokens);
         return tokens_used;
     }
-    *out = convert(text, tokens, tokens_used);
+    *out = convert(text, tokens, tokens_used, flags);
     free(tokens);
     if (!(*out)) {
         return JSMN_ERROR_ILLEGAL;

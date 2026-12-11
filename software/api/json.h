@@ -402,6 +402,9 @@ public:
 // Returns the number of JSON values, or one of these, or another jsmn error.
 #define JSON_TOO_MANY_VALUES (-1)       // JSMN_ERROR_NOMEM: more than max_tokens
 #define JSON_ALLOC_FAILED (-10)         // the token array could not be allocated
-int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out);
+int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out, int flags = 0);
+
+#define JSON_VALID_ONLY     1   // refuse a text that is not valid JSON
+#define JSON_EXACT_INTEGERS 2   // a null, or a number that is not a 32 bit integer, has the type eBase
 
 #endif
