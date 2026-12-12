@@ -377,6 +377,7 @@ e2e:
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
   uci-targets                       .      .      x      x      x
+  uci-time-roundtrip                .      .      .      x      x
   uci-usb-write                     .      .      .      x      x
   ui-backend-parse                  x      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
@@ -411,8 +412,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39     95    116    116
-  suite runs                       16     39     95    232    348
+  suites                           16     39     95    117    117
+  suite runs                       16     39     95    234    351
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

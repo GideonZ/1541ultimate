@@ -7237,7 +7237,7 @@ int main(int argc, const char **argv)
     UserInterface *ui = new UserInterface("Test Drive");
 
     init_ram_disk();
-    init_flash_disk();
+    ConfigManager :: getConfigManager(); // sets up the flash disk
     init_fat_file();
 
     IecDrive *dr = new IecDrive();

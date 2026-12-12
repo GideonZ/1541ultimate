@@ -559,7 +559,7 @@ void Modem :: CollectCommand(ModemCommand_t *cmd, char *buf, int len)
             if (c == 'T') {
                 cmd->state = 2;
                 cmd->length = 0;
-            } else {
+            } else if (c != 'A') { // "AAT" is still "AT"
                 cmd->state = 0;
             }
             break;
@@ -798,9 +798,14 @@ void Modem :: ModemTask()
         case ACIA_MSG_HANDSH:
             //printf("HANDSH=%b\n", message.smallValue);
             lastHandshake = message.smallValue;
-            if (!(message.smallValue & ACIA_HANDSH_DTR) && dropOnDTR) {
-                keepConnection = false;
-                //commandMode = true;
+            if (!(message.smallValue & ACIA_HANDSH_DTR)) {
+                // DTR low (program ended, C64 reset): forget a partial command
+                modemCommand.state = 0;
+                modemCommand.length = 0;
+                if (dropOnDTR) {
+                    keepConnection = false;
+                    //commandMode = true;
+                }
             }
             //acia.SendToRx((uint8_t *)outbuf, strlen(outbuf));
             break;
