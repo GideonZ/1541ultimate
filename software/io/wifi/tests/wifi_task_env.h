@@ -36,6 +36,7 @@ public:
     void invalidate_isr() {}
 };
 #endif
+#include "wifi_provider_link.h"
 #include "wifi_connect.h"
 #include "wifi_enable_default.h" // CFG_WIFI_ENABLE and the default of that setting, from network_esp32.cc / .h
 

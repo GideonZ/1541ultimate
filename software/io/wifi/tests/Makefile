@@ -28,7 +28,7 @@ OUT := output/u64_$(U64)
 WIFI_FUNCS := WiFi~::~WiFi WiFi~::~Init WiFi~::~Enable WiFi~::~Disable WiFi~::~RadioOn \
 	WiFi~::~RadioOff WiFi~::~RunModeThread WiFi~::~sendEvent WiFi~::~ConnectStart WiFi~::~ConnectAnswered \
 	WiFi~::~sendConnectPending WiFi~::getAccessPointItems BrowsableWifiAP~::~connect_ap \
-	WiFi::InvalidateProvider WiFi::ProviderLinkLoss WiFi::PollProvider wifi_provider_receive
+	WiFi::InvalidateProvider WiFi::provider_identified WiFi::provider_lifetime WiFi::ProviderLinkLoss WiFi::PollProvider wifi_provider_receive
 NET_FUNCS := NetworkLWIP_WiFi~::~disable NetworkLWIP_WiFi~::~enable NetworkLWIP_WiFi~::~ask_enable \
 	NetworkLWIP_WiFi~::~cfg_show_aps NetworkLWIP_WiFi~::~cfg_enter_ap NetworkLWIP_WiFi~::~cfg_conn_last \
 	NetworkLWIP_WiFi~::~effectuate_settings NetworkLWIP_WiFi~::~wifi_enable_change NetworkLWIP_WiFi~::~apply_enabled \

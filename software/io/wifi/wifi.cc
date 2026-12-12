@@ -13,6 +13,7 @@
 #endif
 #include "wifi.h"
 #include "provider_wifi_ingress.h"
+#include "wifi_provider_link.h"
 #include "wifi_connect.h"
 #include "socket.h"
 #include "u64.h"
@@ -51,10 +52,10 @@ InitFunction wifi_init("WiFi Application", WiFi::Init, NULL, NULL, 52); // after
 WiFi :: WiFi()
 {
     runModeTask = NULL;
-    provider_timer = NULL;
-    provider_monitor_enabled = false;
+    provider_link.timer = NULL;
+    provider_link.monitor_enabled = false;
 #if U64 == 2
-    provider_manager = NULL;
+    provider_link.manager = NULL;
 #endif
     uart = NULL;
     state = eWifi_Off;
@@ -145,11 +146,21 @@ void WiFi::InvalidateProvider()
     portEXIT_CRITICAL();
 }
 
+bool WiFi::provider_identified() const
+{
+    return provider_link.lifecycle.identified();
+}
+
+OperationCancellation WiFi::provider_lifetime() const
+{
+    return provider_link.lifecycle.token();
+}
+
 void WiFi::ProviderLinkLoss()
 {
-    wifi.provider_lifecycle.invalidate();
+    provider_link.lifecycle.invalidate();
 #if U64 == 2
-    if (wifi.provider_manager) wifi.provider_manager->invalidate_isr();
+    if (provider_link.manager) provider_link.manager->invalidate_isr();
 #endif
 }
 
@@ -157,8 +168,8 @@ void WiFi::ProviderLinkLoss()
 bool WiFi::BindProviderManager(ProviderManagerUart& link)
 {
     portENTER_CRITICAL();
-    bool accepted = !provider_manager && uart && link.bind_uart(uart);
-    if (accepted) provider_manager = &link;
+    bool accepted = !provider_link.manager && uart && link.bind_uart(uart);
+    if (accepted) provider_link.manager = &link;
     portEXIT_CRITICAL();
     return accepted;
 }
@@ -166,14 +177,14 @@ bool WiFi::BindProviderManager(ProviderManagerUart& link)
 bool WiFi::ProviderSnapshot(provider_session::Identity& boot, OperationCancellation& lifetime)
 {
     portENTER_CRITICAL();
-    bool available = provider_lifecycle.snapshot(boot.bytes, lifetime);
+    bool available = provider_link.lifecycle.snapshot(boot.bytes, lifetime);
     portEXIT_CRITICAL();
     return available;
 }
 bool WiFi::ProviderTransportReady()
 {
     portENTER_CRITICAL();
-    bool ready = provider_monitor_enabled;
+    bool ready = provider_link.monitor_enabled;
     portEXIT_CRITICAL();
     return ready;
 }
@@ -183,8 +194,8 @@ bool WiFi::ReceiveProviderControl(command_buf_t *buf)
 {
 #if U64 == 2
     if (buf->size < 2 || buf->data[0] != CMD_IDENTIFY || (buf->data[1] != 0xfe && buf->data[1] != 0xfd)) return false;
-    if (provider_manager && buf->size <= int(sizeof(buf->data)))
-        provider_manager->receive_isr(buf->data, buf->size);
+    if (provider_link.manager && buf->size <= int(sizeof(buf->data)))
+        provider_link.manager->receive_isr(buf->data, buf->size);
     return true;
 #else
     return false;
@@ -197,17 +208,17 @@ void WiFi::PollProvider(TimerHandle_t timer)
     // Serialize against receive IRQ and Terminate. Every queue operation here
     // has a zero wait; the timer task never runs a synchronous Wi-Fi RPC.
     portENTER_CRITICAL();
-    if (self->provider_monitor_enabled) {
+    if (provider_link.monitor_enabled) {
         uint32_t now = uint32_t(xTaskGetTickCount() * portTICK_PERIOD_MS);
         uint8_t request[PROVIDER_PROBE_SIZE];
-        if (self->provider_lifecycle.begin(now, request)) {
+        if (provider_link.lifecycle.begin(now, request)) {
             command_buf_t *buf;
             if (self->uart->GetBuffer(&buf, 0) == pdTRUE) {
                 memcpy(buf->data, request, sizeof(request));
                 buf->size = sizeof(request);
-                if (self->uart->TryTransmitPacket(buf) != pdTRUE) self->provider_lifecycle.invalidate();
+                if (self->uart->TryTransmitPacket(buf) != pdTRUE) provider_link.lifecycle.invalidate();
             } else {
-                self->provider_lifecycle.invalidate();
+                provider_link.lifecycle.invalidate();
             }
         }
     }
@@ -219,8 +230,8 @@ bool WiFi::ReceiveProviderIdentity(command_buf_t *buf)
     // Called only by the receive ISR. Normal per-task identify replies retain
     // their existing route; this reserved thread has no task notification slot.
     if (buf->size < 4 || buf->data[0] != CMD_IDENTIFY || buf->data[1] != 0xff) return false;
-    if (provider_monitor_enabled && buf->size <= int(sizeof(buf->data))) {
-        provider_lifecycle.receive(buf->data, buf->size,
+    if (provider_link.monitor_enabled && buf->size <= int(sizeof(buf->data))) {
+        provider_link.lifecycle.receive(buf->data, buf->size,
             uint32_t(xTaskGetTickCountFromISR() * portTICK_PERIOD_MS));
     }
     return true;
@@ -233,9 +244,9 @@ void WiFi :: Init(DmaUART *uart, command_buf_context_t *packets)
     this->packets = packets;
 #if U64 == 2
     uart->SetLossCallback(ProviderLinkLoss);
-    if (!provider_timer) {
-        provider_timer = xTimerCreate("ESP Identity", pdMS_TO_TICKS(100), pdTRUE, this, PollProvider);
-        if (provider_timer) xTimerStart(provider_timer, 0);
+    if (!provider_link.timer) {
+        provider_link.timer = xTimerCreate("ESP Identity", pdMS_TO_TICKS(100), pdTRUE, this, PollProvider);
+        if (provider_link.timer) xTimerStart(provider_link.timer, 0);
     }
 #endif
     wifi_command_init();
@@ -251,7 +262,7 @@ void WiFi :: Start()
     state = eWifi_NotDetected;
     portENTER_CRITICAL();
     ProviderLinkLoss();
-    provider_monitor_enabled = false;
+    provider_link.monitor_enabled = false;
     portEXIT_CRITICAL();
     xTaskCreate( WiFi :: RunModeTaskStart, "WiFi Command Task", configMINIMAL_STACK_SIZE, this, PRIO_DRIVER, &runModeTask );
 }
@@ -259,7 +270,7 @@ void WiFi :: Start()
 void WiFi :: Terminate()
 {
     portENTER_CRITICAL();
-    provider_monitor_enabled = false;
+    provider_link.monitor_enabled = false;
     ProviderLinkLoss();
     portEXIT_CRITICAL();
     if (!runModeTask) {
@@ -507,7 +518,7 @@ void WiFi :: RunModeThread()
             // Do not spend the provider identity deadline on application
             // detection or initial synchronous Wi-Fi configuration requests.
             portENTER_CRITICAL();
-            provider_monitor_enabled = true;
+            provider_link.monitor_enabled = true;
             portEXIT_CRITICAL();
 #ifdef ULTIMATE_PROVIDER_JOURNAL
             provider_journal_start_owner(*this);
