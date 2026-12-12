@@ -9,7 +9,38 @@ static int checks, failures;
 static void check(bool ok,const char *name) { ++checks; if (!ok) { ++failures; printf("FAIL %s\n",name); } }
 #include "provider_flash_test_port.h"
 static bool reserve(FlashIncarnationJournal& journal,uint64_t& value) { auto port=journal.journal(); return port.reserve(port.context,value); }
+// U64-II exposes the same 96 KiB image through two different slot counts.
+// Model only the final two physical sectors and reject access outside them.
+struct BoardFlash : MemoryFlash {
+    explicit BoardFlash(int count) : slots(count) {}
+    int slots;
+    int get_number_of_pages() override { return 65536; }
+    int get_number_of_config_pages() override { return slots; }
+    void get_image_addresses(int id,t_flash_address *a) override {
+        *a={uint8_t(id),0,0xfe8000,0xfe8000,0x18000};
+    }
+    bool read_page(int page,void *out) override {
+        return page>=65504 && page<65536 && MemoryFlash::read_page(page-65504+16,out);
+    }
+    bool write_page(int page,const void *data) override {
+        return MemoryFlash::write_page(page-65504+16,data);
+    }
+    bool erase_sector(int sector) override { return MemoryFlash::erase_sector(sector-4094+1); }
+};
+
 int main() {
+    for (int slots : {16,24}) {
+        BoardFlash board(slots);
+        FlashIncarnationJournal journal(board,slots-2,slots-1,7);
+        uint64_t epoch=0;
+        check(journal.provision() && board.writes==2 && !board.erases,"install on empty U64-II slots");
+        check(reserve(journal,epoch) && epoch==2,"U64-II journal advances on next boot");
+        BoardFlash busy(slots);
+        busy.memory[3*4096-1]=0;
+        FlashIncarnationJournal refused(busy,slots-2,slots-1,7);
+        check(refused.provision_checked()==JournalInstallStatus::Occupied && !busy.writes && !busy.erases,
+              "last byte of U64-II storage blocks installation without modifying flash");
+    }
     MemoryFlash flash; uint64_t value=99;
     FlashIncarnationJournal empty(flash,0,1,7);
     check(!reserve(empty,value) && value==0 && flash.writes==0,"empty journal is not recreated by reserve");

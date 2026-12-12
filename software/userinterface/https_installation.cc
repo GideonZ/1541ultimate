@@ -13,12 +13,35 @@ HttpsInstallationResult install_https_identity(UserInterface *ui,Flash *flash)
         return HttpsInstallationResult::Cancelled;
     if (ui->popup("New unique ID? Install and reboot?",BUTTON_YES | BUTTON_NO)!=BUTTON_YES)
         return HttpsInstallationResult::Cancelled;
-    if (!provider_journal_install_after_boot(*flash,domain)) {
-        ui->popup("Not installed. Check ID and reserved storage.",BUTTON_OK);
-        return HttpsInstallationResult::Unavailable;
+    const char *message;
+    switch (provider_journal_install_after_boot(*flash,domain)) {
+    case JournalInstallStatus::Installed:
+        ui->popup("ID installed. Cold boot required.",BUTTON_OK);
+        return HttpsInstallationResult::Installed;
+    case JournalInstallStatus::InvalidId:
+        message="Use 16 hex digits, not all zero.";
+        break;
+    case JournalInstallStatus::DifferentFlash:
+        message="Flash differs from boot device.";
+        break;
+    case JournalInstallStatus::UnsupportedLayout:
+        message="Unsupported flash layout.";
+        break;
+    case JournalInstallStatus::ReadFailed:
+        message="Cannot read HTTPS slots.";
+        break;
+    case JournalInstallStatus::Occupied:
+        message="HTTPS slots contain data.";
+        break;
+    case JournalInstallStatus::WriteFailed:
+        message="ID write or verification failed.";
+        break;
+    default:
+        message="ID install locked for this boot.";
+        break;
     }
-    ui->popup("Identity installed. Cold boot required.",BUTTON_OK);
-    return HttpsInstallationResult::Installed;
+    ui->popup(message,BUTTON_OK);
+    return HttpsInstallationResult::Unavailable;
 #else
     (void)ui; (void)flash;
     return HttpsInstallationResult::Unavailable;

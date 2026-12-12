@@ -245,7 +245,7 @@ static void native_case(const char *mode) {
     provider_journal_prepare(flash); provider_journal_start_owner(wifi); provider_journal_stop_owner();
     check(!provider_journal_reserved_slot(flash,0) && !provider_journal_reserved_slot(flash,1),"default configuration allocation unchanged");
     check(!flash.reads && !flash.writes && !flash.erases && !creates,"default build has no storage or task effects");
-    check(!provider_https_factory() && !provider_journal_install_after_boot(flash,"123456789abcdef0"),"default build has no factory or operator installer");
+    check(!provider_https_factory() && provider_journal_install_after_boot(flash,"123456789abcdef0")==JournalInstallStatus::Unavailable,"default build has no factory or operator installer");
     unavailable_target();
 #endif
 }
@@ -256,12 +256,15 @@ static void operator_case(const char *mode) {
         failed=!strcmp(mode,"operator-fault"),stopped=!strcmp(mode,"operator-stop"),changed=!strcmp(mode,"operator-changed");
     if (occupied) flash.memory[4096+255]=0;
     if (damaged) { FlashIncarnationJournal seed(flash,0,1,17); check(seed.provision(),"damaged seed"); flash.memory[4096]^=1; }
-    check(!provider_journal_install_after_boot(flash,"123456789abcdef0"),"operator install refused before boot");
+    const bool layout=!strcmp(mode,"operator-layout"), unreadable=!strcmp(mode,"operator-unreadable");
+    if (layout) flash.geometry_fault=4;
+    if (unreadable) { flash.fault=MemoryFlash::Verify; flash.verify=true; }
+    check(provider_journal_install_after_boot(flash,"123456789abcdef0")==JournalInstallStatus::Unavailable,"operator install refused before boot");
     provider_journal_prepare(flash); provider_journal_start_owner(wifi);
     unsigned writes=flash.writes;
     for (const char *bad : {static_cast<const char*>(0),"","0","123456789abcdef","123456789abcdef01","0000000000000000"," 23456789abcdef0","123456789abcdeg0"})
-        check(!provider_journal_install_after_boot(flash,bad) && flash.writes==writes,"invalid fresh-domain input cannot write");
-    check(!provider_journal_install_after_boot(other,"123456789abcdef0") && !other.writes,"foreign flash refused");
+        check(provider_journal_install_after_boot(flash,bad)==JournalInstallStatus::InvalidId && flash.writes==writes,"invalid fresh-domain input cannot write");
+    check(provider_journal_install_after_boot(other,"123456789abcdef0")==JournalInstallStatus::DifferentFlash && !other.writes,"foreign flash refused");
     if (stopped) provider_journal_stop_owner();
     if (changed) flash.memory[4096+4095]=0;
     if (failed) flash.fault=MemoryFlash::Torn;
@@ -274,11 +277,18 @@ static void operator_case(const char *mode) {
     check(install_https_identity(&ui,&flash)==HttpsInstallationResult::Cancelled && flash.writes==writes,"declined confirmation never writes");
     ui.confirmation=BUTTON_YES;
     bool installed=install_https_identity(&ui,&flash)==HttpsInstallationResult::Installed;
-    check(ui.messages.back()==(installed ? "Identity installed. Cold boot required." : "Not installed. Check ID and reserved storage."),"operator receives actual installation result");
-    check(installed==!(occupied||damaged||failed||stopped||changed),"operator install only succeeds on reserved empty boot storage");
+    const char *expected="ID installed. Cold boot required.";
+    if (occupied || damaged || changed) expected="HTTPS slots contain data.";
+    if (failed) expected="ID write or verification failed.";
+    if (stopped) expected="ID install locked for this boot.";
+    if (layout) expected="Unsupported flash layout.";
+    if (unreadable) expected="Cannot read HTTPS slots.";
+    check(ui.messages.back()==expected,"operator receives the specific installation result");
+    check(installed==!(occupied||damaged||failed||stopped||changed||layout||unreadable),"operator install only succeeds on reserved empty boot storage");
+    if (!installed && !failed) check(flash.writes==writes,"failed preflight never writes");
     check(!flash.erases,"operator installer never erases");
     unsigned after=flash.writes; flash.fault=MemoryFlash::None;
-    check(!provider_journal_install_after_boot(flash,"123456789abcdef1") && flash.writes==after,"no overwrite or silent retry");
+    check(provider_journal_install_after_boot(flash,"123456789abcdef1")!=JournalInstallStatus::Installed && flash.writes==after,"no overwrite or silent retry");
     provider_journal_prepare(flash); provider_journal_start_owner(wifi);
     check(!creates && !provider_https_factory()->available(),"successful install cannot activate until cold boot");
     if (installed) {

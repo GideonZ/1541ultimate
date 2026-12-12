@@ -63,7 +63,8 @@ def main():
         run("sources-" + (mode or "normal"), [build / "test_provider_sources"] + ([mode] if mode else []))
     for mode in ("", "install", "existing", "missing", "late", "early", "corrupt", "foreign",
                  "task", "bind", "target", "delayed", "no-tls", "no-identity", "reconnect", "held", "flap", "stale", "operator-install",
-                 "operator-occupied", "operator-damaged", "operator-fault", "operator-stop", "operator-changed"):
+                 "operator-occupied", "operator-damaged", "operator-fault", "operator-stop", "operator-changed",
+                 "operator-layout", "operator-unreadable"):
         run("startup-" + (mode or "normal"), [build / "test_provider_startup"] + ([mode] if mode else []))
     run("startup-disabled", [build / "test_provider_startup_disabled", "disabled"])
     for kind in ("control", "tls"):

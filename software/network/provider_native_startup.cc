@@ -11,7 +11,8 @@ provider_control::JournalStartup& journal_startup() {
     return instance;
 }
 Flash *storage;
-bool configuration_started, owner_attempted, installable;
+bool configuration_started, owner_attempted;
+JournalInstallStatus install_status=JournalInstallStatus::Unavailable;
 ProviderManagerTask *owner;
 alignas(ProviderManagerTask) uint8_t owner_memory[sizeof(ProviderManagerTask)];
 alignas(OwnerHttpProvider) uint8_t provider_memory[sizeof(OwnerHttpProvider)];
@@ -36,26 +37,29 @@ HttpSecureProvider *provider_https_factory()
     static NativeHttpsFactory factory;
     return &factory;
 }
-bool provider_journal_install_after_boot(Flash& flash,const char *hex)
+JournalInstallStatus provider_journal_install_after_boot(Flash& flash,const char *hex)
 {
     // Parse the whole operator-supplied value before consuming the one attempt.
     uint64_t domain=0;
-    if (!hex) return false;
+    if (!hex) return JournalInstallStatus::InvalidId;
     for (unsigned i=0;i<16;++i) {
         unsigned char c=hex[i]; unsigned digit;
         if (c>='0' && c<='9') digit=c-'0';
         else if (c>='a' && c<='f') digit=c-'a'+10;
         else if (c>='A' && c<='F') digit=c-'A'+10;
-        else return false;
+        else return JournalInstallStatus::InvalidId;
         domain=(domain<<4)|digit;
     }
-    if (hex[16] || !domain || !configuration_started || storage!=&flash || owner || !installable) return false;
-    installable=false;
+    if (hex[16] || !domain) return JournalInstallStatus::InvalidId;
+    if (!configuration_started || owner) return JournalInstallStatus::Unavailable;
+    if (storage!=&flash) return JournalInstallStatus::DifferentFlash;
+    if (install_status!=JournalInstallStatus::Ready) return install_status;
+    install_status=JournalInstallStatus::Unavailable;
     journal_startup().disable(); // Never reactivate the failed boot identity.
     unsigned a,b;
-    if (!slots(flash,a,b)) return false;
+    if (!slots(flash,a,b)) return JournalInstallStatus::UnsupportedLayout;
     provider_control::FlashIncarnationJournal journal(flash,a,b,domain);
-    return journal.provision(); // Rechecks every byte; no erase or retry.
+    return journal.provision_checked(); // Rechecks every byte; no erase or retry.
 }
 bool provider_journal_install(Flash& flash,uint64_t domain)
 {
@@ -70,10 +74,15 @@ void provider_journal_prepare(Flash& flash)
     if (configuration_started) return;
     configuration_started=true;
     unsigned a,b;
-    if ((storage && storage!=&flash) || !slots(flash,a,b)) { journal_startup().disable(); return; }
+    if (storage && storage!=&flash) { journal_startup().disable(); return; }
     storage=&flash;
+    if (!slots(flash,a,b)) {
+        journal_startup().disable();
+        install_status=JournalInstallStatus::UnsupportedLayout;
+        return;
+    }
     if (!journal_startup().prepare(flash,a,b))
-        installable=provider_control::FlashIncarnationJournal::erased(flash,a,b);
+        install_status=provider_control::FlashIncarnationJournal::inspect(flash,a,b);
     // No install or repair on ordinary boot. Only initially empty slots may be
     // installed from the UI; occupied slots may have live configuration owners.
 }
@@ -97,12 +106,12 @@ void provider_journal_start_owner(WiFi& wifi)
 }
 void provider_journal_stop_owner()
 {
-    journal_startup().disable(); owner_attempted=true; installable=false;
+    journal_startup().disable(); owner_attempted=true; install_status=JournalInstallStatus::Unavailable;
     if (owner) owner->request_stop();
 }
 #else
 bool provider_journal_install(Flash&,uint64_t) { return false; }
-bool provider_journal_install_after_boot(Flash&,const char*) { return false; }
+JournalInstallStatus provider_journal_install_after_boot(Flash&,const char*) { return JournalInstallStatus::Unavailable; }
 HttpSecureProvider *provider_https_factory() { return 0; }
 void provider_journal_prepare(Flash&) {}
 bool provider_journal_reserved_slot(Flash&,int) { return false; }

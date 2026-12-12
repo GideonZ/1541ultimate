@@ -66,21 +66,35 @@ bool FlashIncarnationJournal::installed_domain(Flash& flash,unsigned a,unsigned 
     if (high==UINT64_MAX || high<=low || high-low!=1) return false;
     domain=domains[0]; return true;
 }
-bool FlashIncarnationJournal::erased(Flash& flash,unsigned a,unsigned b) {
+JournalInstallStatus FlashIncarnationJournal::inspect(Flash& flash,unsigned a,unsigned b) {
     FlashIncarnationJournal probe(flash,a,b,1);
-    unsigned pages[2]; bool ok=probe.geometry(pages);
+    unsigned pages[2];
+    if (!probe.geometry(pages)) return JournalInstallStatus::UnsupportedLayout;
     alignas(uint32_t) uint8_t bytes[256];
-    for (unsigned s=0;ok && s<2;++s) for (unsigned p=0;ok && p<16;++p) {
-        memset(bytes,0,sizeof(bytes)); ok=flash.read_page(pages[s]+p,bytes);
-        for (unsigned b=0;ok && b<256;++b) ok=bytes[b]==0xff;
+    for (unsigned page : pages) {
+        for (unsigned p=0; p<16; ++p) {
+            memset(bytes,0,sizeof(bytes));
+            if (!flash.read_page(page+p,bytes)) return JournalInstallStatus::ReadFailed;
+            for (uint8_t byte : bytes)
+                if (byte!=0xff) return JournalInstallStatus::Occupied;
+        }
     }
-    return ok;
+    return JournalInstallStatus::Ready;
 }
-bool FlashIncarnationJournal::provision() {
-    unsigned pages[2]; bool ok=geometry(pages) && erased(flash_,slots_[0],slots_[1]);
-    if (ok) ok=write(pages[0],0,false) && write(pages[1],1,false);
-    if (!ok) failed_=true;
-    return ok;
+JournalInstallStatus FlashIncarnationJournal::provision_checked() {
+    unsigned pages[2];
+    if (!geometry(pages)) {
+        failed_=true;
+        return JournalInstallStatus::UnsupportedLayout;
+    }
+    JournalInstallStatus status=inspect(flash_,slots_[0],slots_[1]);
+    if (status==JournalInstallStatus::Ready) {
+        if (write(pages[0],0,false) && write(pages[1],1,false))
+            return JournalInstallStatus::Installed;
+        status=JournalInstallStatus::WriteFailed;
+    }
+    failed_=true;
+    return status;
 }
 bool FlashIncarnationJournal::reserve(void *context,uint64_t& result) {
     auto& self=*static_cast<FlashIncarnationJournal*>(context);
