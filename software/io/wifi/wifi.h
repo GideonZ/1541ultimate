@@ -17,6 +17,12 @@
 #include "size_str.h"
 //#include "network_esp32.h"
 #include "wifi_cmd.h"
+#include "timers.h"
+#include "operation_cancellation.h"
+#if U64 == 2
+class ProviderManagerUart;
+namespace provider_session { struct Identity; }
+#endif
 #include "wifi_switch.h"
 
 // This class provides an interface to the WiFi module, to manage and program it
@@ -44,6 +50,8 @@ class WiFi : public Esp32Application
     command_buf_context_t *packets;
     DmaUART *uart;
     NetworkLWIP_WiFi *netstack;
+    static void PollProvider(TimerHandle_t timer);
+    void InvalidateProvider();
 
     WifiState_t state;
     WifiState_t state_before_scan; // the state a scan of the AP list returns to
@@ -114,7 +122,27 @@ public:
     void Init(DmaUART *uart, command_buf_context_t *packets);
     void Start();
     void Terminate();
+
+    // Liveness only. A TLS provider still needs separate security/capability
+    // and cleanup qualification before it may admit a connection.
+    // The provider's state is not in this object (wifi_provider_link.h).
+    bool provider_identified() const;
+    OperationCancellation provider_lifetime() const;
+    bool ReceiveProviderIdentity(command_buf_t *buf);
+    bool ReceiveProviderControl(command_buf_t *buf);
+#if U64 == 2
+    bool BindProviderManager(ProviderManagerUart&); // Static lifetime; qualified source required.
+    bool ProviderTransportReady(); // Application detection and initial RPCs finished.
+    bool ProviderSnapshot(provider_session::Identity&, OperationCancellation&);
+#endif
+    static void ProviderLinkLoss(); // ISR or interrupts masked; signal only.
 };
+
+// The provider link must not add alignment to this object: wifi.cc and network_esp32.cc
+// may lay it out under different #pragma pack, and a 64-bit member then moves the members
+// behind it (see wifi_provider_link.h). With no member needing more than a pointer's
+// alignment, every translation unit sees the same layout.
+static_assert(alignof(WiFi) <= alignof(void *), "WiFi must not hold a member that pack(4) can lay out differently");
 
 err_t wifi_tx_packet(void *driver, void *buffer, int length);
 void wifi_tx_wake_init(DmaUART *uart); // the TX-done wake of wifi_tx_packet, see wifi.cc
