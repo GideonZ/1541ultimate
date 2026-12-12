@@ -7,6 +7,9 @@ the tag list, the security scheme and the response schemas that endpoints share.
 A schema an API_DOC names but this module does not define is a build failure.
 """
 
+import pathlib
+import re
+
 # `targets` is the only thing that decides which calls a product family serves.
 # Each target makefile names the route sources it compiles and the -D flags it
 # compiles them with, and both are read from it rather than restated here. A
@@ -33,7 +36,8 @@ PROFILES = {
     },
 }
 
-API_VERSION = "0.1"
+_ROUTES = pathlib.Path(__file__).resolve().parents[2] / "software/api/routes.cc"
+API_VERSION = re.search(r'#define REST_API_VERSION "(.+)"', _ROUTES.read_text()).group(1)
 
 DESCRIPTION = """\
 Available since release 3.11.
