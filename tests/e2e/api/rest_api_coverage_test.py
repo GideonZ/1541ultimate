@@ -388,6 +388,9 @@ def _configuration_writes_cases() -> list[Case]:
          _config_apply_bad)
 
     def _config_apply_malformed(ctx: Ctx) -> None:
+        reason = ctx.suite.machine.missing_fix(machine_lib.STRICT_REST_JSON)
+        if reason:
+            raise Skip(reason)
         category, item, value = ctx.suite.config_target(ctx)
         valid = json.dumps({category: {item: value}})
         for text in (valid[:-1] + ",}", valid + ",",
