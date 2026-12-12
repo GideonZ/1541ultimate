@@ -203,6 +203,19 @@ REST_MOUSE_INPUT = _fix(
     "machine:input accepts mouse events and reports the mouse's state",
     (C64U,))
 
+# The strict JSON reading of GideonZ/1541ultimate#1193, which the "almost
+# valid" and "1.0 or 1e0" checks of tests/e2e/api/input_test.py and the
+# malformed-body case of tests/e2e/api/rest_api_coverage_test.py assert. The
+# C64 Ultimate lineage still reads a request with the lenient parser and
+# accepts `1abc` as 1. machine:input is served by the input machine, so a
+# cartridge target reports its computer's gap; /v1/configs is served by the
+# device under test. Delete once the C64 Ultimate carries it.
+STRICT_REST_JSON = _fix(
+    "strict-rest-json",
+    "a REST request body that is not exactly valid JSON, or holds a value of "
+    "the wrong type, is refused with HTTP 400",
+    (C64U,))
+
 # UCI_COMPLETES_AN_REU_COMMAND (issue #740) is closed: measured on an
 # Ultimate II+L on c8b7551a, uci_targets_test passes all 37 checks ungated.
 

@@ -61,7 +61,7 @@ JSON *parse_json_text(const char *text, int &tokens)
     char *copy = new char[length + 1];
     memcpy(copy, text, length + 1);
     JSON *root = NULL;
-    tokens = convert_text_to_json_objects(copy, length, 1024, &root);
+    tokens = convert_text_to_json_objects(copy, length, 1024, &root, JSON_VALID_ONLY | JSON_EXACT_INTEGERS);
     delete[] copy;
     return root;
 }
