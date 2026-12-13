@@ -294,6 +294,7 @@ e2e:
   cfg-unknown-items                 .      .      x      x      x
   cfg-whitespace                    .      .      x      x      x
   comal80-cartridge                 .      .      x      x      x
+  cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
   d81-track-bounds                  .      x      x      x      x
   deferred-machine-actions          .      .      x      x      x
@@ -404,8 +405,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     94    116    116
-  suite runs                       16     38     94    232    348
+  suites                           16     38     95    117    117
+  suite runs                       16     38     95    234    351
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
