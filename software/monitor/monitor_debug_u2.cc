@@ -22,8 +22,8 @@ class U2DebugSession : public BrkDebugSession
 {
     // A contextless launch installs $0314-$03FB atomically: the KERNAL vectors,
     // debugger stub area, and a 14-byte launcher at $0340. The launcher runs
-    // into the NMI capture scratch above it, which is idle because there is no
-    // parked operation or captured register context.
+    // past the instruction trampoline, which is idle because there is no parked
+    // operation or captured register context.
     enum {
         CONTEXTLESS_RELOAD_START = 0x0314,
         CONTEXTLESS_RELOAD_END = 0x03FB,
@@ -121,8 +121,7 @@ protected:
     {
         // Machine is free-running from its pre-freeze PC; stop/un-stop it with
         // NMI asserted so it observes the edge on resume and vectors through
-        // the nmi_redirect_to() trampoline. Same mechanism carries
-        // capture_cpu_port_via_nmi() on U2+L/C64U.
+        // the nmi_redirect_to() trampoline.
         bool stopped_it = machine->begin_stopped_session();
         machine->end_stopped_session_nmi(stopped_it);
     }
@@ -208,9 +207,8 @@ protected:
         // that copy has to name the launcher too: measured on a U2+L in a C64
         // Ultimate, a $01=$35 program launched through the soft vector alone
         // took the NMI to whatever the RAM held and stopped at a stray BRK
-        // there, never at the breakpoint. Both vectors are patched, the way
-        // C64::capture_cpu_port_via_nmi() does, because which one is live is
-        // exactly what a stale port reading would get wrong.
+        // there, never at the breakpoint. Both vectors are patched, because which
+        // one is live depends on a port the cartridge cannot read.
         install_hard_nmi_vector_to(CONTEXTLESS_LAUNCHER);
         machine->end_stopped_session_nmi(true);
         return true;

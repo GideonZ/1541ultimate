@@ -272,14 +272,6 @@ extern "C" bool machine_monitor_request_global_reset_cancel(void)
     return true;
 }
 
-extern "C" bool machine_monitor_debug_has_captured_cpu_port(void)
-{
-    if (!active_reset_monitor) {
-        return false;
-    }
-    return active_reset_monitor->debug_observed_cpu_port_held();
-}
-
 extern "C" bool machine_monitor_global_reset_sees_debug_session(void)
 {
     if (!active_reset_monitor) {

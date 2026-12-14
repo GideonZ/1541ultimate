@@ -228,11 +228,6 @@ C64::C64()
     keyboardScanAllowed = false;
     dmaModeWindow = 0;
     nmi_on_resume = false;
-    cpu_port_captured = false;
-    captured_cpu_port = 0;
-    captured_cpu_ddr = 0;
-    cpu_port_capture_unavailable = false;
-    cpu_port_capture_failures = 0;
     frozen_mode = MODE_NORMAL;
     backupIsValid = false;
     frozen_cia2_porta_changed = false;
@@ -726,13 +721,6 @@ void C64::end_stopped_session_nmi(bool stopped_it)
 
 void C64::reset(void)
 {
-    // The 6510 comes out of reset with its port back at the default, so the
-    // last capture stops describing the machine.
-    invalidate_captured_cpu_port();
-    // Give the capture a fresh start too, or one bad run (mid-reset, a stuck
-    // interrupt handler) permanently disables the banking display.
-    cpu_port_capture_unavailable = false;
-    cpu_port_capture_failures = 0;
 #if U64
     // Heal any debug BRK patch left in the volatile FPGA ROM image before the CPU
     // starts executing reset/boot code. A cold device boot reloads the configured
@@ -1168,138 +1156,6 @@ void C64::init_io(void)
     //VIC_REG(48) = 252;
 }
 
-// Sits in the gap the debugger's cassette-buffer map leaves between its
-// instruction trampoline ($0340-$0344) and its handler ($035D). The bytes are
-// saved and put back, so the interrupted program keeps whatever it had there.
-#define NMI_CAP_STUB   0x0345
-#define NMI_CAP_PORT   0x0357
-#define NMI_CAP_DDR    0x0358
-#define NMI_CAP_DONE   0x0359
-#define NMI_CAP_STUB_LEN 18
-
-bool C64::capture_cpu_port_via_nmi(void)
-{
-    // Dropped first, so a refusal can never leave the previous freeze's value
-    // on display for this one.
-    // A refusal must leave any existing reading alone: this is also called
-    // opportunistically when the monitor opens, and by then the machine is
-    // usually already frozen -- with a reading taken as it froze. Dropping it
-    // here would throw away the only value there is. A fresh freeze drops the
-    // previous one itself, before calling, so a refusal there still cannot put
-    // the last freeze's banking on this one's footer.
-    if (cpu_port_capture_unavailable || isFrozen || !phi2_present()) {
-        printf("CAP: skip unavail=%d frozen=%d phi2=%d\n",
-               cpu_port_capture_unavailable, isFrozen, phi2_present());
-        return false;
-    }
-    cpu_port_captured = false;
-
-    // The debugger's BRK capture reads the port off the 6510 and is exact, so
-    // once it holds one there is nothing here to add. Skipping then keeps the
-    // NMI round trip out of every step's refreeze.
-    if (machine_monitor_debug_has_captured_cpu_port &&
-        machine_monitor_debug_has_captured_cpu_port()) {
-        printf("CAP: skip brk-held\n");
-        return false;
-    }
-
-    // Both NMI vectors ($0318 RAM, $FFFA ROM) are patched, avoiding a banking
-    // guess: which one is live depends on KERNAL mapping, which can't be read
-    // reliably here since the DMA-visible $00/$01 mirror only refreshes at reset.
-    static const uint16_t vectors[2] = { 0x0318, 0xFFFA };
-
-    const uint8_t stub[NMI_CAP_STUB_LEN] = {
-        0x48,                                       // PHA
-        0xA5, 0x01,                                 // LDA $01
-        0x8D, NMI_CAP_PORT & 0xFF, NMI_CAP_PORT >> 8,
-        0xA5, 0x00,                                 // LDA $00
-        0x8D, NMI_CAP_DDR & 0xFF, NMI_CAP_DDR >> 8,
-        0xA9, 0x5A,                                 // LDA #$5A
-        0x8D, NMI_CAP_DONE & 0xFF, NMI_CAP_DONE >> 8,
-        0x68,                                       // PLA
-        0x40                                        // RTI
-    };
-
-    // freeze() latches frozen_mode from C64_MODE straight after this returns,
-    // and end_stopped_session_nmi() leaves MODE_NORMAL behind, so the mode has
-    // to be put back or every later frozen DMA access restores the wrong one.
-    const uint8_t entry_mode = C64_MODE;
-    bool stopped_it = begin_stopped_session();
-    if (!stopped_it) {
-        // Someone else already holds the machine stopped; must check before the
-        // first write, or a stub/vector written here would leak into the
-        // interrupted program since the restore below is skipped on this path.
-        end_stopped_session(stopped_it);
-        C64_MODE = entry_mode;
-        printf("CAP: skip already-stopped\n");
-        return false;
-    }
-
-    uint8_t saved_vector[2][2];
-    for (int v = 0; v < 2; v++) {
-        saved_vector[v][0] = peek(vectors[v]);
-        saved_vector[v][1] = peek((uint16_t)(vectors[v] + 1));
-    }
-    uint8_t saved[NMI_CAP_STUB_LEN];
-    for (int i = 0; i < NMI_CAP_STUB_LEN; i++) {
-        saved[i] = peek((uint16_t)(NMI_CAP_STUB + i));
-    }
-    uint8_t saved_results[3] = { peek(NMI_CAP_PORT), peek(NMI_CAP_DDR), peek(NMI_CAP_DONE) };
-
-    for (int i = 0; i < NMI_CAP_STUB_LEN; i++) {
-        poke((uint16_t)(NMI_CAP_STUB + i), stub[i]);
-    }
-    // The done flag is the last thing the stub writes, so a changed value is
-    // proof the whole stub ran rather than that the bytes merely landed.
-    poke(NMI_CAP_DONE, 0x00);
-    poke(NMI_CAP_PORT, 0x00);
-    poke(NMI_CAP_DDR, 0x00);
-    for (int v = 0; v < 2; v++) {
-        poke(vectors[v], NMI_CAP_STUB & 0xFF);
-        poke((uint16_t)(vectors[v] + 1), NMI_CAP_STUB >> 8);
-    }
-    end_stopped_session_nmi(stopped_it);
-
-    // The stub is a handful of instructions, so one short wait covers it. Do NOT
-    // poll: peek() on a running machine stops and resumes it for every access,
-    // and stop() waits for a bad line, so a polling loop costs tens of
-    // milliseconds per iteration and blanks the picture for as long as it runs.
-    wait_10us(400);                                 // 4 ms
-
-    bool stopped_again = begin_stopped_session();
-    const bool ran = (peek(NMI_CAP_DONE) == 0x5A);
-    if (ran) {
-        captured_cpu_port = peek(NMI_CAP_PORT);
-        captured_cpu_ddr = peek(NMI_CAP_DDR);
-        cpu_port_captured = true;
-        cpu_port_capture_failures = 0;
-        printf("CAP: ok port=%02X ddr=%02X\n", captured_cpu_port, captured_cpu_ddr);
-    } else if (printf("CAP: stub did not run (fail %d)\n",
-                      cpu_port_capture_failures + 1),
-               ++cpu_port_capture_failures >= CPU_PORT_CAPTURE_MAX_FAILURES) {
-        // A host that never delivers the cartridge NMI never will; stop paying
-        // the wait. Requires repeated misses, since interrupts-masked code can
-        // legitimately defer the NMI past a single wait.
-        cpu_port_capture_unavailable = true;
-        printf("C64: cartridge NMI did not reach the 6510 in %d attempts; "
-               "the CPU port cannot be captured on this host\n",
-               CPU_PORT_CAPTURE_MAX_FAILURES);
-    }
-    for (int v = 0; v < 2; v++) {
-        poke(vectors[v], saved_vector[v][0]);
-        poke((uint16_t)(vectors[v] + 1), saved_vector[v][1]);
-    }
-    for (int i = 0; i < NMI_CAP_STUB_LEN; i++) {
-        poke((uint16_t)(NMI_CAP_STUB + i), saved[i]);
-    }
-    poke(NMI_CAP_PORT, saved_results[0]);
-    poke(NMI_CAP_DDR, saved_results[1]);
-    poke(NMI_CAP_DONE, saved_results[2]);
-    end_stopped_session(stopped_again);
-    C64_MODE = entry_mode;
-    return ran;
-}
-
 void C64::freeze(void)
 {
     lock_ownership();
@@ -1320,17 +1176,6 @@ void C64::freeze_locked(void)
     // with backupIsValid by unfreeze() (see the desync note there).
     if (isFrozen)
         return;
-
-#if !U64 && defined(MACHINE_MONITOR)
-    // The machine code monitor's banking display is the only reader of this,
-    // and only on a backend that cannot read the 6510 port directly. On the
-    // U64 it would cost a stop/NMI/restore round trip and could swallow an NMI
-    // edge meant for the interrupted program; in a build without the monitor
-    // nothing ever asks for the answer. Dropped first, so this freeze shows
-    // its own banking or none, never the previous freeze's.
-    invalidate_captured_cpu_port();
-    capture_cpu_port_via_nmi();
-#endif
 
     frozen_mode = C64_MODE;
     stop(true);
@@ -1491,11 +1336,6 @@ void C64::unfreeze_locked()
 
     if (!phi2_present())
         return;
-
-    // The captured 6510 port describes a halted CPU. From here the program runs
-    // again and can rewrite $01, so the reading stops being a fact about the
-    // machine. The next freeze takes a new one.
-    invalidate_captured_cpu_port();
 
     // Only restore when a valid backup exists. isFrozen and backupIsValid can
     // desync if a reset path (machine:reset -> MENU_C64_RESET calls unfreeze()
