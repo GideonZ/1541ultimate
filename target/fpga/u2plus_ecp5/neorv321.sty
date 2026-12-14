@@ -131,7 +131,11 @@
     <Property name="PROP_PAR_RunParWithTrce" value="False" time="0"/>
     <Property name="PROP_PAR_RunTimeReduction" value="True" time="0"/>
     <Property name="PROP_PAR_SaveBestRsltParDes" value="3" time="0"/>
-    <Property name="PROP_PAR_StopZero" value="False" time="0"/>
+    <!-- StopZero: PAR stops after the first seed that meets setup, so up to PROP_PAR_PlcIterParDes
+         seeds run only when they are needed. It ignores hold: if TRACE then fails the build on
+         hold, rebuilding the same commit gives the same result. Change the first seed,
+         PROP_PAR_PlcStCostTblParDes, or set StopZero back to False. -->
+    <Property name="PROP_PAR_StopZero" value="True" time="0"/>
     <Property name="PROP_PAR_parHold" value="On" time="0"/>
     <Property name="PROP_PAR_parPathBased" value="On" time="0"/>
     <Property name="PROP_PRE_CmdLineArgs" value="" time="0"/>
