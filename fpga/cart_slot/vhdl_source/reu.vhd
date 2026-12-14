@@ -15,7 +15,7 @@ entity reu is
 generic (
     g_ram_tag       : std_logic_vector(7 downto 0) := X"10";
     g_extended      : boolean := true;
-    g_no_dma_delay  : boolean := false;
+    g_no_dma_delay  : boolean := true;
     g_ram_base      : unsigned(27 downto 0) := X"1000000" ); -- second (=upper 16M)
 port (
     clock           : in  std_logic;
