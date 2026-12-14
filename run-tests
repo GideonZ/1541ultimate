@@ -683,6 +683,12 @@ SUITES: Sequence[Suite] = (
     # It reads the streams without taking them, so it runs under --record too.
     Suite("e2e", "freezer-audio", "tests/e2e/io/c64/freezer_audio_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+    # A CPU write to $00 or $01 stores the byte the VIC-II fetched in the RAM
+    # underneath (#1168), which the copy protection in #1098 checks. The suite
+    # makes everything the VIC-II fetches one marker, and reads the two cells
+    # by DMA. The behaviour is the FPGA core's.
+    Suite("e2e", "cpu-port-ram-write", "tests/e2e/io/c64/cpu_port_ram_write_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # A SID tune that reaches the last page of memory has to play with its
     # memory intact. Its end is $10000 when its last byte is $FFFF, which the
     # 16-bit end address cannot hold. Three synthetic PSIDs, the first ending

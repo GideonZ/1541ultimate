@@ -324,6 +324,16 @@ MAGIC_DESK_PLUS_MAPPER = _fix(
     "store through the $DF00 window, rather than behaving as a plain Magic Desk",
     (U64, U2, C64U))
 
+# What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
+# FPGA core rather than in the firmware. Measured by the reporter on a C64
+# Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge
+# target reports its computer's gap. Delete once the C64 Ultimate carries it.
+CPU_PORT_WRITE_REACHES_RAM = _fix(
+    "cpu-port-write-reaches-ram",
+    "a CPU write to $00 or $01 stores the byte the VIC-II fetched in that "
+    "cycle in the RAM underneath",
+    (C64U,))
+
 # Every fix at once, for a sweep that asks whether the lagging line has caught
 # up rather than about one behaviour.
 ASSUME_ALL = "all"
