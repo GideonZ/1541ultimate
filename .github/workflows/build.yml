@@ -336,16 +336,25 @@ jobs:
             doc/api/rest_api_openapi_u2.yaml
             doc/api/rest_api_openapi_u64.yaml
 
+      - name: Copy U2+L factory files
+        run: |
+          mkdir -p u2pl && \
+          cp software/wifi/raw_c3/build/bootloader/bootloader.bin u2pl && \
+          cp software/wifi/raw_c3/build/partition_table/partition-table.bin u2pl && \
+          cp software/wifi/raw_c3/build/bridge.bin u2pl && \
+          cp target/u2plus_L/riscv/ultimate/result/ultimate.app u2pl && \
+          cp target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit u2pl
+
       - name: Upload Factory Artifacts U2+L
         uses: actions/upload-artifact@v7
         with:
           name: factory_package_u2pl_${{ env.GIT_VERSION }}
           path: |
-            software/wifi/raw_c3/build/bootloader/bootloader.bin
-            software/wifi/raw_c3/build/partition_table/partition-table.bin
-            software/wifi/raw_c3/build/bridge.bin
-            target/u2plus_L/riscv/ultimate/result/ultimate.app
-            target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit
+            u2pl/bootloader.bin
+            u2pl/partition-table.bin
+            u2pl/bridge.bin
+            u2pl/ultimate.app
+            u2pl/u2p_ecp5_impl1.bit
 
       - name: Upload Factory Artifacts U64II
         uses: actions/upload-artifact@v7
