@@ -94,7 +94,6 @@ public:
     virtual void set_frozen(bool) { }
     virtual bool supports_cpu_banking(void) const { return true; }
     virtual bool live_cpu_port_known(void) const { return supports_cpu_banking(); }
-    virtual bool has_debug_observed_cpu_port(void) const { return false; }
     virtual bool supports_vic_bank(void) const { return true; }
     virtual bool supports_go(void) const { return true; }
     virtual DebugSession *create_debug_session(void) { return 0; }

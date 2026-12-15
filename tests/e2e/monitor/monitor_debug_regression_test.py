@@ -310,10 +310,6 @@ SPLIT_FOCUS_SCOPES: tuple[tuple[str, str], ...] = (
      "Five CPU-port states resolved to their visible sources, including the "
      "CPU0/CPU4 pair that expose the same map and so prove CHAREN itself was "
      "captured rather than inferred from the ROM signatures."),
-    ("entry-footer",
-     "Six CPU-port states x four VIC banks, asserted on the monitor's first "
-     "frame. A footer that is only correct after a step is a footer that "
-     "reported the debugger's banking instead of the program's."),
 )
 
 # What this gate does not cover, so a reader is never left inferring it from

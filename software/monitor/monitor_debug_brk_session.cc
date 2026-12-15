@@ -33,7 +33,6 @@ static const uint16_t SPIN_OPERAND_HI = 0x0389;
 static const uint16_t TRAMPOLINE_ADDR = 0x038A;
 static const uint16_t NMI_TRAMPOLINE_ADDR = 0x03B0;
 // Low-RAM scratch for a copied instruction plus trailing trap.
-// $0345-$0359 is C64::capture_cpu_port_via_nmi()'s stub and results.
 static const uint16_t INSN_TRAMPOLINE_ADDR = 0x0340;
 static const uint16_t HARD_BRK_STUB_ADDR = 0x03C8;
 static const uint16_t HARD_BRK_ORIG_VECTOR_LO = 0x03EE;
