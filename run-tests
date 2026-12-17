@@ -547,6 +547,9 @@ SUITES: Sequence[Suite] = (
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
     Suite("e2e", "assembly64", "tests/e2e/io/c64/assembly64_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@", profile=profiles.QUICK),
+    # Runs the Albert Jumpman Junior disk through Mount & Run and reopens a different PRG.
+    Suite("e2e", "assembly64-jumpman-reload", "tests/e2e/io/c64/assembly64_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@ --test jumpman-reload", manual=True),
     # Measures the keystroke injection every other suite depends on: a lost key
     # fails whichever check was typing at the time and names no rate, so this
     # names one. One batch of the largest size the input API accepts, which is
