@@ -156,11 +156,11 @@ jobs:
           -v /opt/build-tools:/mnt/build-tools:ro \
           -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -B -C target/pc/linux/test_http_target test-body-removal test-connect-cleanup test-response-completion test-response-boundaries test-response-cleanup test-bodyless-responses test-slow-server test-uci-worker && make -B -C target/pc/linux/test_assembly test"
 
-      - name: Test Ethernet Transmit Framing
+      - name: Test Networking and WiFi
         run: |
           docker run --rm \
           -v /opt/build-tools:/mnt/build-tools:ro \
-          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/io/network/tests"
+          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/io/network/tests && make -C software/io/wifi/tests"
 
       - name: Test Printer Spool
         run: |
