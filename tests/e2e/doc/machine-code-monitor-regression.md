@@ -242,6 +242,12 @@ result. What the selection cuts is how many transports a mode is repeated on.
 | `ram-rur-rom-ram:overlay` | 2 | Twelve boundary crossings in one session - RAM into RAM-under-ROM and back, then into visible ROM and back, twice. The worst intersection in the recorded history. |
 | `ram-rur-rom-ram:freeze` | 2 | The same crossings with the freezer owning the machine, so each crossing also crosses an unfreeze/refreeze pair. |
 
+The overlay cells need an HDMI display on the device. Without one the firmware
+opens the freeze UI for `Overlay on HDMI`, and the overlay cells then test the
+freeze path. The gate measures this before the first cell and reports the check
+"The overlay cells run on the HDMI overlay" as skipped. A change to the overlay
+path needs a run in which that check is `OK`.
+
 ### Semantic groups, Telnet
 
 The gate runs these groups over Telnet, which leaves the C64 running while the
