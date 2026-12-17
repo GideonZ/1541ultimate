@@ -103,6 +103,7 @@ Monitor behaviour:
 
 Interaction contract:
 
+- the menu opens and takes keys after `G` in the debugger closed it
 - the Load file picker ignores `C=+O`, `C=+R` and `C=+I`
 - Save creates, and Load opens, a file under the whole of a long name
 - answering No to Save's overwrite question keeps the file and raises no popup
