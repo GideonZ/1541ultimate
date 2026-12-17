@@ -155,6 +155,7 @@ public:
     FRESULT mount(const char *path, const char *filename);
     void unmount(void);
     bool is_mounted(void) { return drive.file != NULL; }
+    void describe_drive(char *buf);
     const char *mounted_name(void) { return drive.name.c_str(); }
     void set_startup_image(const char *fullpath);
 

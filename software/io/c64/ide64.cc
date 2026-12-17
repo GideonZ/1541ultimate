@@ -356,11 +356,13 @@ void Ide64 :: set_command_block(uint32_t lba)
 // Returns false if the command must not be completed (reset or abort).
 bool Ide64 :: wait_startup_image(void)
 {
+    FRESULT fres = FR_OK;
     for (int i = 0; (i < 60) && startup_pending && !drive.file; i++) {
         File *f = NULL;
         bool readonly = false;
         const char *name = cfg->get_string(CFG_IDE64_IMAGE);
-        if (open_image(name, &f, readonly) == FR_OK) {
+        fres = open_image(name, &f, readonly);
+        if (fres == FR_OK) {
             attach_locked(f, name, readonly);
             break;
         }
@@ -372,6 +374,13 @@ bool Ide64 :: wait_startup_image(void)
             return false;
         }
         vTaskDelay(configTICK_RATE_HZ / 2);
+    }
+    if (startup_pending && !drive.file) {
+        // Give up now: otherwise every following IDEDOS command waits another 30 s
+        startup_pending = false;
+        present_mask &= ~0x01;
+        printf("IDE64: startup image %s could not be opened (error %d), drive removed\n",
+               cfg->get_string(CFG_IDE64_IMAGE), fres);
     }
     return true;
 }
@@ -703,6 +712,14 @@ void Ide64 :: attach_locked(File *f, const char *fullpath, bool readonly)
 
     printf("IDE64: mounted %s (%u sectors, CHS %u/%u/%u%s)\n", fullpath, drive.size,
            drive.cylinders, drive.heads, drive.sectors, readonly ? ", read only" : "");
+}
+
+// For the mount popup; buf must hold 128 bytes. Lines fit a 40 column screen.
+void Ide64 :: describe_drive(char *buf)
+{
+    sprintf(buf, "IDE64 drive: %u sectors (%u MB)\nCHS %u/%u/%u, %s\nReset the C64 so IDEDOS finds it.",
+            drive.size, drive.size >> 11, drive.cylinders, drive.heads, drive.sectors,
+            drive.readonly ? "read only" : "read/write");
 }
 
 // filename may be NULL, then path is the full path name

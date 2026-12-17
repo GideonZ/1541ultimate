@@ -72,5 +72,10 @@ SubsysResultCode_e FileTypeIDE64 :: execute_st(SubsysCommand *cmd)
         full += cmd->filename.c_str();
         ide->set_startup_image(full.c_str());
     }
+    if (cmd->user_interface) {
+        char msg[128];
+        ide->describe_drive(msg);
+        cmd->user_interface->popup(msg, BUTTON_OK);
+    }
     return SSRET_OK;
 }
