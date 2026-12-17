@@ -12,6 +12,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "browser_fixture.h"
+#include "assembly_entry.h"
 
 namespace fs = std::filesystem;
 extern "C" void outbyte(int c) { fputc(c, stdout); }
@@ -293,6 +295,27 @@ static void test_complete_bodies(HostStorage &storage)
     storage.clear();
 }
 
+static void test_disk_listing_reload()
+{
+    BrowsableQueryResult result;
+    JSON_Object disk;
+    disk.add("path", "fixture.d64");
+    BrowsableDirEntryAssembly entry(&result, &disk, "fixture", 0);
+    Browsable &node = entry;
+    int error = -1;
+    auto *items = node.getSubItems(error);
+    check(error == 0 && items->get_elements() == 1 &&
+          strcmp((*items)[0]->getName(), "FIRST.PRG") == 0, "initial A64 disk listing");
+
+    // The browser invalidates its current node through Browsable during a reload.
+    result.program = "SECOND.PRG";
+    node.killChildren();
+    check(items->get_elements() == 0, "A64 reload discards the wrapped listing");
+    items = node.getSubItems(error);
+    check(error == 0 && items->get_elements() == 1 &&
+          strcmp((*items)[0]->getName(), "SECOND.PRG") == 0, "A64 reload reads the current listing");
+}
+
 int main()
 {
     HostStorage storage;
@@ -300,12 +323,13 @@ int main()
     Node_DirectFS *node = new Node_DirectFS(&storage, "Temp", AM_DIR);
     fm->set_temp_auto_cleanup_enabled(false);
     fm->add_root_entry(node);
+    test_disk_listing_reload();
     test_json();
     test_json_until_close();
     test_cache(storage);
     test_complete_bodies(storage);
     fm->remove_root_entry(node);
     delete node;
-    printf("Assembly completion: %d checks, %d failures\n", checks, failures);
+    printf("Assembly regression: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
