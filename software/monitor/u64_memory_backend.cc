@@ -244,9 +244,8 @@ void U64MemoryBackend :: read_block(uint16_t address, uint8_t *dst, uint16_t len
 uint8_t U64MemoryBackend :: get_live_cpu_port(void)
 {
     // Live cpu_port priority: (1) the port captured at the last debug stop;
-    // (2) when frozen, the monitor's view bank (6510 halted, no live fetch,
-    // so a DMA $01 read adds nothing); (3) else a live $00/$01 DMA read,
-    // which also settles the visible-ROM fetch path before a step's BRK.
+    // (2) when frozen, the monitor's view bank (the freezer's own map is in
+    // place); (3) else the bank the C64's memory map shows.
     if (observed_live_cpu_port_valid) {
         return observed_live_cpu_port & 0x07;
     }

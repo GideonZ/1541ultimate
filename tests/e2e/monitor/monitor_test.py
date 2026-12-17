@@ -4774,6 +4774,38 @@ def run_program_vic_bank_test(context: MonitorContext) -> None:
         session.enter_monitor()
 
 
+def run_program_cpu_bank_test(context: MonitorContext) -> None:
+    """The footer names the CPU bank a running program selects, as it changes."""
+    if context.is_u2:
+        check_skip("a cartridge knows the bank only once the debugger has stopped the program")
+        return
+    if context.frozen:
+        check_skip("no program runs while the menu holds the machine")
+        return
+    session = context.session
+    address, request = 0x1000, 0x1010
+    # SEI; loop: LDA request; STA $01; JMP loop. Writing $01 all the time keeps
+    # the VIC-II's bytes coming into the RAM under the port.
+    program = bytes((0x78, 0xAD, request & 0xFF, request >> 8, 0x85, 0x01,
+                     0x4C, (address + 1) & 0xFF, address >> 8))
+    try:
+        write_rest_memory_confirmed(context.rest_host, request, b"\x37")
+        write_rest_memory_confirmed(context.rest_host, address, program)
+        session.goto_run(f"{address:04X}")
+        # Bank 0 maps the same memory as bank 4 and is shown as 4.
+        for bank in (7, 6, 5, 4, 3, 2, 1, 7):
+            write_rest_memory_confirmed(context.rest_host, request, bytes((0x30 | bank,)))
+            for _ in range(5):
+                screen = session.goto(f"{address:04X}")
+                live = re.search(r"(?:CPU|C(?=[0-7]O))([0-7])", screen.line(find_status_line(screen)))
+                if live is None or int(live.group(1)) != bank:
+                    raise Failure(f"the program selected bank {bank}, the footer shows "
+                                  f"{screen.line(find_status_line(screen))!r}")
+    finally:
+        reset_rest_machine(context.control, None)
+        ensure_monitor_open(session)
+
+
 # Checks that --test runs on their own; the full run includes them too.
 SELECTABLE_CHECKS: dict[str, tuple[str, Callable[[MonitorContext], None]]] = {
     "picker-shortcuts": ("the file picker ignores C=+O, C=+R and C=+I",
@@ -4786,6 +4818,8 @@ SELECTABLE_CHECKS: dict[str, tuple[str, Callable[[MonitorContext], None]]] = {
                            run_overwrite_declined_test),
     "program-vic-bank": ("the footer shows the running program's VIC bank",
                          run_program_vic_bank_test),
+    "program-cpu-bank": ("the footer shows the running program's CPU bank",
+                         run_program_cpu_bank_test),
 }
 
 
