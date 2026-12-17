@@ -179,6 +179,10 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/bootrom_32k.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/bootrom_pkg_u2_loader.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/rvlite_wrapper.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata_pkg.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_usb.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_rtc.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_registers.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/slot_timing.vhd \
