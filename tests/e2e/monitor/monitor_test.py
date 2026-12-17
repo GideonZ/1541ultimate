@@ -26,6 +26,7 @@ import pacing
 import rest as rest_lib
 import machine as machine_lib  # noqa: E402
 import targets
+import wait as wait_lib
 from api import UltimateApi
 from av_stream import AvStreamCapture, assert_frames_differ, assert_not_black, video_frames
 from report import Failure, check, check_skip, detail, format_exception, section, suite_fail, suite_ok, warn
@@ -4573,6 +4574,44 @@ class MonitorContext:
     password: str | None = None
 
 
+def run_menu_after_debug_go_test(context: MonitorContext) -> None:
+    """The menu takes keys after the debugger's G closed it and let a program run."""
+    if context.mode == MODE_TELNET:
+        check_skip("G in the debugger closes the device's own menu, not a Telnet session")
+        return
+    session = context.session
+    address, counter = 0xC000, 0xC010
+    # loop: INC counter; JMP loop
+    program = bytes((0xEE, counter & 0xFF, counter >> 8,
+                     0x4C, address & 0xFF, address >> 8))
+
+    def menu_closed() -> bool:
+        return not UltimateApi(context.device_host, context.password,
+                               REST_TIMEOUT_SECONDS).machine.menu_open()
+
+    try:
+        write_rest_memory_confirmed(context.rest_host, address, program)
+        session.goto(f"{address:04X}")
+        ensure_view(session, "ASM ")
+        session.send_char("D")
+        screen = wait_until(session, lambda snapshot: "Dbg" in snapshot.text())
+        if "Dbg" not in screen.text():
+            raise Failure(f"the debugger did not start\n{screen.text()}")
+        try:
+            session.send_char("G")
+        except Failure:
+            # The key closes the menu, so there is no screen left to read.
+            pass
+        wait_lib.wait_until(menu_closed, "G in the debugger to close the menu", timeout=5.0)
+        session.enter_monitor()
+        screen = session.goto("E000")
+        if "Dbg" in screen.text():
+            raise Failure(f"the ended debugger session is still shown\n{screen.text()}")
+    finally:
+        reset_rest_machine(context.control, None)
+        ensure_monitor_open(session)
+
+
 def run_file_picker_shortcut_test(context: MonitorContext) -> None:
     """The Load file picker ignores C=+O, C=+R and C=+I.
 
@@ -4776,6 +4815,8 @@ def run_program_vic_bank_test(context: MonitorContext) -> None:
 
 # Checks that --test runs on their own; the full run includes them too.
 SELECTABLE_CHECKS: dict[str, tuple[str, Callable[[MonitorContext], None]]] = {
+    "menu-after-debug-go": ("the menu takes keys after G in the debugger",
+                            run_menu_after_debug_go_test),
     "picker-shortcuts": ("the file picker ignores C=+O, C=+R and C=+I",
                          run_file_picker_shortcut_test),
     "long-save-name": ("Save keeps the whole of a long file name",

@@ -252,6 +252,11 @@ void UserInterface :: run_machine_monitor(MemoryBackend *backend)
 #endif
         }
     } while (reopen_after_reset && host->exists());
+    // run_once() rebuilds the windows only for a host that is not permanent. On
+    // the HDMI overlay the menu would come back without a browser to take keys.
+    if (torn_down_host && host->exists() && host->is_permanent()) {
+        appear();
+    }
 }
 
 extern "C" bool machine_monitor_request_global_reset_cancel(void)
