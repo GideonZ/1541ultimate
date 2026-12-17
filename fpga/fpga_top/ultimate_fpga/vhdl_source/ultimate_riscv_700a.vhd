@@ -12,7 +12,8 @@ generic (
     g_acia          : boolean := true;
     g_eeprom        : boolean := true;
     g_audio         : boolean := true;
-    g_dual_drive    : boolean := false );
+    g_dual_drive    : boolean := false;
+    g_ide64         : boolean := false );
 port (
     CLOCK       : in    std_logic;
     
@@ -242,7 +243,8 @@ begin
         g_sdcard        => true,
         g_eeprom        => g_eeprom,
         g_sampler       => g_audio,
-        g_acia          => g_acia )
+        g_acia          => g_acia,
+        g_ide64         => g_ide64 )
     port map (
         -- globals
         sys_clock   => sys_clock,

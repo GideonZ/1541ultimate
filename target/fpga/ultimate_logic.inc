@@ -130,6 +130,10 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/vhdl_source/mem32k.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/vhdl_source/mem16k.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/vhdl_source/mem4k.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata_pkg.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_usb.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_rtc.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_registers.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/slot_timing.vhd \
