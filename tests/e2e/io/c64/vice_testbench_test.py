@@ -26,9 +26,20 @@ one block of it by path, and runs every `exitcode` entry: set the register to a
 value no program reports, start the program, wait until the register changes.
 The time allowed is the cycle count the list gives.
 
+An entry of the list can ask for more than the program: a RAM expansion of a
+given size, the older or the newer SID, an NTSC machine, a disk image in drive
+8. The suite sets the machine up for each program accordingly, and to a PAL C64
+at 1 MHz without a RAM expansion where the entry asks for nothing. A program
+whose entry asks for something this machine cannot be set to is skipped, with
+the reason. An entry can also say that the program is expected to fail or to
+report nothing, and then that is what counts as a pass.
+
 Block `lorenz` is the C64 Emulator Test Suite by Wolfgang Lorenz, public domain:
 the 6510's instructions including the undocumented ones, its port, its timing,
-and the CIAs' timers and interrupts.
+and the CIAs' timers and interrupts. The other blocks are VICE's own
+directories: `cpu`, `cia`, `interrupts`, `vicii`, `sid`, `drive` (with `vdrive`),
+`memory` (REU and GeoRAM) and `general` (what is left, with the testbench's
+self-test).
 
 Programs and list are fetched from VICE's repository at a fixed revision and
 kept in a cache directory. `--testprogs` uses a local checkout instead.
@@ -46,6 +57,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import posixpath
 import sys
 import time
 import urllib.request
@@ -60,7 +72,7 @@ import bootstrap  # noqa: E402,F401
 import cli                                                          # noqa: E402
 from api import UltimateApi                                         # noqa: E402
 from report import (Failure, check, check_fail, check_ok,   # noqa: E402
-                    check_start, check_warn, detail, format_exception,
+                    check_skip, check_start, check_warn, detail, format_exception,
                     suite_fail, suite_ok, teardown_step)
 from rest import retrying_urlopen                                   # noqa: E402
 
@@ -71,9 +83,18 @@ SOURCE = f"https://svn.code.sf.net/p/vice-emu/code/!svn/bc/{REVISION}/testprogs"
 TEST_LIST = "testbench/u64-testlist.txt"
 KNOWN_FAILURES = Path(__file__).resolve().parent / "vice_testbench_known.txt"
 
-# Name on the command line -> path below testprogs/.
+# Name on the command line -> the directories below testprogs/ it covers. A
+# program belongs to the block with the longest directory that holds it.
 BLOCKS = {
-    "lorenz": "general/Lorenz-2.15/src",
+    "lorenz": ("general/Lorenz-2.15/src",),
+    "cpu": ("CPU",),
+    "cia": ("CIA",),
+    "interrupts": ("interrupts",),
+    "vicii": ("VICII",),
+    "sid": ("SID",),
+    "drive": ("drive", "vdrive"),
+    "memory": ("REU", "GEO-RAM", "memory-expansions"),
+    "general": ("C64", "general", "testbench/selftest"),
 }
 
 PASS = 0x00
@@ -94,12 +115,55 @@ SCREEN_SIZE = 1000
 SCREEN_PASS = {
     "lorenz": "{name} - OK",
 }
+# Program -> the line it prints when it passes, where it shows nothing else:
+# this one is BASIC and only writes to $D7FF.
+SCREEN_PASS_OF = {
+    "general/fuxxortest/test-fuxxored.prg": "APPARENTLY IT WORKS!",
+}
 WATCH_AFTER_SECONDS = 3.0           # no read while the program is being loaded
 WATCH_POLL_SECONDS = 1.0
 CIA_OLD = "cia-old"                 # the list's mark on a program for the older CIAs
 
 MACHINE_STORE = "U64 Specific Settings"
-SETTINGS = (("System Mode", "PAL"), ("Turbo Control", "Off"))
+C64_STORE = "C64 and Cartridge Settings"
+SID_STORE = "UltiSID Configuration"
+SOCKET_STORE = "SID Sockets Configuration"
+MODE = (MACHINE_STORE, "System Mode")
+EXPANSION = (C64_STORE, "RAM Expansion Unit")
+# What a program finds unless its entry in the list asks for something else.
+# A machine that lacks one of these items is what it is.
+DEFAULTS = {
+    MODE: "PAL",
+    (MACHINE_STORE, "Turbo Control"): "Off",
+    EXPANSION: "Disabled",
+}
+# Option in the list -> the settings it stands for.
+REU_SIZES = {"reu128k": "128 KB", "reu256k": "256 KB", "reu512k": "512 KB", "reu1m": "1 MB",
+             "reu2m": "2 MB", "reu4m": "4 MB", "reu8m": "8 MB", "reu16m": "16 MB"}
+# A program for one kind of SID gets the machine's own SID as that kind, alone:
+# a chip in a socket would answer at the same address.
+NO_SOCKETS = {(SOCKET_STORE, "SID Socket 1"): "Disabled",
+              (SOCKET_STORE, "SID Socket 2"): "Disabled"}
+OPTION_SETTINGS = {
+    "vicii-ntsc": {MODE: "NTSC"},
+    "geo512k": {EXPANSION: "GeoRAM Mode"},
+    "sid-old": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "6581",
+                (SID_STORE, "UltiSID 1 Filter Curve"): "6581", **NO_SOCKETS},
+    "sid-new": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "8580",
+                (SID_STORE, "UltiSID 1 Filter Curve"): "8580 Lo", **NO_SOCKETS},
+    **{option: {EXPANSION: "Enabled", (C64_STORE, "REU Size"): size}
+       for option, size in REU_SIZES.items()},
+}
+# Options that name a chip of the C64 itself. A real C64 has the one or the other.
+CHIP_OPTIONS = (CIA_OLD, "sid-old", "sid-new", "vicii-ntsc", "vicii-old", "vicii-new")
+
+DRIVE = "a"
+# Option in the list -> the type the image is mounted as, and the drive it needs.
+IMAGE_OPTIONS = {"mountd64": ("d64", "1541"), "mountg64": ("g64", "1541"),
+                 "mountd81": ("d81", "1581")}
+EXPECT_FAILURE = "expect:error"
+EXPECT_NOTHING = "expect:timeout"
+RERUN = ("rerun on failure", "re-run on failure")   # in a comment of the list
 
 
 @dataclass(frozen=True)
@@ -107,14 +171,47 @@ class Program:
     path: str           # below testprogs/
     cycles: int
     options: tuple[str, ...]
+    label: str          # what the report and --filter call it
 
     @property
     def name(self) -> str:
         return self.path.rsplit("/", 1)[-1].removesuffix(".prg")
 
+    @property
+    def image(self) -> tuple[str, str] | None:
+        """The disk image the entry asks for: (option, path below testprogs/)."""
+        for option in self.options:
+            kind, _, file = option.partition(":")
+            if kind in IMAGE_OPTIONS:
+                return kind, posixpath.normpath(
+                    posixpath.join(posixpath.dirname(self.path), file))
+        return None
 
-def parse_list(text: str, directory: str) -> list[Program]:
-    """The `exitcode` entries of one directory, in the order of the list."""
+    @property
+    def key(self) -> str:
+        """What the list of known failures calls it: the path, and the image if any."""
+        mounts = [option for option in self.options if option.partition(":")[0] in IMAGE_OPTIONS]
+        return ",".join([self.path, *mounts])
+
+    @property
+    def rerun(self) -> bool:
+        return any(option.startswith("comment:") and option.rstrip().endswith(RERUN)
+                   for option in self.options)
+
+
+def block_of(directory: str) -> tuple[str, str] | None:
+    """The block a directory of the list belongs to, and its path inside the block."""
+    best = None
+    for block, roots in BLOCKS.items():
+        for root in roots:
+            if directory == root or directory.startswith(root + "/"):
+                if best is None or len(root) > len(best[2]):
+                    best = (block, directory[len(root):].lstrip("/"), root)
+    return None if best is None else best[:2]
+
+
+def parse_list(text: str, block: str) -> list[Program]:
+    """The `exitcode` entries of one block, in the order of the list."""
     programs = []
     for line in text.splitlines():
         if not line.strip() or line.startswith("#"):
@@ -122,9 +219,22 @@ def parse_list(text: str, directory: str) -> list[Program]:
         fields = [field.strip() for field in line.split(",")]
         if len(fields) < 4 or fields[2] != "exitcode":
             continue
-        if fields[0].removeprefix("../").rstrip("/") != directory:
+        # The list names directories as seen from testprogs/testbench.
+        directory = posixpath.normpath(posixpath.join("testbench", fields[0]))
+        found = block_of(directory)
+        if found is None or found[0] != block:
             continue
-        programs.append(Program(f"{directory}/{fields[1]}", int(fields[3]), tuple(fields[4:])))
+        options = tuple(fields[4:])
+        label = posixpath.join(found[1], fields[1].removesuffix(".prg"))
+        images = [option.partition(":")[2] for option in options
+                  if option.partition(":")[0] in IMAGE_OPTIONS]
+        if images:
+            label += f" ({posixpath.basename(images[0])})"
+        programs.append(Program(f"{directory}/{fields[1]}", int(fields[3]), options, label))
+    labels = [program.label for program in programs]
+    twice = sorted({label for label in labels if labels.count(label) > 1})
+    if twice:
+        raise Failure(f"block {block}: more than one entry is called {', '.join(twice)}")
     return programs
 
 
@@ -159,16 +269,98 @@ def fetch(path: str, checkout: Path | None, timeout: float) -> bytes:
     return local.read_bytes()
 
 
-def apply_settings(api: UltimateApi, previous: dict[str, str]) -> None:
-    """Set what the programs need, recording each changed value in `previous`."""
-    present = api.configs.category(MACHINE_STORE)
-    for item, value in SETTINGS:
-        if item not in present:
-            continue
-        current = api.configs.current(MACHINE_STORE, item)
-        if current != value:
-            previous[item] = current
-            api.configs.set(MACHINE_STORE, item, value)
+class Settings:
+    """The machine's settings as the programs need them, and the way back."""
+
+    def __init__(self, api: UltimateApi) -> None:
+        self._api = api
+        self._stores: dict[str, dict[str, object]] = {}
+        self._now: dict[tuple[str, str], str] = {}
+        self.found: dict[tuple[str, str], str] = {}     # what was changed, as it was found
+
+    def has(self, key: tuple[str, str]) -> bool:
+        store, item = key
+        if store not in self._stores:
+            try:
+                self._stores[store] = self._api.configs.category(store)
+            except Failure:
+                self._stores[store] = {}        # this machine has no such store
+        return item in self._stores[store]
+
+    def put(self, key: tuple[str, str], value: str) -> None:
+        store, item = key
+        if key not in self._now:
+            self._now[key] = self._api.configs.current(store, item)
+        if self._now[key] != value:
+            self.found.setdefault(key, self._now[key])
+            self._api.configs.set(store, item, value)
+            self._now[key] = value
+
+    def prepare(self, program: Program) -> str | None:
+        """Set the machine up for a program; the option it cannot be set to, if any."""
+        wanted = {key: value for key, value in DEFAULTS.items() if self.has(key)}
+        for option in program.options:
+            for key, value in OPTION_SETTINGS.get(option, {}).items():
+                if not self.has(key):
+                    return option
+                wanted[key] = value
+        for key, value in wanted.items():
+            self.put(key, value)
+        return None
+
+
+class Drive:
+    """Drive 8 with the image a program asks for, and the way back."""
+
+    def __init__(self, api: UltimateApi) -> None:
+        self._api = api
+        self._found = None          # the drive as it was, once it has been touched
+        self._type = ""
+        self._loaded = False
+
+    def _touch(self) -> None:
+        if self._found is None:
+            self._found = self._api.drives.get(DRIVE)
+            self._type = self._found.type
+            if not self._found.enabled:
+                self._api.drives.on(DRIVE)
+
+    def prepare(self, kind: str | None, image: bytes | None) -> None:
+        """Put the image in, or take out the one an earlier program got."""
+        if kind is None:
+            if self._loaded:
+                self._api.drives.remove(DRIVE)
+                self._loaded = False
+            return
+        self._touch()
+        mount_as, drive_type = IMAGE_OPTIONS[kind]
+        if self._type != drive_type:
+            self._api.drives.set_mode(DRIVE, drive_type)
+            self._type = drive_type
+        # A fresh copy each time: some programs write to their disk.
+        code, _, body = self._api.rest.request(
+            "POST", f"/v1/drives/{DRIVE}:mount", params={"type": mount_as}, body=image,
+            headers={"Content-Type": "application/octet-stream"})
+        if code != 200:
+            raise Failure(f"drives/{DRIVE}:mount returned HTTP {code}: {body[:160]!r}")
+        self._loaded = True
+
+    def restore(self) -> list[bool]:
+        found = self._found
+        if found is None:
+            return []
+        steps = [teardown_step("take the test's disk out", lambda: self._api.drives.remove(DRIVE))]
+        if self._type != found.type:
+            steps.append(teardown_step(f"make drive {DRIVE} a {found.type} again", lambda:
+                                       self._api.drives.set_mode(DRIVE, found.type)))
+        if found.mounted:
+            steps.append(teardown_step(f"put {found.image_file} back in", lambda:
+                                       self._api.drives.mount(DRIVE, posixpath.join(
+                                           found.image_path, found.image_file))))
+        if not found.enabled:
+            steps.append(teardown_step(f"switch drive {DRIVE} off again", lambda:
+                                       self._api.drives.off(DRIVE)))
+        return steps
 
 
 def screen_text(api: UltimateApi) -> str:
@@ -188,7 +380,7 @@ def shown_verdict(api: UltimateApi, program: Program, block: str) -> int | None:
             return FAIL
         if border & 0x0F in BORDER_PASS:
             return PASS
-    line = SCREEN_PASS.get(block)
+    line = SCREEN_PASS_OF.get(program.path, SCREEN_PASS.get(block))
     if line is not None and line.format(name=program.name.upper()) in screen_text(api):
         return PASS
     return None
@@ -237,7 +429,7 @@ def for_new_cias(program: Program, checkout: Path | None,
     if CIA_OLD not in program.options:
         return None
     twin = Program(program.path.removesuffix(".prg") + "new.prg", program.cycles,
-                   program.options)
+                   program.options, program.label + "new")
     try:
         return twin, fetch(twin.path, checkout, timeout)
     except (OSError, Failure):
@@ -261,39 +453,75 @@ def run_program(api: UltimateApi, image: bytes, cycles: int) -> int | None:
     return None
 
 
-def judge(program: Program, value: int | None, known: dict[str, str]) -> bool:
-    """Close the program's check; False when the suite has to fail for it."""
-    reason = known.get(program.path)
+def outcome(value: int | None) -> str:
+    if value is None:
+        return "no verdict in time"
     if value == PASS:
+        return "passes"
+    return "failed" if value == FAIL else f"reported ${value:02X}"
+
+
+def judge(program: Program, value: int | None, known: dict[str, str],
+          excuse: str = "") -> bool:
+    """Close the program's check; False when the suite has to fail for it.
+
+    `excuse` is why a failure on this machine says nothing about the firmware.
+    """
+    reason = known.get(program.key)
+    if EXPECT_FAILURE in program.options:
+        met, expected = value == FAIL, "it is expected to fail"
+    elif EXPECT_NOTHING in program.options:
+        met, expected = value is None, "it is expected to report nothing"
+    else:
+        met, expected = value == PASS, ""
+    if met:
         if reason is None:
             check_ok()
             return True
-        check_fail(f"passes, but is listed as known to fail ({reason}): "
+        check_fail(f"as the list expects, but listed as known to fail ({reason}): "
                    f"remove it from {KNOWN_FAILURES.name}")
         return False
-    if value is None:
-        what = "no verdict in time"
-    else:
-        what = "failed" if value == FAIL else f"reported ${value:02X}"
+    what = outcome(value) + (f"; {expected}" if expected else "")
     if reason is not None:
         check_warn(f"{what}; known: {reason}")
+        return True
+    if excuse:
+        check_warn(f"{what}; {excuse}")
         return True
     check_fail(what)
     return False
 
 
+def select(listing: str, block: str, pattern: str) -> list[Program]:
+    programs = [program for program in parse_list(listing, block)
+                if fnmatch.fnmatch(program.label, pattern)
+                or fnmatch.fnmatch(program.name, pattern)]
+    if not programs:
+        raise Failure(f"no program in block {block} matches {pattern!r}")
+    return programs
+
+
+def run_one(api: UltimateApi, program: Program, image: bytes, block: str, register: bool,
+            checkout: Path | None, timeout: float) -> tuple[int | None, bool]:
+    """One program's verdict on this machine, and whether both CIA versions ran."""
+    if register:
+        return run_program(api, image, program.cycles), False
+    value = run_on_real_c64(api, program, image, block)
+    twin = None if value == PASS else for_new_cias(program, checkout, timeout)
+    if twin is not None and run_on_real_c64(api, *twin, block) == PASS:
+        detail(f"passes as {twin[0].name}: this C64 has the newer CIAs")
+        value = PASS
+    return value, twin is not None
+
+
 def run(args) -> None:
     """Run the suite."""
     checkout = Path(args.testprogs) if args.testprogs else None
-    directory = BLOCKS[args.block]
     listing = fetch(TEST_LIST, checkout, args.timeout).decode("latin-1")
-    programs = [program for program in parse_list(listing, directory)
-                if fnmatch.fnmatch(program.name, args.filter)]
-    if not programs:
-        raise Failure(f"no program in block {args.block} matches {args.filter!r}")
+    programs = select(listing, args.block, args.filter)
     if args.list:
         for program in programs:
-            print(program.path, program.cycles, *program.options)
+            print(program.label, program.cycles, *program.options)
         return None
     known = parse_known(KNOWN_FAILURES.read_text(encoding="utf-8"))
 
@@ -303,39 +531,47 @@ def run(args) -> None:
         detail("no debug register on this machine: reading border and screen instead")
         known = {}                  # the list is about the Ultimate 64's own C64
 
-    with check(f"fetch {len(programs)} programs of VICE r{REVISION}"):
-        images = {program.path: fetch(program.path, checkout, args.timeout)
-                  for program in programs}
+    wanted = sorted({program.path for program in programs}
+                    | {program.image[1] for program in programs if program.image})
+    with check(f"fetch {len(wanted)} files of VICE r{REVISION}"):
+        files = {path: fetch(path, checkout, args.timeout) for path in wanted}
 
     failed = []
-    previous: dict[str, str] = {}
+    settings = Settings(api)
+    drive = Drive(api)
     try:
-        if register:                # a cartridge's C64 is what it is
-            with check("the machine runs as a PAL C64 at 1 MHz"):
-                apply_settings(api, previous)
         for program in programs:
-            check_start(f"{args.block}: {program.name}")
+            check_start(f"{args.block}: {program.label}")
             try:
-                image = images[program.path]
-                if register:
-                    value = run_program(api, image, program.cycles)
-                else:
-                    value = run_on_real_c64(api, program, image, args.block)
-                    twin = None if value == PASS else for_new_cias(program, checkout,
-                                                                   args.timeout)
-                    if twin is not None and run_on_real_c64(api, *twin, args.block) == PASS:
-                        detail(f"passes as {twin[0].name}: this C64 has the newer CIAs")
-                        value = PASS
+                lacking = settings.prepare(program)
+                if lacking is not None:
+                    check_skip(f"needs {lacking}, which this machine cannot be set to")
+                    continue
+                mount = program.image
+                drive.prepare(mount and mount[0], mount and files[mount[1]])
+                value, both = run_one(api, program, files[program.path], args.block,
+                                      register, checkout, args.timeout)
+                if value != PASS and program.rerun and EXPECT_FAILURE not in program.options:
+                    detail(f"{outcome(value)}; the list says to run it again")
+                    drive.prepare(mount and mount[0], mount and files[mount[1]])
+                    value, both = run_one(api, program, files[program.path], args.block,
+                                          register, checkout, args.timeout)
             except Exception as exc:
                 check_fail(format_exception(exc))
                 raise
-            if not judge(program, value, known):
-                failed.append(program.name)
+            # With both CIA versions run, the kind of CIA no longer explains a failure.
+            chips = [option for option in program.options
+                     if option in CHIP_OPTIONS and not (both and option == CIA_OLD)]
+            excuse = "" if register or not chips else (
+                f"it is for a C64 with {', '.join(chips)}, which this one may not be")
+            if not judge(program, value, known, excuse):
+                failed.append(program.label)
     finally:
         restored = [teardown_step(f"restore {item}",
-                                  lambda item=item, value=value:
-                                  api.configs.set(MACHINE_STORE, item, value))
-                    for item, value in previous.items()]
+                                  lambda store=store, item=item, value=value:
+                                  api.configs.set(store, item, value))
+                    for (store, item), value in settings.found.items()]
+        restored += drive.restore()
         restored.append(teardown_step("stop the program", api.machine.reset))
         if not all(restored) and sys.exc_info()[0] is None:
             raise Failure("the machine was not put back as it was found")
@@ -353,7 +589,8 @@ def main() -> int:
     parser.add_argument("--block", choices=sorted(BLOCKS), default="lorenz",
                         help="which part of VICE's test list to run (default: %(default)s)")
     parser.add_argument("--filter", default="*", metavar="GLOB",
-                        help="only programs whose name matches, for example 'cia*'")
+                        help="only programs whose name, or path inside the block, matches, "
+                         "for example 'cia*'")
     parser.add_argument("--testprogs", default="", metavar="DIR",
                         help="a local checkout of VICE's testprogs instead of a download")
     parser.add_argument("--list", action="store_true",

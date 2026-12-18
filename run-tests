@@ -726,6 +726,26 @@ SUITES: Sequence[Suite] = (
     # vice_testbench_known.txt next to the suite.
     Suite("e2e", "vice-lorenz", "tests/e2e/io/c64/vice_testbench_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block lorenz", manual=True),
+    # The other programs of VICE's list for the Ultimate 64 that report at
+    # $D7FF, one suite per part of VICE's collection. The suite sets the machine
+    # up as each entry of the list asks: a RAM expansion, the kind of SID, PAL
+    # or NTSC, a disk image in drive 8.
+    Suite("e2e", "vice-general", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block general", manual=True),
+    Suite("e2e", "vice-cpu", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block cpu", manual=True),
+    Suite("e2e", "vice-cia", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block cia", manual=True),
+    Suite("e2e", "vice-interrupts", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block interrupts", manual=True),
+    Suite("e2e", "vice-vicii", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block vicii", manual=True),
+    Suite("e2e", "vice-sid", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block sid", manual=True),
+    Suite("e2e", "vice-drive", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block drive", manual=True),
+    Suite("e2e", "vice-memory", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block memory", manual=True),
     # Manual: switches the machine off and wakes it with a packet, so it needs
     # the device on Wi-Fi and the harness in its broadcast domain. Actuators
     # and packet target may also come from U64_POWER_*_CMD and U64_WOL_*.

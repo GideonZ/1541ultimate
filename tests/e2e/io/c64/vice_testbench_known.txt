@@ -11,3 +11,10 @@
 general/Lorenz-2.15/src/cpuport.prg bit 3 of $01 reads 1 as an input
 general/Lorenz-2.15/src/trap16.prg bit 3 of $01 reads 1 as an input
 general/Lorenz-2.15/src/trap17.prg bit 3 of $01 reads 1 as an input
+
+# VICE's readme for this test: "test.prg must be loaded from disk using
+# LOAD"TEST",8 - else it will fail". The suite puts a program into memory and
+# starts it, so what the test compares, the machine's state after a load from
+# disk, is not there. An entry with a disk image carries the image after a comma.
+C64/autostart/defaults/test.prg needs LOAD"TEST",8; the suite starts a program from memory
+C64/autostart/defaults/test.prg,mountd64:test.d64 needs LOAD"TEST",8; the suite starts a program from memory
