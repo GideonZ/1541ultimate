@@ -392,6 +392,7 @@ e2e:
   usb-bulk-out-integrity            .      .      .      x      x
   usb-mouse                         x      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
+  vice-lorenz                       .      .      .      x      x
   wake-on-wifi                      .      .      .      x      x
   web-index                         .      .      .      x      x
   web-theme                         .      .      .      x      x
@@ -419,8 +420,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     95    118    118
-  suite runs                       16     38     95    236    354
+  suites                           16     38     95    119    119
+  suite runs                       16     38     95    238    357
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
