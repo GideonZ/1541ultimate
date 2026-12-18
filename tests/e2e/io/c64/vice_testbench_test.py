@@ -60,6 +60,7 @@ import os
 import posixpath
 import sys
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,6 +162,10 @@ DRIVE = "a"
 # Option in the list -> the type the image is mounted as, and the drive it needs.
 IMAGE_OPTIONS = {"mountd64": ("d64", "1541"), "mountg64": ("g64", "1541"),
                  "mountd81": ("d81", "1581")}
+# A disk a program has just written to counts as modified until the drive has
+# put the writes into the image, and the device refuses to change it meanwhile.
+DISK_SETTLE_SECONDS = 30.0
+DISK_MODIFIED = 403
 EXPECT_FAILURE = "expect:error"
 EXPECT_NOTHING = "expect:timeout"
 RERUN = ("rerun on failure", "re-run on failure")   # in a comment of the list
@@ -325,12 +330,29 @@ class Drive:
             if not self._found.enabled:
                 self._api.drives.on(DRIVE)
 
+    def _change(self, action: str, **request) -> None:
+        """Take the disk out or put one in, waiting while the last one is being written."""
+        path = f"/v1/drives/{DRIVE}:{action}"
+        deadline = time.monotonic() + DISK_SETTLE_SECONDS
+        while True:
+            code, _, body = self._api.rest.request(path=path, **request)
+            if code == 200:
+                return
+            if code != DISK_MODIFIED or time.monotonic() >= deadline:
+                raise Failure(f"{path} returned HTTP {code}: {body[:160]!r}")
+            time.sleep(1.0)
+
+    def _take_out(self) -> None:
+        # The program that used the disk may still be writing to it.
+        self._api.machine.reset()
+        self._change("remove", method="PUT")
+        self._loaded = False
+
     def prepare(self, kind: str | None, image: bytes | None) -> None:
         """Put the image in, or take out the one an earlier program got."""
+        if self._loaded:
+            self._take_out()
         if kind is None:
-            if self._loaded:
-                self._api.drives.remove(DRIVE)
-                self._loaded = False
             return
         self._touch()
         mount_as, drive_type = IMAGE_OPTIONS[kind]
@@ -338,18 +360,15 @@ class Drive:
             self._api.drives.set_mode(DRIVE, drive_type)
             self._type = drive_type
         # A fresh copy each time: some programs write to their disk.
-        code, _, body = self._api.rest.request(
-            "POST", f"/v1/drives/{DRIVE}:mount", params={"type": mount_as}, body=image,
-            headers={"Content-Type": "application/octet-stream"})
-        if code != 200:
-            raise Failure(f"drives/{DRIVE}:mount returned HTTP {code}: {body[:160]!r}")
+        self._change("mount", method="POST", params={"type": mount_as}, body=image,
+                     headers={"Content-Type": "application/octet-stream"})
         self._loaded = True
 
     def restore(self) -> list[bool]:
         found = self._found
         if found is None:
             return []
-        steps = [teardown_step("take the test's disk out", lambda: self._api.drives.remove(DRIVE))]
+        steps = [teardown_step("take the test's disk out", self._take_out)] if self._loaded else []
         if self._type != found.type:
             steps.append(teardown_step(f"make drive {DRIVE} a {found.type} again", lambda:
                                        self._api.drives.set_mode(DRIVE, found.type)))
@@ -533,8 +552,15 @@ def run(args) -> None:
 
     wanted = sorted({program.path for program in programs}
                     | {program.image[1] for program in programs if program.image})
+    files = {}
     with check(f"fetch {len(wanted)} files of VICE r{REVISION}"):
-        files = {path: fetch(path, checkout, args.timeout) for path in wanted}
+        for path in wanted:
+            try:
+                files[path] = fetch(path, checkout, args.timeout)
+            except (FileNotFoundError, urllib.error.HTTPError) as exc:
+                if getattr(exc, "code", 404) != 404:
+                    raise
+                detail(f"not in VICE's repository: {path}")
 
     failed = []
     settings = Settings(api)
@@ -542,12 +568,15 @@ def run(args) -> None:
     try:
         for program in programs:
             check_start(f"{args.block}: {program.label}")
+            mount = program.image
+            if program.path not in files or (mount and mount[1] not in files):
+                check_skip(f"VICE's list names a file that is not in its repository at r{REVISION}")
+                continue
             try:
                 lacking = settings.prepare(program)
                 if lacking is not None:
                     check_skip(f"needs {lacking}, which this machine cannot be set to")
                     continue
-                mount = program.image
                 drive.prepare(mount and mount[0], mount and files[mount[1]])
                 value, both = run_one(api, program, files[program.path], args.block,
                                       register, checkout, args.timeout)
