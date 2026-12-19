@@ -5,6 +5,8 @@ ARCHITECTURE = riscv
 # CPU architecture and ABI
 MARCH ?= rv32im
 MABI  ?= ilp32
+# The core has no divider: link libraries built without the M extension
+LIBMARCH ?= rv32i
 
 include ../../../common/environment.mk
 
@@ -13,6 +15,7 @@ FINAL    =  $(RESULT)/$(PRJ).app $(RESULT)/$(PRJ).elf $(OUTPUT)/$(PRJ).sim
 
 SRCS_C   =	itu.c \
 			heap_track.c \
+			iswspace_ascii.c \
 			dump_hex.c \
 			assert.c \
 			profiler.c \
