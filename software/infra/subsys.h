@@ -190,6 +190,9 @@ public:
             "No Operational Network Interface",
             "Network Host Resolve Error",
             "Wired Ethernet link is down or has no IP address",
+            "WiFi link is down or has no IP address",
+            "A WiFi stream needs a single host, not a multicast group or broadcast",
+            "The WiFi stream hardware has not released its buffer yet",
         };
         return error_strings[(int)resultCode];
     }
@@ -231,6 +234,9 @@ public:
             HTTP_INTERNAL_SERVER_ERROR, // NO NETWORK (should never happen)
             HTTP_NOT_FOUND, // NETWORK RESOLVE ERROR
             HTTP_INTERNAL_SERVER_ERROR, // NO ETHERNET LINK
+            HTTP_SERVICE_UNAVAILABLE, // NO WIFI LINK
+            HTTP_BAD_REQUEST, // WIFI STREAM TO A GROUP
+            HTTP_SERVICE_UNAVAILABLE, // WIFI STREAM BUFFER STILL IN USE
         }; 
         return codes[(int)resultCode];
     }

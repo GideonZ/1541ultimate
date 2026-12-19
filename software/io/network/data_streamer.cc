@@ -12,9 +12,38 @@
 #include "userinterface.h"
 #include "profiler.h"
 #include "init_function.h"
+#include "wifi_streamer.h"
 
 extern "C" {
 #include "dump_hex.h"
+#include "itu.h"
+}
+
+// Events of the Wi-Fi stream task
+#define WIFI_EVENT_NETWORK   0x01  // an interface changed its state or address
+#define WIFI_EVENT_STANDARD  0x02  // the video standard changed
+
+WifiStreamer *wifiStreamer = NULL;
+
+uint16_t WifiStreamerRegisters :: milliseconds()
+{
+    return getMsTimer();
+}
+
+void WifiStreamerRegisters :: pause()
+{
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        vTaskDelay(1);
+    }
+}
+
+// Stop FPGA writes to old heap buffers before the application constructors allocate memory.
+static void __attribute__((constructor(101))) stop_wifi_stream_early()
+{
+    if (getFpgaCapabilities() & CAPAB_WIFI_STREAM) {
+        WifiStreamerRegisters regs((volatile uint8_t *)WIFI_STREAMER_BASE);
+        WifiStreamer :: stop_hardware(&regs);
+    }
 }
 
 #define CFG_STREAM_DEST0    0xD0
@@ -40,11 +69,17 @@ DataStreamer :: DataStreamer()
 {
     my_ip = 0;
     palette_stream_requested = false;
+    wifi_palette_requested = false;
     palette_task_handle = NULL;
-    palette_socket = -1;
-    palette_socket_dest_ip = 0;
-    palette_socket_dest_port = 0;
+    for (int link = 0; link < PALETTE_LINKS; link++) {
+        palette_socket[link] = -1;
+        palette_socket_dest_ip[link] = 0;
+        palette_socket_dest_port[link] = 0;
+    }
     memset(streams, 0, 4*sizeof(stream_config_t));
+    memset(wifi_streams, 0, sizeof(wifi_streams));
+    wifi_lock = NULL;
+    wifi_task_handle = NULL;
 
     cfg = ConfigManager :: getConfigManager()->register_store(0x44617461, "Data Streams", stream_cfg, NULL);
     cfg->set_sort_order(SORT_ORDER_CFG_STREAMS);
@@ -58,12 +93,28 @@ DataStreamer :: DataStreamer()
         palette_task_handle = NULL;
         puts("Could not create VIC palette stream task");
     }
+
+    if (getFpgaCapabilities() & CAPAB_WIFI_STREAM) {
+        wifiStreamer = new WifiStreamer(new WifiStreamerRegisters((volatile uint8_t *)WIFI_STREAMER_BASE));
+        if (!wifiStreamer->init()) {
+            puts("WiFi stream block still holds a buffer; it is freed at the next start");
+        }
+        wifi_lock = xSemaphoreCreateMutex();
+        if (xTaskCreate(DataStreamer :: S_wifi_task, "WiFi Streams", configMINIMAL_STACK_SIZE,
+                        this, PRIO_NETSERVICE, &wifi_task_handle) != pdPASS) {
+            wifi_task_handle = NULL;
+            puts("Could not create WiFi stream task");
+        }
+        NetworkInterface :: state_observer = DataStreamer :: S_network_changed;
+    }
 }
 
 // This should never be called
 DataStreamer :: ~DataStreamer()
 {
-    closePaletteSocket();
+    for (int link = 0; link < PALETTE_LINKS; link++) {
+        closePaletteSocket(link);
+    }
 }
 
 DataStreamer *dataStreamer;
@@ -106,8 +157,46 @@ void DataStreamer :: S_palette_task(void *context)
     ((DataStreamer *)context)->paletteTask();
 }
 
+void DataStreamer :: S_wifi_task(void *context)
+{
+    ((DataStreamer *)context)->wifiTask();
+}
+
+void DataStreamer :: S_network_changed(void)
+{
+    if (dataStreamer) {
+        dataStreamer->notifyWifiTask(WIFI_EVENT_NETWORK);
+    }
+}
+
+void DataStreamer :: notifyWifiTask(uint32_t events)
+{
+    if (wifi_task_handle) {
+        xTaskNotify(wifi_task_handle, events, eSetBits);
+    }
+}
+
+void DataStreamer :: videoStandardChanged()
+{
+    notifyWifiTask(WIFI_EVENT_STANDARD);
+}
+
+NetworkInterface *DataStreamer :: wifiInterface()
+{
+    for (int i = 0; i < NetworkInterface :: getNumberOfInterfaces(); i++) {
+        NetworkInterface *intf = NetworkInterface :: getInterface(i);
+        if (intf && intf->is_wireless()) {
+            return intf;
+        }
+    }
+    return NULL;
+}
+
 SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 {
+    if (cmd->mode & STREAM_MODE_WIFI) {
+        return startWifiStream(cmd, cmd->mode & 0xFF);
+    }
     if(NetworkInterface :: getNumberOfInterfaces() < 1) {
         if (cmd->user_interface) cmd->user_interface->popup("No Network Interface", BUTTON_OK);
         return SSRET_NO_NETWORK;
@@ -152,6 +241,49 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             my_mac[0], my_mac[1], my_mac[2], my_mac[3], my_mac[4], my_mac[5]);
 */
 
+    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, intf, ip.ipaddr32, false, next);
+    if (resolved != SSRET_OK) {
+        return resolved;
+    }
+    // All of it resolved, so commit it in one step: the palette task reads
+    // the destination, the enable and the opt-in together.
+    next.enable = 1;
+    taskENTER_CRITICAL();
+    my_ip = source_ip;
+    memcpy(my_mac, source_mac, 6);
+    *stream = next;
+    if (streamID == 0) {
+        palette_stream_requested = palette;
+    }
+    taskEXIT_CRITICAL();
+    if (streamID == 0) {
+        wakePaletteTask();
+    }
+
+    // start stream!
+    calculate_udp_headers(streamID);
+
+    if (cmd->bufferSize) {
+        int stopAfter = cmd->bufferSize;
+        cmd->bufferSize = 0;
+
+        if (xTimerChangePeriod(timers[streamID], stopAfter, 50) == pdTRUE) {
+            if (xTimerStart(timers[streamID], 50) != pdTRUE) {
+                return SSRET_INTERNAL_ERROR;
+            }
+            printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
+
+        }
+    }
+
+    return SSRET_OK;
+}
+
+// Fills in the destination address, port and hardware address of a stream from the
+// command, resolved through `intf`, whose address, netmask and gateway are in `ip`.
+SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int streamID, NetworkInterface *intf,
+                                                      const uint32_t ip[3], bool singleHost, stream_config_t &next)
+{
     char dest_host[40] = {0};
 
     if ((cmd->path.length() > 0) && (cmd->user_interface == NULL)) { // we were not called from the menu, and a destination name is given in the path.
@@ -198,12 +330,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 
     next.dest_ip = addrs[0];
 
-    uint32_t query_ip = next.dest_ip;
-    if ((next.dest_ip & ip.ipaddr32[1]) != (ip.ipaddr32[2] & ip.ipaddr32[1])) {
-        printf("You requested an external IP address (%08X)\n", next.dest_ip);
-        query_ip = ip.ipaddr32[2];
-    }
-
 /*
     struct ip_addr vic_dest;
     vic_dest.addr = inet_addr(dest_ip);
@@ -219,15 +345,25 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         return SSRET_INVALID_PARAMETER;
     }
 
+    const bool group = ((next.dest_ip & 0x000000F0) == 0x000000E0) || (next.dest_ip == 0xFFFFFFFF);
+    if (singleHost && group) {
+        return SSRET_WIFI_SINGLE_HOST;
+    }
+
     // destination mac
     if ((next.dest_ip & 0x000000F0) == 0x000000E0) {
         printf("** User requested Multicast stream\n");
     } else if (next.dest_ip == 0xFFFFFFFF) {
         printf("** User requested Broadcast stream\n");
     } else {
+        const uint32_t query_ip = stream_query_ip(next.dest_ip, ip);
+        if (!query_ip) {
+            if (cmd->user_interface) cmd->user_interface->popup("Cannot find MAC of specified host.", BUTTON_OK);
+            return SSRET_NETWORK_RESOLVE_ERROR;
+        }
         bool ok = false;
         for(int i=0;i<10;i++) {
-            send_udp_packet(query_ip, next.dest_port);
+            send_udp_packet(intf, query_ip, next.dest_port);
             vTaskDelay(20);
             if (intf->peekArpTable(query_ip, next.dest_mac)) {
                 ok = true;
@@ -242,53 +378,163 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             return SSRET_NETWORK_RESOLVE_ERROR;
         }
     }
-    // All of it resolved, so commit it in one step: the palette task reads
-    // the destination, the enable and the opt-in together.
+    return SSRET_OK;
+}
+
+static SubsysResultCode_e wifi_stream_result(wstr_result_t result)
+{
+    switch (result) {
+    case WSTR_OK:
+        return SSRET_OK;
+    case WSTR_ERR_NO_MEMORY:
+        return SSRET_OUT_OF_MEMORY;
+    case WSTR_ERR_BUSY:
+        return SSRET_WIFI_STREAM_BUSY;
+    default:
+        return SSRET_INTERNAL_ERROR;
+    }
+}
+
+SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int streamID)
+{
+    if (!wifiStreamer || !wifi_lock) {
+        return SSRET_NOT_IMPLEMENTED;
+    }
+    if ((streamID != STREAM_ID_VIDEO) && (streamID != STREAM_ID_AUDIO)) {
+        return SSRET_INVALID_PARAMETER;
+    }
+    NetworkInterface *intf = wifiInterface();
+    uint32_t ip[3] = { 0, 0, 0 };
+    if (intf) {
+        intf->getIpAddr((uint8_t *)ip);
+    }
+    if (!intf || !intf->is_link_up() || (ip[0] == 0)) {
+        return SSRET_NO_WIFI_LINK;
+    }
+
+    stream_config_t next = wifi_streams[streamID].dest;
+    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, intf, ip, true, next);
+    if (resolved != SSRET_OK) {
+        return resolved;
+    }
     next.enable = 1;
-    taskENTER_CRITICAL();
-    my_ip = source_ip;
-    memcpy(my_mac, source_mac, 6);
-    *stream = next;
-    if (streamID == 0) {
-        palette_stream_requested = palette;
-    }
-    taskEXIT_CRITICAL();
-    if (streamID == 0) {
-        wakePaletteTask();
-    }
 
-    // start stream!
-    calculate_udp_headers(streamID);
+    uint8_t source_mac[6];
+    intf->getMacAddr(source_mac);
+    uint8_t header[WSTR_TEMPLATE_SIZE];
+    stream_udp_header(header, streamID, source_mac, ip[0], next.dest_mac, next.dest_ip, next.dest_port);
 
-    if (cmd->bufferSize) {
-        int stopAfter = cmd->bufferSize;
-        cmd->bufferSize = 0;
-
-        if (xTimerChangePeriod(timers[streamID], stopAfter, 50) == pdTRUE) {
-            if (xTimerStart(timers[streamID], 50) != pdTRUE) {
-                return SSRET_INTERNAL_ERROR;
-            }
-            printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
-
+    xSemaphoreTake(wifi_lock, portMAX_DELAY);
+    // A template is written only while its stream is off, so a running stream stops first.
+    wstr_result_t result = stopWifiStream(streamID);
+    if (result == WSTR_OK) {
+        if (streamID == STREAM_ID_VIDEO) {
+            result = wifiStreamer->start_video(header, STREAM_MODE_INTERVAL(cmd->mode), !(cmd->mode & STREAM_MODE_RAW));
+        } else {
+            result = wifiStreamer->start_audio(header, !(cmd->mode & STREAM_MODE_FULL_RATE), (cmd->mode & STREAM_MODE_MULAW) != 0);
         }
     }
+    if (result == WSTR_OK) {
+        wifi_stream_t *stream = &wifi_streams[streamID];
+        taskENTER_CRITICAL();
+        stream->dest = next;
+        stream->source_ip = ip[0];
+        stream->mode = cmd->mode;
+        memcpy(stream->header, header, WSTR_TEMPLATE_SIZE);
+        if (streamID == STREAM_ID_VIDEO) {
+            wifi_palette_requested = (cmd->mode & STREAM_MODE_PALETTE) != 0;
+        }
+        taskEXIT_CRITICAL();
+    }
+    xSemaphoreGive(wifi_lock);
+    // The link or the address may have changed while the destination was resolved.
+    notifyWifiTask(WIFI_EVENT_NETWORK);
+    if (streamID == STREAM_ID_VIDEO) {
+        wakePaletteTask();
+    }
+    return wifi_stream_result(result);
+}
 
-    return SSRET_OK;
+// Called with wifi_lock taken.
+wstr_result_t DataStreamer :: stopWifiStream(int streamID)
+{
+    taskENTER_CRITICAL();
+    wifi_streams[streamID].dest.enable = 0;
+    if (streamID == STREAM_ID_VIDEO) {
+        wifi_palette_requested = false;
+    }
+    taskEXIT_CRITICAL();
+    if (streamID == STREAM_ID_VIDEO) {
+        wakePaletteTask();
+    }
+    return (streamID == STREAM_ID_VIDEO) ? wifiStreamer->stop_video() : wifiStreamer->stop_audio();
+}
+
+void DataStreamer :: wifiTask()
+{
+    while (true) {
+        uint32_t events = 0;
+        xTaskNotifyWait(0, 0xFFFFFFFF, &events, portMAX_DELAY);
+
+        xSemaphoreTake(wifi_lock, portMAX_DELAY);
+        NetworkInterface *intf = wifiInterface();
+        uint32_t ip[3] = { 0, 0, 0 };
+        if (intf) {
+            intf->getIpAddr((uint8_t *)ip);
+        }
+        wifi_stream_state_t states[2];
+        wifi_stream_action_t actions[2];
+        for (int id = STREAM_ID_VIDEO; id <= STREAM_ID_AUDIO; id++) {
+            states[id].enabled = (wifi_streams[id].dest.enable != 0);
+            states[id].source_ip = wifi_streams[id].source_ip;
+        }
+        wifi_stream_actions(intf && intf->is_link_up(), ip[0], (events & WIFI_EVENT_STANDARD) != 0, states, actions);
+        for (int id = STREAM_ID_VIDEO; id <= STREAM_ID_AUDIO; id++) {
+            if (actions[id] == WIFI_STREAM_STOP) {
+                printf("WiFi link down or address changed: WiFi stream %d stopped\n", id);
+                stopWifiStream(id);
+            }
+        }
+        if (actions[STREAM_ID_VIDEO] == WIFI_STREAM_RESTART) {
+            const wifi_stream_t *video = &wifi_streams[STREAM_ID_VIDEO];
+            wstr_result_t result = wifiStreamer->stop_video();
+            if (result == WSTR_OK) {
+                result = wifiStreamer->start_video(video->header, STREAM_MODE_INTERVAL(video->mode),
+                                                   !(video->mode & STREAM_MODE_RAW));
+            }
+            if (result != WSTR_OK) {
+                printf("WiFi video stream could not restart after a change of the video standard (%d)\n", (int)result);
+                stopWifiStream(STREAM_ID_VIDEO);
+            }
+        }
+        xSemaphoreGive(wifi_lock);
+    }
 }
 
 SubsysResultCode_e DataStreamer :: stopStream(SubsysCommand *cmd)
 {
-    int streamID = cmd->mode;
+    int streamID = cmd->mode & 0xFF;
     if ((streamID < 0) || (streamID > 3)) {
         return SSRET_INVALID_PARAMETER;
     }
-    stream_config_t *stream = &streams[streamID];
-    stream->enable = 0;
-    if (streamID == 0) {
-        palette_stream_requested = false;
-        wakePaletteTask();
+    const bool all = (cmd->mode & STREAM_MODE_ALL_INTERFACES) != 0;
+    const bool wifi = all || (cmd->mode & STREAM_MODE_WIFI);
+    if (all || !wifi) {
+        stream_config_t *stream = &streams[streamID];
+        stream->enable = 0;
+        if (streamID == 0) {
+            palette_stream_requested = false;
+            wakePaletteTask();
+        }
+        calculate_udp_headers(streamID);
     }
-    calculate_udp_headers(streamID);
+    // A stop answers once the stream bit is clear. A buffer the hardware still holds after
+    // the time limit stays allocated until the hardware lets go of it.
+    if (wifi && wifiStreamer && wifi_lock && (streamID <= STREAM_ID_AUDIO)) {
+        xSemaphoreTake(wifi_lock, portMAX_DELAY);
+        stopWifiStream(streamID);
+        xSemaphoreGive(wifi_lock);
+    }
     return SSRET_OK;
 }
 
@@ -322,7 +568,7 @@ void DataStreamer :: update_task_items(bool writablePath)
     myActions.stopDbg->setHidden(streams[2].enable == 0);
 }
 
-void DataStreamer :: send_udp_packet(uint32_t ip, uint16_t port)
+void DataStreamer :: send_udp_packet(NetworkInterface *intf, uint32_t ip, uint16_t port)
 {
     int sockfd;
     struct sockaddr_in server;
@@ -334,9 +580,10 @@ void DataStreamer :: send_udp_packet(uint32_t ip, uint16_t port)
         return;
     }
 
-    // The FPGA uses the wired port, regardless of lwIP's default route.
-    if (!NetworkInterface::getInterface(0)->bindSocket(sockfd)) {
-        printf("Error binding stream socket to wired interface\n");
+    // The query leaves through the interface of the stream, regardless of lwIP's default
+    // route, so that the address lands in the ARP table of that interface.
+    if (!intf->bindSocket(sockfd)) {
+        printf("Error binding stream socket to its interface\n");
         lwip_close(sockfd);
         return;
     }
@@ -355,9 +602,9 @@ void DataStreamer :: send_udp_packet(uint32_t ip, uint16_t port)
     lwip_close(sockfd);
 }
 
-bool DataStreamer :: openPaletteSocket()
+bool DataStreamer :: openPaletteSocket(int link)
 {
-    NetworkInterface *intf = NetworkInterface :: getInterface(0);
+    NetworkInterface *intf = (link == PALETTE_LINK_WIFI) ? wifiInterface() : NetworkInterface :: getInterface(0);
     if (!intf) {
         return false;
     }
@@ -365,9 +612,11 @@ bool DataStreamer :: openPaletteSocket()
     if (sock < 0) {
         return false;
     }
-    // Leave through the interface the FPGA VIC stream uses, from its source
-    // port, so palette and video arrive from one address and port. Left to
-    // itself, lwIP would route unicast over whichever interface it prefers.
+    // Leave through the interface of the VIC stream, from its source port, so
+    // palette and video arrive from one address and port. Left to itself, lwIP
+    // would route unicast over whichever interface it prefers. Both links bind
+    // the same port, each on its own interface, which lwIP allows only with
+    // SO_REUSEADDR on both.
     struct ifreq iface;
     memset(&iface, 0, sizeof(iface));
     intf->getNetifName(iface.ifr_name, sizeof(iface.ifr_name));
@@ -376,55 +625,77 @@ bool DataStreamer :: openPaletteSocket()
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = INADDR_ANY;
     local.sin_port = htons(53248);
+    const int reuse = 1;
     if ((setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, &iface, sizeof(iface)) < 0) ||
+        (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) ||
         (bind(sock, (const struct sockaddr *)&local, sizeof(local)) < 0)) {
         lwip_close(sock);
         return false;
     }
-    palette_socket = sock;
-    palette_socket_dest_ip = 0;
-    palette_socket_dest_port = 0;
+    palette_socket[link] = sock;
+    palette_socket_dest_ip[link] = 0;
+    palette_socket_dest_port[link] = 0;
     return true;
 }
 
-void DataStreamer :: closePaletteSocket()
+void DataStreamer :: closePaletteSocket(int link)
 {
-    if (palette_socket >= 0) {
-        lwip_close(palette_socket);
-        palette_socket = -1;
+    if (palette_socket[link] >= 0) {
+        lwip_close(palette_socket[link]);
+        palette_socket[link] = -1;
     }
 }
 
 // Returns whether a send was attempted, so that failed attempts are paced too.
 bool DataStreamer :: sendVicPalette()
 {
+    palette_source_t wired, wifi;
     taskENTER_CRITICAL();
-    const bool requested = palette_stream_requested && streams[0].enable;
-    const uint32_t dest_ip = streams[0].dest_ip;
-    const int dest_port = streams[0].dest_port;
+    wired.requested = palette_stream_requested;
+    wired.enabled = streams[0].enable;
+    wired.dest_ip = streams[0].dest_ip;
+    wired.dest_port = streams[0].dest_port;
+    wifi.requested = wifi_palette_requested;
+    wifi.enabled = wifi_streams[STREAM_ID_VIDEO].dest.enable;
+    wifi.dest_ip = wifi_streams[STREAM_ID_VIDEO].dest.dest_ip;
+    wifi.dest_port = wifi_streams[STREAM_ID_VIDEO].dest.dest_port;
     taskEXIT_CRITICAL();
 
-    if (!requested) {
-        closePaletteSocket();
-        return false;
+    palette_route_t routes[PALETTE_LINKS];
+    palette_routes(wired, wifi, routes);
+
+    bool attempted = false;
+    for (int link = 0; link < PALETTE_LINKS; link++) {
+        if (!routes[link].send) {
+            closePaletteSocket(link);
+            continue;
+        }
+        attempted = true;
+        sendVicPaletteOn(link, routes[link].dest_ip, routes[link].dest_port);
     }
-    if ((palette_socket < 0) && !openPaletteSocket()) {
-        return true;
+    return attempted;
+}
+
+void DataStreamer :: sendVicPaletteOn(int link, uint32_t dest_ip, int dest_port)
+{
+    if ((palette_socket[link] < 0) && !openPaletteSocket(link)) {
+        return;
     }
+    const int sock = palette_socket[link];
     // Connected, so lwIP accepts datagrams only from the destination, and
     // drained below, so not even those can pin its few netbufs.
-    if ((palette_socket_dest_ip != dest_ip) || (palette_socket_dest_port != dest_port)) {
+    if ((palette_socket_dest_ip[link] != dest_ip) || (palette_socket_dest_port[link] != dest_port)) {
         struct sockaddr_in destination;
         memset(&destination, 0, sizeof(destination));
         destination.sin_family = AF_INET;
         destination.sin_addr.s_addr = dest_ip;
         destination.sin_port = htons(dest_port);
-        if (connect(palette_socket, (const struct sockaddr *)&destination, sizeof(destination)) < 0) {
-            closePaletteSocket();
-            return true;
+        if (connect(sock, (const struct sockaddr *)&destination, sizeof(destination)) < 0) {
+            closePaletteSocket(link);
+            return;
         }
-        palette_socket_dest_ip = dest_ip;
-        palette_socket_dest_port = dest_port;
+        palette_socket_dest_ip[link] = dest_ip;
+        palette_socket_dest_port[link] = dest_port;
     }
 
     uint8_t packet[60] = { 0 };
@@ -442,12 +713,11 @@ bool DataStreamer :: sendVicPalette()
 
     // A failed send leaves nothing behind on a UDP socket; the next wake
     // simply tries again.
-    send(palette_socket, packet, sizeof(packet), 0);
+    send(sock, packet, sizeof(packet), 0);
 
     uint8_t discard[16];
-    while (recv(palette_socket, discard, sizeof(discard), MSG_DONTWAIT) > 0)
+    while (recv(sock, discard, sizeof(discard), MSG_DONTWAIT) > 0)
         ;
-    return true;
 }
 
 void DataStreamer :: wakePaletteTask()
@@ -459,7 +729,7 @@ void DataStreamer :: wakePaletteTask()
 
 void DataStreamer :: vicPaletteChanged()
 {
-    if (palette_stream_requested) {
+    if (palette_stream_requested || wifi_palette_requested) {
         wakePaletteTask();
     }
 }
@@ -476,7 +746,7 @@ void DataStreamer :: paletteTask()
     while (true) {
         // Notifications latch: a start between this read and the wait still
         // ends the wait at once.
-        const TickType_t wait = palette_stream_requested ? repeat_ticks : portMAX_DELAY;
+        const TickType_t wait = (palette_stream_requested || wifi_palette_requested) ? repeat_ticks : portMAX_DELAY;
         const uint32_t notified = ulTaskNotifyTake(pdTRUE, wait);
         if (notified && sent) {
             const TickType_t elapsed = xTaskGetTickCount() - last_send;
@@ -494,23 +764,7 @@ void DataStreamer :: paletteTask()
 
 void DataStreamer :: calculate_udp_headers(int id)
 {
-    uint8_t header[42] = { 0x01, 0x00, 0x5E, 0x00, 0x01, 0x40, // destination MAC
-                           0x00, 0x15, 0x41, 0xAA, 0xAA, 0x01, // source MAC
-                           0x08, 0x00, // ethernet type = IP
-                           // Ethernet Header (offset 14)
-                           0x45, 0x00,
-                           0x00, 0x1C, // 16, length = 28, but needs to be updated
-                           0xBB, 0xBB, // 18, ID // sum = 100e5 => 00e6
-                           0x40, 0x00, // 20, fragmenting and stuff => disable, no offset
-                           0x40, 0x11, // 22, TTL, protocol = UDP
-                           0x00, 0x00, // 24, checksum to be filled in
-                           0xEF, 0x00, 0x01, 0x40, // 26, source IP
-                           0xC0, 0xA8, 0x01, 0x40, // 30, destination IP
-                           // UDP header
-                           0xD0, 0x00, // 34, source port (53248 = VIC)
-                           0x2A, 0xF8, // 36, destination port (11000)
-                           0x00, 0x08, // 38, Length of UDP = 8 + payload length
-                           0x00, 0x00 }; // 40, unused checksum
+    uint8_t header[42];
 
     if ((id < 0) || (id >> 3)) {
         return;
@@ -527,62 +781,7 @@ void DataStreamer :: calculate_udp_headers(int id)
 
     printf("__Calculate UDP Headers__\nID = %d, IP = %08x, Dest = %08x:%d, Enable = %d\n", id, my_ip, stream->dest_ip, stream->dest_port, stream->enable);
 
-    // source port: 53248, 54272, 6510 or 1541
-    switch(id) {
-    case 0:
-        header[34] = 0xD0; header[35] = 0x00; break;
-    case 1:
-        header[34] = 0xD4; header[35] = 0x00; break;
-    case 2:
-        header[34] = 0x19; header[35] = 0x6E; break;
-    case 3:
-        header[34] = 0x06; header[35] = 0x05; break;
-    }
-
-    // Source MAC
-    memcpy(header+6, my_mac, 6);
-
-    // Source IP
-    header[29] = (uint8_t)(my_ip >> 24);
-    header[28] = (uint8_t)(my_ip >> 16);
-    header[27] = (uint8_t)(my_ip >> 8);
-    header[26] = (uint8_t)(my_ip >> 0);
-
-    // Destination IP
-    header[33] = (uint8_t)(stream->dest_ip >> 24);
-    header[32] = (uint8_t)(stream->dest_ip >> 16);
-    header[31] = (uint8_t)(stream->dest_ip >> 8);
-    header[30] = (uint8_t)(stream->dest_ip >> 0);
-
-    // destination mac
-    if ((stream->dest_ip & 0x000000F0) == 0x000000E0) {
-        header[3] = header[31] & 0x7F;
-        header[4] = header[32];
-        header[5] = header[33];
-    } else if(stream->dest_ip == 0xFFFFFFFF) {
-        memset(header, 0xFF, 6);
-    } else {
-        memcpy(header, stream->dest_mac, 6);
-    }
-
-    // Destination port
-    header[36] = (uint8_t)(stream->dest_port >> 8);
-    header[37] = (uint8_t)(stream->dest_port & 0xFF);
-
-    // Now recalculate the IP checksum
-    uint32_t sum = 0;
-    for (int i=0; i < 10; i++) {
-        uint16_t temp = ((uint16_t)header[2*i + 14]) << 8;
-        temp |= header[2*i + 15];
-        sum += temp;
-    }
-    // one's complement fix up
-    while(sum & 0xFFFF0000) {
-    	sum = (sum >> 16) + (sum & 0xFFFF);
-    }
-    // write back
-    header[24] = 0xFF ^ (uint8_t)(sum >> 8);
-    header[25] = 0xFF ^ (uint8_t)sum;
+    stream_udp_header(header, id, my_mac, my_ip, stream->dest_mac, stream->dest_ip, stream->dest_port);
 
     // copy to hw
     for(int i=0;i<42;i++) {

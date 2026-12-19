@@ -168,6 +168,8 @@ SRCS_CC	 =  u64ii_init.cc \
 			reu_preloader.cc \
 			led_strip.cc \
 			data_streamer.cc \
+			stream_setup.cc \
+			wifi_streamer.cc \
 			configio.cc \
 			u64_config.cc \
 			sid_editor.cc \

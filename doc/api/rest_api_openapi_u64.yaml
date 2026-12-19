@@ -2521,6 +2521,92 @@ paths:
                   value:
                     errors:
                       - SubSystem does not exist
+  '/v1/machine:screenshot':
+    get:
+      tags:
+        - Machine
+      summary: Take a screenshot of the VIC output
+      description: |2-
+        Grabs the next complete VIC frame and returns it as a binary attachment. The frame is 384 pixels wide and has 272 lines on a PAL machine and 240 on an NTSC machine, the area of the video stream. No picture is torn: the frame is grabbed whole and not written again until it has been copied out.
+
+        `format=bmp` returns a BMP file with 4 bits per pixel, whose colour table is the active VIC palette. `format=raw` returns the frame as stored: 192 bytes per line, top line first, two pixels per byte with the left one in the low nibble, each pixel a VIC colour number.
+
+        The call works with and without a running stream; a running WiFi video stream skips at most one frame. Requests are served one at a time, and a second one waits for the first. The WiFi stream block of the FPGA does the grab, so without it the call answers 501.
+      operationId: getScreenshot
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: '`bmp` for a BMP file, `raw` for the frame as stored.'
+          schema:
+            type: string
+            enum:
+              - bmp
+              - raw
+            default: bmp
+          example: raw
+      responses:
+        '200':
+          description: The frame, offered as screenshot.bmp or screenshot.raw.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Format must be bmp or raw:
+                  value:
+                    errors:
+                      - Format must be bmp or raw
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '501':
+          description: Not implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The FPGA has no WiFi stream block:
+                  value:
+                    errors:
+                      - The FPGA has no WiFi stream block
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The screenshot did not complete in time:
+                  value:
+                    errors:
+                      - The screenshot did not complete in time
+                An earlier screenshot is still pending in the hardware:
+                  value:
+                    errors:
+                      - An earlier screenshot is still pending in the hardware
+                Every attempt of the screenshot ended early:
+                  value:
+                    errors:
+                      - Every attempt of the screenshot ended early
+        '507':
+          description: Insufficient storage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Out of memory:
+                  value:
+                    errors:
+                      - Out of memory
   '/v1/machine:writemem':
     post:
       tags:
@@ -3356,9 +3442,11 @@ paths:
 
         To send to a single host the device looks up that host's hardware address on the wired port, or the gateway's when the host is on another subnet. When name resolution or the hardware-address lookup fails, the call fails with 404.
 
-        Video and debug share hardware and cannot both run, so starting video stops debug first.
+        Video and debug share hardware and cannot both run on the wire, so starting video on the wire stops debug first.
 
-        The streams leave through the wired Ethernet port only, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected.
+        By default the streams leave through the wired Ethernet port, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected.
+
+        With `interface=wifi`, video and audio leave through the WiFi interface instead, from the addresses of that interface, to a single host; a multicast group or broadcast is refused. This needs the WiFi stream block of the FPGA (501 without it) and a WiFi link with an IP address (503 without it). The debug stream stays on the wire. A WiFi stream and a wired stream of the same kind run side by side, and starting a running WiFi stream again restarts it with the new options. WiFi video is coded with PackBits unless `encoding=raw` asks for the packets of the wired stream, and its frame rate follows what the link takes; `interval` limits it further. WiFi audio is mono with 16 bit samples at 24 kHz unless `rate` or `coding` say otherwise, in packets of 192 samples behind a 4 byte header: a packet number, a format byte (bit 0 mu-law, bit 2 half rate) and a zero byte. A WiFi video stream restarts by itself when the video standard changes, and both WiFi streams stop when the WiFi link goes down or its address changes.
       operationId: startStream
       parameters:
         - name: stream
@@ -3382,10 +3470,61 @@ paths:
         - name: palette
           in: query
           required: false
-          description: 'For video, request runtime VIC palette packets (0 or 1). The setting is device-wide: it applies to every receiver of the stream, and the most recent start sets it.'
+          description: 'For video, request runtime VIC palette packets (0 or 1). The packets leave through the interface of the video stream. The setting is device-wide per interface: it applies to every receiver of the stream, and the most recent start sets it.'
           schema:
             type: integer
           example: 0
+        - name: interface
+          in: query
+          required: false
+          description: The interface the stream leaves through.
+          schema:
+            type: string
+            enum:
+              - ethernet
+              - wifi
+            default: ethernet
+          example: wifi
+        - name: encoding
+          in: query
+          required: false
+          description: 'For WiFi video: `packbits` codes each packet with PackBits, `raw` sends the packets of the wired stream.'
+          schema:
+            type: string
+            enum:
+              - packbits
+              - raw
+            default: packbits
+          example: raw
+        - name: interval
+          in: query
+          required: false
+          description: 'For WiFi video: send at most one frame in this many.'
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 255
+            default: 1
+          example: 2
+        - name: rate
+          in: query
+          required: false
+          description: 'For WiFi audio: the sample rate in Hz, 24000 or 48000.'
+          schema:
+            type: integer
+            default: 24000
+          example: 48000
+        - name: coding
+          in: query
+          required: false
+          description: 'For WiFi audio: `pcm` sends 16 bit samples, `mulaw` G.711 mu-law bytes.'
+          schema:
+            type: string
+            enum:
+              - pcm
+              - mulaw
+            default: pcm
+          example: mulaw
       responses:
         '200':
           description: The stream is running.
@@ -3404,6 +3543,42 @@ paths:
                   value:
                     errors:
                       - Palette must be 0 or 1 and is only valid for the video stream
+                Interface must be ethernet or wifi:
+                  value:
+                    errors:
+                      - Interface must be ethernet or wifi
+                The debug stream is sent over Ethernet only:
+                  value:
+                    errors:
+                      - The debug stream is sent over Ethernet only
+                Encoding and interval are only valid for a WiFi video stream:
+                  value:
+                    errors:
+                      - Encoding and interval are only valid for a WiFi video stream
+                Encoding must be raw or packbits:
+                  value:
+                    errors:
+                      - Encoding must be raw or packbits
+                Interval must be a whole number from 1 to 255:
+                  value:
+                    errors:
+                      - Interval must be a whole number from 1 to 255
+                Rate and coding are only valid for a WiFi audio stream:
+                  value:
+                    errors:
+                      - Rate and coding are only valid for a WiFi audio stream
+                Rate must be 24000 or 48000:
+                  value:
+                    errors:
+                      - Rate must be 24000 or 48000
+                Coding must be pcm or mulaw:
+                  value:
+                    errors:
+                      - Coding must be pcm or mulaw
+                A WiFi stream needs a single host, not a multicast group or broadcast:
+                  value:
+                    errors:
+                      - A WiFi stream needs a single host, not a multicast group or broadcast
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -3432,12 +3607,52 @@ paths:
                   value:
                     errors:
                       - Wired Ethernet link is down or has no IP address
+        '501':
+          description: Not implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The FPGA has no WiFi stream block:
+                  value:
+                    errors:
+                      - The FPGA has no WiFi stream block
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                WiFi link is down or has no IP address:
+                  value:
+                    errors:
+                      - WiFi link is down or has no IP address
+                The WiFi stream hardware has not released its buffer yet:
+                  value:
+                    errors:
+                      - The WiFi stream hardware has not released its buffer yet
+        '507':
+          description: Insufficient storage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Out of memory:
+                  value:
+                    errors:
+                      - Out of memory
   '/v1/streams/{stream}:stop':
     put:
       tags:
         - Streams
       summary: Stop a data stream
-      description: Stops the named stream. Stopping a stream that is not running is not an error, so this is safe to call unconditionally when a client shuts down.
+      description: |2-
+        Stops the named stream. Stopping a stream that is not running is not an error, so this is safe to call unconditionally when a client shuts down.
+
+        Without `interface`, the stream stops on the wire and on WiFi. A WiFi video stream ends with a complete frame; the call waits for it for at most half a second, and a frame buffer still in use after that is freed once the hardware has finished with it.
       operationId: stopStream
       parameters:
         - name: stream
@@ -3451,6 +3666,16 @@ paths:
               - audio
               - debug
           example: video
+        - name: interface
+          in: query
+          required: false
+          description: Stop the stream on this interface only.
+          schema:
+            type: string
+            enum:
+              - ethernet
+              - wifi
+          example: wifi
       responses:
         '200':
           description: The stream is stopped.
@@ -3458,6 +3683,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Interface must be ethernet or wifi:
+                  value:
+                    errors:
+                      - Interface must be ethernet or wifi
+                The debug stream is sent over Ethernet only:
+                  value:
+                    errors:
+                      - The debug stream is sent over Ethernet only
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
