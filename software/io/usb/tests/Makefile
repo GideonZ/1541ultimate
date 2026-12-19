@@ -4,7 +4,7 @@ KEYBOARD_TEST_FLAGS := $(CXXFLAGS) -I../../c64 -DNO_FILE_ACCESS
 
 VT100_TEST_FLAGS := $(CXXFLAGS) -I../../c64
 
-all: mouse keyboard keyboard-queue keyboard-c64 selection parser-faults vt100-escape scsi-max-lun bot-policy scsi-exec
+all: mouse keyboard keyboard-queue keyboard-c64 selection parser-faults vt100-escape telnet-filter scsi-max-lun bot-policy scsi-exec
 
 mouse:
 	$(CXX) $(CXXFLAGS) usb_hid_mouse_test.cpp host_test_main.cpp -lpthread -o usbHidMouseTest && ./usbHidMouseTest
@@ -26,6 +26,9 @@ parser-faults:
 
 vt100-escape:
 	$(CXX) $(VT100_TEST_FLAGS) vt100_escape_test.cpp ../../stream/keyboard_vt100.cc host_test_main.cpp -lpthread -o vt100EscapeTest && ./vt100EscapeTest
+
+telnet-filter:
+	$(CXX) $(CXXFLAGS) -I../../../network telnet_filter_test.cpp host_test_main.cpp -lpthread -o telnetFilterTest && ./telnetFilterTest
 
 bot-policy:
 	$(CXX) $(CXXFLAGS) usb_bot_policy_test.cpp -o usbBotPolicyTest && ./usbBotPolicyTest
