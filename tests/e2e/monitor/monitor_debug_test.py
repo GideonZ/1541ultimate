@@ -57,7 +57,6 @@ FORBIDDEN_DEBUG_TEXT = (
 )
 
 READY_SCREEN_TOKEN = bytes([0x12, 0x05, 0x01, 0x04, 0x19])
-SAFE_CPU_PORT_VALUE = 0x37
 SAFE_CPU_PORT_LOW_BITS = 0x07
 
 # Optional suite chunking for diagnostics. The default is a true single-process full
@@ -939,18 +938,6 @@ def _c64_running() -> Iterator[None]:
             session.backend.ensure_ready()
 
 
-def _force_safe_cpu_port(rest_host: str, context: str) -> None:
-    # Some destructive banking regressions deliberately run with $0001 low bits
-    # clear, which can keep KERNAL/I/O hidden across a raw C64 reset. Restore only
-    # the 6510 port latch through the same REST memory aperture used by the tests,
-    # then prove the low bits before issuing reset.
-    mt.write_rest_memory(rest_host, 0x0001, bytes([SAFE_CPU_PORT_VALUE]))
-    readback = mt.read_rest_memory(rest_host, 0x0001, 1)[0]
-    if (readback & 0x07) != SAFE_CPU_PORT_LOW_BITS:
-        raise mt.Failure(
-            f"{context}: failed to restore $0001 low bits, read ${readback:02X}")
-
-
 def _restore_safe_banking_display_hygiene(rest_host: str, session: mt.MonitorSession,
                                           context: str) -> None:
     # Reset + verify, but tolerate a transient load-degraded slow resume: if the
@@ -958,7 +945,6 @@ def _restore_safe_banking_display_hygiene(rest_host: str, session: mt.MonitorSes
     # down, hard-reset again, and retry. Only a persistently wedged machine fails.
     last_exc: mt.Failure | None = None
     for attempt in range(HYGIENE_RECOVERY_ATTEMPTS):
-        _force_safe_cpu_port(rest_host, context)
         _reset_c64_core(rest_host)
         try:
             _reopen_monitor(session)
@@ -4956,8 +4942,6 @@ def main() -> int:
                 session.close()
                 session = None
                 mt.TestConfig.session = None
-            if args.target == "u64":
-                _force_safe_cpu_port(rest_host, f"pre-{name} reset")
             _reset_c64_core(rest_host)
             mt.wait_for_monitor_ready(args.host, args.port, args.password, args.timeout)
             session = mt.MonitorSession(args.host, args.port, args.password, args.timeout, args.mode)

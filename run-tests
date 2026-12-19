@@ -266,6 +266,7 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     # readmem and writemem back to back while machine:menu_button opens and closes the
     # menu; every answer must be the data, none the $FF a half-frozen bus gives (#1106).
+    # Opening the menu must also run no code on the 6510 (#1205).
     Suite("e2e", "menu-freeze-dma", "tests/e2e/api/menu_freeze_dma_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # machine:reset sent while the menu is opening must not crash the device.
@@ -559,6 +560,9 @@ SUITES: Sequence[Suite] = (
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
     Suite("e2e", "assembly64", "tests/e2e/io/c64/assembly64_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@", profile=profiles.QUICK),
+    # Runs the Albert Jumpman Junior disk through Mount & Run and reopens a different PRG.
+    Suite("e2e", "assembly64-jumpman-reload", "tests/e2e/io/c64/assembly64_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@ --test jumpman-reload", manual=True),
     # Measures the keystroke injection every other suite depends on: a lost key
     # fails whichever check was typing at the time and names no rate, so this
     # names one. One batch of the largest size the input API accepts, which is
@@ -695,6 +699,12 @@ SUITES: Sequence[Suite] = (
     # It reads the streams without taking them, so it runs under --record too.
     Suite("e2e", "freezer-audio", "tests/e2e/io/c64/freezer_audio_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+    # A CPU write to $00 or $01 stores the byte the VIC-II fetched in the RAM
+    # underneath (#1168), which the copy protection in #1098 checks. The suite
+    # makes everything the VIC-II fetches one marker, and reads the two cells
+    # by DMA. The behaviour is the FPGA core's.
+    Suite("e2e", "cpu-port-ram-write", "tests/e2e/io/c64/cpu_port_ram_write_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # A SID tune that reaches the last page of memory has to play with its
     # memory intact. Its end is $10000 when its last byte is $FFFF, which the
     # 16-bit end address cannot hold. Three synthetic PSIDs, the first ending

@@ -242,6 +242,12 @@ result. What the selection cuts is how many transports a mode is repeated on.
 | `ram-rur-rom-ram:overlay` | 2 | Twelve boundary crossings in one session - RAM into RAM-under-ROM and back, then into visible ROM and back, twice. The worst intersection in the recorded history. |
 | `ram-rur-rom-ram:freeze` | 2 | The same crossings with the freezer owning the machine, so each crossing also crosses an unfreeze/refreeze pair. |
 
+The overlay cells need an HDMI display on the device. Without one the firmware
+opens the freeze UI for `Overlay on HDMI`, and the overlay cells then test the
+freeze path. The gate measures this before the first cell and reports the check
+"The overlay cells run on the HDMI overlay" as skipped. A change to the overlay
+path needs a run in which that check is `OK`.
+
 ### Semantic groups, Telnet
 
 The gate runs these groups over Telnet, which leaves the C64 running while the
@@ -297,16 +303,13 @@ copied by `menu_screen` while it was half redrawn), twice in two runs, with
 repetitions 1 and 2 passing both times. Two repetitions would not reach it.
 
 The split plan is therefore `ram:overlay` three times, the seven semantic groups
-whose checks are reachable, and the two focused scopes that exist only for a
+whose checks are reachable, and the focused scope that exists only for a
 split session and that no cell reaches, because the matrix driver skips monitor
 bank selection on a U2:
 
 - `--focus banking`: five CPU-port states resolved to their visible sources,
   including the CPU0/CPU4 pair that expose the same map, which is what proves
   CHAREN itself was captured rather than inferred from the ROM signatures.
-- `--focus entry-footer`: six CPU-port states x four VIC banks, asserted on the
-  monitor's **first** frame. A footer that is only correct after a step is a
-  footer reporting the debugger's banking instead of the program's.
 
 Two preconditions have to hold on the host or every assertion fails in a way
 that looks like a firmware defect: `Cartridge Preference` must be `External` on
@@ -456,7 +459,7 @@ suite: a little over a third of the hardware time, and one command.
 
 On a `u2@c64u` split session the cell count drops to 2 but every keystroke
 crosses the expansion bus, the random-program run is about 2.6 times slower per
-program, and the two focused scopes are added. Expect **45-60 minutes**. That
+program, and the focused scope is added. Expect **45-60 minutes**. That
 figure is a projection: no 45-cell matrix run has ever completed on a split
 session, so there is no measured baseline to scale from.
 

@@ -84,6 +84,7 @@ public:
     void input_copy(uint8_t *data, int len) {}
     bool enabled_in_config(void);
     void effectuate_settings(void);
+    void getSubItems(Browsable *parent, IndexedList<Browsable *> &list, int &error);
     static SubsysResultCode_e enable(SubsysCommand *cmd);
     static void set_enabled(bool on);
     static SubsysResultCode_e disable(SubsysCommand *cmd);

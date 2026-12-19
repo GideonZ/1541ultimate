@@ -29,13 +29,14 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest import mock
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
 sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                             if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
 from selftest import expect  # noqa: E402
+import cabling  # noqa: E402
 import config_snapshot  # noqa: E402
 import profiles  # noqa: E402
 import health  # noqa: E402
@@ -1170,12 +1171,11 @@ def run_bench_topology_checks(runner):
                 raise Failure(f"{value!r} was accepted")
 
     with check("two spellings of the same machines are one target"):
-        with declared_computers("u2@c64u"):
+        # Settled, so resolving the names does not ask the machines what they are.
+        with (declared_computers("u2@c64u"),
+              mock.patch.dict(os.environ, {cabling.SETTLED_ENV: "1"})):
             args = parser.parse_args(["u2@c64u", "c64u", "u2"])
-            # This checks declared topology, not a live cabling probe. Without
-            # this stub the device-free policy suite tries real bench aliases.
-            with patch("runtests.cli.cabling.establish", return_value=[]):
-                resolved = runner.resolve_targets(args)
+            resolved = runner.resolve_targets(args)
             expect("tokens", [t.token for t in resolved], ["u2@c64u", "c64u"])
 
 
@@ -1201,7 +1201,6 @@ def declared_computers(value):
 
 def run_cabling_checks():
     """The cabling of a run is found by asking the machines, with no variable set."""
-    import cabling
     import machine
 
     class Ram:

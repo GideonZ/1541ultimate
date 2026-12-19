@@ -203,6 +203,19 @@ REST_MOUSE_INPUT = _fix(
     "machine:input accepts mouse events and reports the mouse's state",
     (C64U,))
 
+# The strict JSON reading of GideonZ/1541ultimate#1193, which the "almost
+# valid" and "1.0 or 1e0" checks of tests/e2e/api/input_test.py and the
+# malformed-body case of tests/e2e/api/rest_api_coverage_test.py assert. The
+# C64 Ultimate lineage still reads a request with the lenient parser and
+# accepts `1abc` as 1. machine:input is served by the input machine, so a
+# cartridge target reports its computer's gap; /v1/configs is served by the
+# device under test. Delete once the C64 Ultimate carries it.
+STRICT_REST_JSON = _fix(
+    "strict-rest-json",
+    "a REST request body that is not exactly valid JSON, or holds a value of "
+    "the wrong type, is refused with HTTP 400",
+    (C64U,))
+
 # UCI_COMPLETES_AN_REU_COMMAND (issue #740) is closed: measured on an
 # Ultimate II+L on c8b7551a, uci_targets_test passes all 37 checks ungated.
 
@@ -310,6 +323,16 @@ MAGIC_DESK_PLUS_MAPPER = _fix(
     "a Magic Desk Plus cartridge banks with seven bits at $DE00 and serves its "
     "store through the $DF00 window, rather than behaving as a plain Magic Desk",
     (U64, U2, C64U))
+
+# What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
+# FPGA core rather than in the firmware. Measured by the reporter on a C64
+# Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge
+# target reports its computer's gap. Delete once the C64 Ultimate carries it.
+CPU_PORT_WRITE_REACHES_RAM = _fix(
+    "cpu-port-write-reaches-ram",
+    "a CPU write to $00 or $01 stores the byte the VIC-II fetched in that "
+    "cycle in the RAM underneath",
+    (C64U,))
 
 # Every fix at once, for a sweep that asks whether the lagging line has caught
 # up rather than about one behaviour.

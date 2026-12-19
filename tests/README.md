@@ -126,6 +126,19 @@ python3 tests/e2e/monitor/monitor_test.py -H u2@c64u -m telnet
 [`tests/lib/targets.py`](lib/targets.py) is the one place the grammar and the
 routing live.
 
+## Assembly64 disk reload
+
+Run the Jumpman Junior scenario on an Assembly64 device with drive A enabled
+and empty. The suite uses the live catalogue and the on-device menu.
+
+```sh
+./run-tests -s assembly64-jumpman-reload -m overlay u2@c64u
+```
+
+The test opens `Jumpman (Albert)`, mounts and runs the first PRG on
+`jumpman_junior_albert.d64`, then interrupts the program and opens the
+second PRG's context menu.
+
 ## Host requirements
 
 The suites run on the machine driving the device, so a few Python packages have
@@ -290,6 +303,7 @@ Profiles, shallowest first. A suite runs from its own profile up.
 
 e2e:
   assembly64                        .      x      x      x      x
+  assembly64-jumpman-reload         .      .      .      x      x
   av-stream                         .      .      x      x      x
   browser-cbm-names                 .      x      x      x      x
   browser-filesystem-refresh        .      .      x      x      x
@@ -301,6 +315,7 @@ e2e:
   cfg-unknown-items                 .      .      x      x      x
   cfg-whitespace                    .      .      x      x      x
   comal80-cartridge                 .      .      x      x      x
+  cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
   d81-track-bounds                  .      x      x      x      x
   deferred-machine-actions          .      .      x      x      x
@@ -412,8 +427,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39     95    117    117
-  suite runs                       16     39     95    234    351
+  suites                           16     39     96    119    119
+  suite runs                       16     39     96    238    357
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

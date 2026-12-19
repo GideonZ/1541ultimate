@@ -46,7 +46,7 @@ def production_client_reaches_the_double() -> str:
     """The real API client drives the double with no code under test changed."""
     with DeviceDouble() as double:
         api = UltimateApi(double.target())
-        expect("version", api.version(), "0.1")
+        expect("version", api.version(), "1.0")
         info = api.info()
         expect("product", info.product, double.product)
         expect("firmware", info.firmware_version, double.firmware_version)
@@ -65,7 +65,7 @@ def the_password_header_reaches_the_device() -> str:
     """
     with DeviceDouble(password="hunter2") as double:
         expect("right password", UltimateApi(double.target(), "hunter2").version(),
-               "0.1")
+               "1.0")
         wrong = UltimateApi(double.target(), "wrong")
         try:
             wrong.version()

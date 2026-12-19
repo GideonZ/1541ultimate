@@ -73,3 +73,29 @@ TEST(WifiScanLinkTask, disabled_scan)
     boot({ EVENT_DISABLED, EVENT_RESCAN });
     CHECK(wifi.getState() == eWifi_Disabled, "still Disabled");
 }
+
+// Refreshes while the AP list is empty must leave the current scan alone.
+TEST(WifiScanLinkTask, empty_ap_list_refresh_during_scan)
+{
+    reset_world();
+    wifi.state = eWifi_Scanning;
+    Browsable parent;
+    for (int refresh = 0; refresh < 3; refresh++) {
+        IndexedList<Browsable *> items(0, NULL);
+        int error = -1;
+        wifi.netstack->getSubItems(&parent, items, error);
+        CHECK(error == 0, "the AP list refresh succeeds");
+        for (int i = 0; i < items.get_elements(); i++)
+            delete items[i];
+    }
+    CHECK(take_queued(EVENT_RESCAN) == 0, "refreshes do not queue another scan");
+
+    wifi.state = eWifi_NotConnected;
+    IndexedList<Browsable *> items(0, NULL);
+    int error = -1;
+    wifi.netstack->getSubItems(&parent, items, error);
+    CHECK(error == 0, "the idle AP list refresh succeeds");
+    CHECK(take_queued(EVENT_RESCAN) == 1, "an idle empty list requests a scan");
+    for (int i = 0; i < items.get_elements(); i++)
+        delete items[i];
+}

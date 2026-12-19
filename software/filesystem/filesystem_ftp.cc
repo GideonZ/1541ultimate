@@ -11,7 +11,7 @@
 #include "node_directfs.h"
 #include "network_config.h"
 #include "init_function.h"
-#include "json.h"
+#include "json_file.h"
 extern "C" {
 void url_decode(char *src, char *dest, int max);
 }
@@ -482,6 +482,8 @@ void add_ftp_to_root(void *_context, void *_param)
 
 InitFunction init_ftp_fs("FTP Filesystem", add_ftp_to_root, NULL, NULL, 31);
 
+static const size_t FTP_SERVER_TOKENS = 1024;
+
 void FTPRootNode :: load_servers()
 {
     File *fi;
@@ -498,14 +500,17 @@ FRESULT FTPRootNode :: save_servers()
     File *fo;
     FileManager *fm = FileManager :: getFileManager();
     fm->create_dir(CFG_FILEPATH);
-    FRESULT fres = fm->fopen(CFG_FILEPATH, FTP_SERVERS, FA_WRITE | FA_CREATE_ALWAYS, &fo);
+    FRESULT fres = keep_unreadable_json_file(CFG_FILEPATH, FTP_SERVERS, FTP_SERVER_TOKENS);
+    if (fres == FR_OK) {
+        fres = fm->fopen(CFG_FILEPATH, FTP_SERVERS, FA_WRITE | FA_CREATE_ALWAYS, &fo);
+    }
     if (fres != FR_OK) {
         return fres;
     }
 
     JSON_Object *root = JSON::Obj();
     JSON_List *servers = JSON::List();
-    root->add("version", 1);
+    root->add("version", JSON_FILE_VERSION);
     root->add("servers", servers);
 
     for (int i=0; i < children.get_elements(); i++) {
@@ -536,20 +541,10 @@ FRESULT FTPRootNode :: save_servers()
 
 void FTPRootNode :: load_servers_impl(File *f)
 {
-    uint32_t size = f->get_size();
-    if ((size > 12288) || (size < 2)) { // max 12K FTP server config file
-        return;
-    }
-    char *buffer = new char[size+1];
-
-    uint32_t transferred;
-    f->read(buffer, size, &transferred);
-    buffer[transferred] = 0;
-
-    JSON *root_json = NULL;
-    int tokens = convert_text_to_json_objects(buffer, transferred, 1024, &root_json);
-    if ((tokens > 0) && root_json && (root_json->type() == eObject)) {
-        JSON *servers_json = ((JSON_Object *)root_json)->get("servers");
+    JSON_Object *root_json;
+    read_json_file(f, FTP_SERVER_TOKENS, &root_json);
+    if (root_json) {
+        JSON *servers_json = root_json->get("servers");
         if (servers_json && (servers_json->type() == eList)) {
             JSON_List *servers = (JSON_List *)servers_json;
             for (int i=0; i < servers->get_num_elements(); i++) {
@@ -582,7 +577,6 @@ void FTPRootNode :: load_servers_impl(File *f)
         }
     }
     delete root_json;
-    delete[] buffer;
 }
 
 IndexedList<Browsable *> *BrowsableFTPRoot :: getSubItems(int &error)
@@ -595,6 +589,14 @@ IndexedList<Browsable *> *BrowsableFTPRoot :: getSubItems(int &error)
     }
     error = 0;
     return &children;
+}
+
+static void save_servers_or_tell(UserInterface *ui)
+{
+    FRESULT fres = ftp_root->save_servers();
+    if ((fres != FR_OK) && ui) {
+        ui->popup(FileSystem :: get_error_string(fres), BUTTON_OK);
+    }
 }
 
 SubsysResultCode_e BrowsableFTPRoot :: S_new_host(SubsysCommand *cmd)
@@ -629,7 +631,7 @@ SubsysResultCode_e BrowsableFTPRoot :: S_new_host(SubsysCommand *cmd)
             FTPServer *new_server = new FTPServer(ftp_root, alias->get_string(), host->get_string(), port->get_string(),
                                                     user->get_string(), passw->get_string(), folder->get_string());
             ftp_root->children.append(new_server);
-            ftp_root->save_servers();
+            save_servers_or_tell(cmd_ui);
             // FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
             break;
         } else { // some other code
@@ -697,7 +699,7 @@ SubsysResultCode_e BrowsableFTPServer :: S_edit(SubsysCommand *cmd)
             if (!serv->port) {
                 serv->port = 21;
             }
-            ftp_root->save_servers();
+            save_servers_or_tell(cmd_ui);
             FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
             break;
         } else { // some other code
@@ -733,7 +735,7 @@ SubsysResultCode_e BrowsableFTPServer :: S_remove(SubsysCommand *cmd)
     serv->get_file_info()->fs = NULL;
     delete fs;
     delete serv;
-    ftp_root->save_servers();
+    save_servers_or_tell(cmd_ui);
     FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
     return SSRET_OK;
 }
