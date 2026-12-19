@@ -244,6 +244,39 @@ TEST(Vt100Escape, TelnetEnterSurvivesAGapBeforeTheLineFeed)
 	EXPECT_EQ(read_key(keyboard, 4), -1);
 }
 
+// The Return can make the user interface push a key of its own before the LF
+// has been read: the context menu's "Enter" pushes KEY_RIGHT into the browser.
+// That key is not from the client, so the LF still completes the Enter.
+TEST(Vt100Escape, PushedKeyDoesNotEndTheTelnetEnter)
+{
+	host_test_set_ms_timer(1000);
+	ScriptedStream stream;
+	Keyboard_VT100 keyboard(&stream);
+
+	stream.feed('\r');
+	EXPECT_EQ(read_key(keyboard, 2), KEY_RETURN);
+	keyboard.push_head(KEY_RIGHT);
+	stream.feed('\n');
+	EXPECT_EQ(read_key(keyboard, 2), KEY_RIGHT);
+	EXPECT_EQ(read_key(keyboard, 4), -1);  // the LF is still part of the Enter
+	EXPECT_TRUE(stream.empty());
+}
+
+// A byte handed back after an ESC came from the client, so it counts: ESC then
+// Enter is the ESC key, then one Return.
+TEST(Vt100Escape, HandedBackReturnStillPairsWithItsLineFeed)
+{
+	host_test_set_ms_timer(1000);
+	ScriptedStream stream;
+	Keyboard_VT100 keyboard(&stream);
+
+	stream.feed("\e\r\n");
+	EXPECT_EQ(read_key(keyboard, 2), '\e');
+	EXPECT_EQ(read_key(keyboard, 2), KEY_RETURN);
+	EXPECT_EQ(read_key(keyboard, 4), -1);
+	EXPECT_TRUE(stream.empty());
+}
+
 // Ctrl+J on its own is still Ctrl+J, also right after an Enter.
 TEST(Vt100Escape, LoneLineFeedIsStillCtrlJ)
 {
