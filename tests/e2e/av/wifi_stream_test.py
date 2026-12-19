@@ -6,8 +6,7 @@ One file, one `--case` per requirement of the Wi-Fi streaming work:
   audio       Wi-Fi audio only: 24 and 48 kHz, 16 bit and mu-law, a SID tone ladder
               decoded from the packets
   video       Wi-Fi video only: coded, uncoded, every 4th frame, a picture that flips
-              colour every frame (a torn frame has two colours) and a picture that does
-              not compress
+              colour every frame (a torn frame has two colours) and random pixels
   av          Wi-Fi audio and video together, a SID tone ladder with colour changes
   rate        pictures that compress well arrive at the frame rate of the wired stream,
               with audio and REST calls
@@ -71,7 +70,7 @@ RATE_SECONDS = 10.0
 # The colour bars change colour every 8 pixels and code to about 16 kB a frame, more than the link
 # takes in the time of one VIC frame.
 BARS_FPS = 11.0
-# A picture that does not compress, and the uncoded stream, are limited by the link. This suite
+# Random pixels, and the uncoded stream, are limited by the link. This suite
 # requires 5 frames a second of them, less 10% for the measurement.
 MIN_FPS_LINK_BOUND = 5.0 * 0.9
 
@@ -265,7 +264,7 @@ def case_video(ctx: Context) -> None:
                "two consecutive frames had the same colour: the stream repeats or merges frames")
         detail(f"{len(flips.sequence)} frames, {len(steps)} consecutive pairs, all alternate")
     ws.load_fixture(ctx.api, ws.MODE_NOISE)
-    with check(f"{ctx.standard}: video only, picture that does not compress"), \
+    with check(f"{ctx.standard}: video only, random pixels"), \
             ws.Run(ctx.api, ctx.address) as run:
         video = run.video()
         collect(SETTLE_SECONDS + VIDEO_SECONDS)

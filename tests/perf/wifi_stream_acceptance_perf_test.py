@@ -12,11 +12,11 @@ in a loop) and the same REST probe (GET /v1/version every 250 ms) running beside
             `--minutes`: 99.5% of the VIC frames (98% in every 10 s window), no frame
             that ended early, a transfer rate within 5% of the baseline and a median REST
             reply within 10 ms of the baseline
-  floor     Wi-Fi video of a picture that does not compress, with audio, for
-            `--noise-minutes` (default 10): at least 5 frames a second
+  floor     Wi-Fi video of random pixels, with audio, for `--noise-minutes` (default 10):
+            at least 5 frames a second
 
 These are this run's own acceptance figures. A picture of one colour is a few hundred bytes a
-frame, so it is held to the VIC rate; a picture that does not compress is limited by the link.
+frame, so it is held to the VIC rate; random pixels, about 32 kB a frame, are limited by the link.
 A frame that ended early (the device closed it with an end packet) is
 counted apart from malformed packets, reported for every phase and fails the video phase.
 
@@ -199,7 +199,7 @@ def judge(summary: dict, args) -> None:
                   transfer(direction))
     criterion(f"REST replies with video within {REST_EXTRA_MS:.0f} ms of the replies without streams",
               rest_replies)
-    criterion(f"picture that does not compress: at least {FLOOR_FPS:.0f} fps", floor_rate)
+    criterion(f"random pixels: at least {FLOOR_FPS:.0f} fps", floor_rate)
     summary["criteria_failed"] = failed
     if failed:
         raise Failure("; ".join(failed))

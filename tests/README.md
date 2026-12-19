@@ -467,7 +467,7 @@ with the reason printed, when any of that is missing.
 receive them on this host over UDP, so the device has to reach this host over Wi-Fi. `--receiver
 ADDRESS` names this host as the device sees it; without it the address of the interface that
 routes to the device is used. Each case runs the pictures from `tests/e2e/av/wifi_fixture.asm`
-(colour bars, a picture that is one colour per frame, and one that does not compress) on PAL and
+(colour bars, a picture that is one colour per frame, and random pixels) on PAL and
 on NTSC where `System Mode` can be switched, and puts the setting back.
 
 A suite skips, and never passes, when the first `interface=wifi` start is answered with 501 (the
