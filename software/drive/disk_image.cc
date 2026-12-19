@@ -498,7 +498,9 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
         if (!new_gcr) {
             break; // no sync found
         }
-        if (new_gcr < current) {
+        // A track with one sync mark gives the same position again, which is
+        // once round the track as well.
+        if (new_gcr <= current) {
             if (wrapped) {
                 break;
             }
