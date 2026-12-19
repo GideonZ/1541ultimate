@@ -325,6 +325,7 @@ e2e:
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
   ident-service-switch              .      .      x      x      x
+  iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
   iec-listen-timing                 .      .      x      x      x
