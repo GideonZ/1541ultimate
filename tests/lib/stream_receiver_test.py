@@ -27,6 +27,7 @@ import cli  # noqa: E402
 import screenshot_decode as shot  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 import stream_receiver as sr  # noqa: E402
+import wifi_load as wl  # noqa: E402
 from report import Failure, check, detail, suite_fail, suite_ok  # noqa: E402
 
 NAME = "stream_receiver_test"
@@ -879,6 +880,31 @@ def case_address_probe_is_not_a_packet():
     expect(udp.address_probes == 1, f"{udp.address_probes} address probes counted")
 
 
+def case_radio_stalls() -> None:
+    def fault(*windows: tuple[float, int, float], count: int = 60) -> str | None:
+        """The verdict on `count` windows of 50 fps; each (longest wait in s, missing audio, fps) replaces one, from the tenth on."""
+        timeline = wl.Timeline(None, None)
+        made = [*windows, *[(0.05, 0, 50.0)] * (count - 10 - len(windows))]
+        for wait, missing, fps in [(0.05, 0, 50.0)] * 10 + made:
+            timeline.windows.append(wl.Window(0.0, 10.0, fps, missing, 1250, wait))
+        worst = timeline.worst()
+        if worst["calm_min_fps"] < 49.0:
+            return "frame rate"
+        return wl.stall_fault(worst)
+
+    calm = (0.05, 0, 50.0)
+    expect(fault() is None, "a run without loss and stalls passes")
+    expect(fault((0.295, 29, 49.0)) is None, "a loss in a stall passes")
+    expect(fault((0.295, 0, 50.0), (0.05, 29, 49.0)) is None, "a loss counted in the window after the stall passes")
+    expect("without a radio stall" in (fault((0.09, 1, 50.0)) or ""), "one lost packet without a stall fails")
+    expect("without a radio stall" in (fault((0.295, 29, 49.0), calm, (0.05, 1, 50.0)) or ""),
+           "a loss two windows after a stall fails")
+    expect(fault((0.05, 0, 48.0)) == "frame rate", "a low frame rate without a stall fails")
+    expect("no packet for" in (fault((1.2, 150, 44.0)) or ""), "a stall of more than a second fails")
+    expect(fault(*[(0.2, 5, 49.5)] * 6) is None, "stalls in 10% of the windows pass")
+    expect("7 of 60" in (fault(*[(0.2, 5, 49.5)] * 7) or ""), "stalls in more than 10% of the windows fail")
+
+
 CASES = (
     ("PackBits round trip, with 128 byte literal and run edges", case_packbits_round_trip),
     ("PackBits rejects damaged data and takes the count bytes at their edges", case_packbits_rejects_damage),
@@ -908,6 +934,7 @@ CASES = (
     ("the flip check finds a picture of two colours", case_flip_picture),
     ("the tone ladder check in PAL and NTSC at both rates", case_ladder),
     ("a tap sees every datagram, malformed ones included", case_tap_sees_every_datagram),
+    ("packets may be lost only in a radio stall, and stalls have limits", case_radio_stalls),
 )
 
 

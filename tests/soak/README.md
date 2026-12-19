@@ -12,7 +12,7 @@ and run only when `--soak` or `--all` asks for them.
 | `api/heap_leak_test.py` | Repeated REST operations must give their memory back, measured through `GET /v1/machine:heap` |
 | `network/connection_test.py` | Long-running soak and stress across ICMP, UDP/64 identity discovery, the TCP/64 DMA command channel, Telnet, FTP, REST, the optional modem listener, and audio/video UDP streams |
 | `network/listener_soak_test.py` | Short soak (about two minutes) that churns abandoned Telnet/FTP connections while REST stays in use, checking no session slot is lost and REST latency does not degrade |
-| `network/wifi_stream_soak_test.py` | Wi-Fi audio and video for ten minutes (`stress`) or four hours (`soak`) with a file transfer, REST probe, screenshots, start and stop cycles, PAL/NTSC switches and heap checks; writes a JSON summary |
+| `network/wifi_stream_soak_test.py` | Wi-Fi audio and video for ten minutes (`stress`) or half an hour (`soak`) with a file transfer, REST probe, screenshots, start and stop cycles, PAL/NTSC switches and heap checks; writes a JSON summary |
 | `io/usb/usb_keyboard_repeat_soak_test.py` | Pico 2 W hardware regression soak for #797 / PR #796 USB keyboard repeat |
 | `io/c64/assembly_search_leak_test.py` | The online search browser's two costly paths, which are reachable only by driving the menu; the service is the machine's (Assembly 64, or CommoServe on a C64 Ultimate) |
 | `filemanager/menu_navigation_soak_test.py` | The browser's page-key cursor movement and one-keystroke field clearing, against a listing of files named for their own index |

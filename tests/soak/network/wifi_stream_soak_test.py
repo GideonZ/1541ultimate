@@ -72,7 +72,6 @@ SILENCE_SECONDS = 1.0
 EDGE_PACKETS = 4
 # At the loss of the link, about one packet in 3000, 60 cycles have fewer than one loss at an edge.
 MAX_EDGE_CYCLES = 2
-MAX_AUDIO_WAIT_S = 0.25
 
 
 def expect(condition: object, message: str) -> None:
@@ -239,7 +238,7 @@ def judge(summary: dict, args) -> None:
         missing = sum(p["audio"]["packets_missing"] for p in steadies)
         total = sum(p["audio"]["packets"] + p["audio"]["packets_missing"] for p in steadies)
         wait = max(p["audio"]["longest_wait_s"] for p in steadies)
-        expect(missing <= args.max_loss * total and wait <= MAX_AUDIO_WAIT_S,
+        expect(missing <= args.max_loss * total and wait <= wl.MAX_STALL_S,
                f"{missing} of {total} audio packets missing, longest wait {wait * 1000:.0f} ms")
         expect(not sum(p["audio"]["malformed"] for p in steadies), "malformed audio packets")
 

@@ -477,7 +477,11 @@ a run is a failure. `wifi-stream-wired` runs its wired checks on such a device a
 check that needs Wi-Fi streams; the screenshot suites skip when `machine:screenshot` answers 501.
 A frame that the device ended early is counted apart from malformed
 packets and is reported by the acceptance and soak runs. `stream-receiver` runs without a device and checks the receiver library in
-`tests/lib/stream_receiver.py` against synthetic packets and against deliberately defective variants.
+`tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants.
+
+Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of
+more than 100 ms a radio stall. Lost audio without a stall fails the run, and so do a stall of more than 1 s and stalls in more
+than 10% of the 10 s windows. The soak run limits the total loss and fails on a pause of more than 1 s.
 
 The acceptance and soak suites are manual and write a JSON summary of the measured figures, to
 `--summary` or to a file in the temporary directory:

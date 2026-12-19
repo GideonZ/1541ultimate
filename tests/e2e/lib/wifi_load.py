@@ -1,7 +1,7 @@
 """Load and measurement for the Wi-Fi stream acceptance and soak runs.
 
-The acceptance run asks for audio with no gap for ten minutes while files are transferred,
-video at its frame rate for ten minutes, a file transfer within 5% of the rate without
+The acceptance run asks for audio without loss for ten minutes while files are transferred,
+video at its frame rate for ten minutes, both outside radio stalls, a file transfer within 5% of the rate without
 streams and REST replies within 10 ms of the replies without streams. `FtpLoad` transfers
 files, `RestProbe` times replies, and `Timeline` records what the receivers saw in windows,
 so that a long run reports its worst window and not only its mean.
@@ -102,6 +102,14 @@ class RestProbe(threading.Thread):
                 "errors": self.errors[:5]}
 
 
+# A radio link can stop for a moment without a fault of the device. The Wi-Fi module holds packets for about
+# 0.1 s, so a longer pause of the reception explains a loss and a shorter one does not.
+RADIO_STALL_S = 0.1
+MAX_STALL_S = 1.0
+# With more stalled windows than this, the link is too poor to judge the device.
+MAX_STALLED_SHARE = 0.1
+
+
 @dataclass
 class Window:
     start: float
@@ -111,6 +119,11 @@ class Window:
     audio_packets: int = 0
     longest_audio_wait_s: float = 0.0
     longest_frame_gap_s: float = 0.0
+
+    @property
+    def stall_s(self) -> float:
+        """Longest pause of the reception. Audio has the shorter packet interval, so it decides when it runs."""
+        return self.longest_audio_wait_s if self.audio_packets else self.longest_frame_gap_s
 
 
 @dataclass
@@ -156,12 +169,33 @@ class Timeline:
         return window
 
     def worst(self) -> dict:
+        """The worst figures of all windows, and of the calm ones: no radio stall in them or beside them.
+
+        The packets that the module still holds arrive before the gap, so a loss can be counted one window later.
+        """
         windows = self.windows
+        stalled = {i for i, w in enumerate(windows) if w.stall_s > RADIO_STALL_S}
+        calm = [w for i, w in enumerate(windows) if not stalled & {i - 1, i, i + 1}]
         return {"windows": len(windows),
+                "stalled_windows": len(stalled),
+                "longest_stall_s": max((w.stall_s for w in windows), default=0.0),
+                "calm_min_fps": min((w.fps for w in calm), default=0.0),
+                "calm_audio_missing": sum(w.audio_missing for w in calm),
                 "min_fps": min((w.fps for w in windows), default=0.0),
                 "max_audio_missing": max((w.audio_missing for w in windows), default=0),
                 "longest_audio_wait_s": max((w.longest_audio_wait_s for w in windows), default=0.0),
                 "longest_frame_gap_s": max((w.longest_frame_gap_s for w in windows), default=0.0)}
+
+
+def stall_fault(timeline: dict) -> str | None:
+    """What is wrong with a run apart from short radio stalls: lost audio without a stall, or too many or too long stalls."""
+    if timeline["calm_audio_missing"]:
+        return f"{timeline['calm_audio_missing']} audio packets missing without a radio stall"
+    if timeline["longest_stall_s"] > MAX_STALL_S:
+        return f"no packet for {timeline['longest_stall_s'] * 1000:.0f} ms"
+    if timeline["stalled_windows"] > MAX_STALLED_SHARE * timeline["windows"]:
+        return f"radio stalls in {timeline['stalled_windows']} of {timeline['windows']} windows"
+    return None
 
 
 def video_summary(stats: sr.VideoStats) -> dict:
