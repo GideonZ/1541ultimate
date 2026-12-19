@@ -30,6 +30,16 @@ int Keyboard_VT100 :: getch()
         } else {
 		    charin = stream->get_char();
         }
+		// Telnet sends Enter as CR LF (or CR NUL). The CR is KEY_RETURN; the LF
+		// would arrive as 0x0A, which is also KEY_CTRL_J (the file browser's
+		// joystick swap), so every Enter would swap the ports too. Drop the
+		// byte that completes the pair. A lone LF is still Ctrl+J.
+		if (after_cr && (charin == '\n' || charin == 0)) {
+			after_cr = false;
+			break;
+		}
+		if (charin >= 0)
+			after_cr = (charin == '\r');
 		if (charin == 0x7F)
 			// A terminal sends DEL for its Backspace key; forward Delete is
 			// ESC [ 3 ~, mapped above. As KEY_DELETE this edits ahead of the
