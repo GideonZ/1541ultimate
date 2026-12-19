@@ -310,6 +310,8 @@ e2e:
   comal80-cartridge                 .      .      x      x      x
   cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
+  d64-single-sync-track             .      .      x      x      x
+  d64-single-sync-track-disk        .      x      x      x      x
   d81-track-bounds                  .      x      x      x      x
   deferred-machine-actions          .      .      x      x      x
   dma-round-trip                    .      x      x      x      x

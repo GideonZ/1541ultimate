@@ -482,7 +482,8 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
     uint8_t *st = status;
 
     bool expect_data = false;
-    bool wrapped = false;
+    uint8_t *last_sync = gcr;
+    int searched = 0;
 
     current = gcr;
     begin = gcr;
@@ -498,12 +499,21 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
         if (!new_gcr) {
             break; // no sync found
         }
-        if (new_gcr < current) {
-            if (wrapped) {
-                break;
-            }
-            wrapped = true;
+        // Twice round the track, and every block has been seen behind its
+        // header. The way is measured from one sync mark found to the next:
+        // `current` is no measure, as a block that runs over the end of the
+        // track puts it back to the beginning, in front of the mark it came
+        // from. The same mark again is once round, which is all a track with
+        // one sync mark gives.
+        int step = int(new_gcr - last_sync);
+        if (step <= 0) {
+            step += trackLen;
         }
+        searched += step;
+        if (searched > 2 * trackLen) {
+            break;
+        }
+        last_sync = new_gcr;
         pntr = current = new_gcr;
 
         uint8_t shift = 0;
