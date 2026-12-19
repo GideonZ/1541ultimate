@@ -345,7 +345,13 @@ class Drive:
     def _take_out(self) -> None:
         # The program that used the disk may still be writing to it.
         self._api.machine.reset()
-        self._change("remove", method="PUT")
+        try:
+            self._change("remove", method="PUT")
+        except Failure:
+            # Some of what the program wrote cannot be stored in the image, and the
+            # disk stays modified. It is this run's own copy: give the changes up.
+            self._change("unlink", method="PUT")
+            self._change("remove", method="PUT")
         self._loaded = False
 
     def prepare(self, kind: str | None, image: bytes | None) -> None:
