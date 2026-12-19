@@ -43,9 +43,9 @@ POOL_C := core/init.c core/def.c core/inet_chksum.c core/ip.c core/mem.c core/me
 	core/netif.c core/pbuf.c core/stats.c core/sys.c core/timeouts.c core/udp.c \
 	core/ipv4/ip4.c core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c
 
-.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
+.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target wifi-streamer stream-setup
 
-all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
+all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target wifi-streamer stream-setup
 
 eth-tx-frame:
 	mkdir -p $(OUTPUT_DIR)
@@ -508,6 +508,22 @@ network-target:
 	    -Wl,--wrap=gethostbyname_r -Wl,--wrap=send -Wl,--wrap=close \
 	    -Wl,--wrap=sendto -Wl,--wrap=recvmsg -Wl,--wrap=connect
 	env -u LD_PRELOAD timeout 60s $(NETWORK_TARGET_TEST) $(NETWORK_TARGET_CASE)
+
+# The driver of the Wi-Fi stream block against a register fake, with the FreeRTOS stand-ins of
+# wifi_streamer_host/ ahead of the others on the include path.
+WIFI_STREAMER_TEST := $(OUTPUT_DIR)/wifiStreamerTest
+wifi-streamer:
+	mkdir -p $(OUTPUT_DIR)
+	$(CXX) -Iwifi_streamer_host $(CXXFLAGS) -fsanitize=address,undefined wifi_streamer_test.cpp ../wifi_streamer.cc \
+	    ../../usb/tests/host_test_main.cpp -lpthread -o $(WIFI_STREAMER_TEST)
+	env -u LD_PRELOAD $(WIFI_STREAMER_TEST)
+
+STREAM_SETUP_TEST := $(OUTPUT_DIR)/streamSetupTest
+stream-setup:
+	mkdir -p $(OUTPUT_DIR)
+	$(CXX) $(CXXFLAGS) -fsanitize=address,undefined stream_setup_test.cpp ../stream_setup.cc \
+	    ../../usb/tests/host_test_main.cpp -lpthread -o $(STREAM_SETUP_TEST)
+	env -u LD_PRELOAD $(STREAM_SETUP_TEST)
 
 clean:
 	rm -rf $(OUTPUT_DIR)

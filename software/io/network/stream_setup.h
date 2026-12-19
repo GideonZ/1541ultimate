@@ -1,0 +1,69 @@
+#ifndef STREAM_SETUP_H
+#define STREAM_SETUP_H
+
+#include <stdint.h>
+
+// Or'ed into SubsysCommand::mode of a stream start or stop. The stream ID is the low byte.
+#define STREAM_MODE_PALETTE         0x0100  // video: runtime palette packets
+#define STREAM_MODE_WIFI            0x0200  // through the Wi-Fi interface
+#define STREAM_MODE_RAW             0x0400  // Wi-Fi video: packets of the wired stream instead of PackBits
+#define STREAM_MODE_FULL_RATE       0x0800  // Wi-Fi audio: 48 kHz instead of 24 kHz
+#define STREAM_MODE_MULAW           0x1000  // Wi-Fi audio: G.711 mu-law instead of 16 bit
+#define STREAM_MODE_ALL_INTERFACES  0x2000  // stop: the stream on the wire and on Wi-Fi
+#define STREAM_MODE_INTERVAL_SHIFT  16      // Wi-Fi video: at most one frame in N, N in bits 16 to 23
+#define STREAM_MODE_INTERVAL(mode)  ((((mode) >> STREAM_MODE_INTERVAL_SHIFT) & 0xFF) ? \
+                                     (((mode) >> STREAM_MODE_INTERVAL_SHIFT) & 0xFF) : 1)
+
+#define STREAM_ID_VIDEO 0
+#define STREAM_ID_AUDIO 1
+#define STREAM_ID_DEBUG 2
+
+// Checks the query options of a stream start and folds them into a mode. An option that
+// was not given is NULL. Returns NULL when the options are valid, otherwise the error text.
+const char *stream_start_mode(int streamID, const char *interface, const char *palette, const char *encoding,
+                              const char *interval, const char *rate, const char *coding, int *mode);
+
+// The same for a stop. Without an interface, the stream stops on every interface.
+const char *stream_stop_mode(int streamID, const char *interface, int *mode);
+
+// The ARP target, or zero if the destination needs a gateway and none is configured.
+uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3]);
+
+// The 42 byte Ethernet, IP and UDP header of stream `id`, with a payload length of 0. The
+// hardware adds the length of each packet to both length fields and to the IP checksum.
+void stream_udp_header(uint8_t header[42], int id, const uint8_t src_mac[6], uint32_t src_ip,
+                       const uint8_t dest_mac[6], uint32_t dest_ip, int dest_port);
+
+// Where the palette packet goes. Each video stream that asked for it gets it through its
+// own interface, from the source port of the video, to the destination of the video.
+enum { PALETTE_LINK_WIRED = 0, PALETTE_LINK_WIFI = 1, PALETTE_LINKS = 2 };
+
+typedef struct {
+    bool     requested;
+    bool     enabled;
+    uint32_t dest_ip;
+    int      dest_port;
+} palette_source_t;
+
+typedef struct {
+    bool     send;
+    uint32_t dest_ip;
+    int      dest_port;
+} palette_route_t;
+
+void palette_routes(const palette_source_t &wired, const palette_source_t &wifi, palette_route_t routes[PALETTE_LINKS]);
+
+// What the running Wi-Fi streams have to do after a change of the network or of the video
+// standard. Index 0 is the video stream, index 1 the audio stream.
+typedef enum { WIFI_STREAM_KEEP = 0, WIFI_STREAM_STOP, WIFI_STREAM_RESTART } wifi_stream_action_t;
+
+typedef struct {
+    bool     enabled;
+    uint32_t source_ip;  // address of the interface in the header of the stream
+} wifi_stream_state_t;
+
+// `link_up` and `ip` are the state of the Wi-Fi interface; without one, the link is down.
+void wifi_stream_actions(bool link_up, uint32_t ip, bool standard_changed,
+                         const wifi_stream_state_t streams[2], wifi_stream_action_t actions[2]);
+
+#endif
