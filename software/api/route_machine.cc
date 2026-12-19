@@ -527,22 +527,16 @@ static void screenshot_frame(void *context, const uint8_t *frame, int lines)
 API_DOC(GET, machine, screenshot,
     TAG("Machine")
     SUMMARY("Take a screenshot of the VIC output")
-    DESCRIPTION("Grabs the next complete VIC frame and returns it as a binary attachment. The "
-                "frame is 384 pixels wide and has 272 lines on a PAL machine and 240 on an NTSC "
-                "machine, the area of the video stream. No picture is torn: the frame is grabbed "
-                "whole and not written again until it has been copied out.\n"
+    DESCRIPTION("Returns the next complete VIC frame, with or without a running stream. The "
+                "picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC.\n"
                 "\n"
-                "`format=bmp` returns a BMP file with 4 bits per pixel, whose colour table is the "
-                "active VIC palette. `format=raw` returns the frame as stored: 192 bytes per line, "
-                "top line first, two pixels per byte with the left one in the low nibble, each "
-                "pixel a VIC colour number.\n"
+                "`format=bmp` returns a BMP file with 4 bits per pixel and the active VIC "
+                "palette.\n"
                 "\n"
-                "The call works with and without a running stream; a running WiFi video stream "
-                "skips at most one frame. Requests are served one at a time, and a second one "
-                "waits for the first. The WiFi stream block of the FPGA does the grab, so without "
-                "it the call answers 501.")
+                "`format=raw` returns VIC colour numbers, 192 bytes per line, top line first. A "
+                "byte holds two pixels, the left one in the low nibble.")
     PATH("/v1/machine:screenshot", "getScreenshot", "")
-    PARAM("format", "string", "`bmp` for a BMP file, `raw` for the frame as stored.", "bmp", "raw")
+    PARAM("format", "string", "`bmp` for a BMP file, `raw` for colour numbers.", "bmp", "raw")
     PARAM_ENUM("format", "bmp,raw")
     RESPONSE("200", "application/octet-stream", "", "The frame, offered as screenshot.bmp or screenshot.raw.", "")
     RESPONSE_ERROR("400", "Format must be bmp or raw", "")

@@ -2527,17 +2527,17 @@ paths:
         - Machine
       summary: Take a screenshot of the VIC output
       description: |2-
-        Grabs the next complete VIC frame and returns it as a binary attachment. The frame is 384 pixels wide and has 272 lines on a PAL machine and 240 on an NTSC machine, the area of the video stream. No picture is torn: the frame is grabbed whole and not written again until it has been copied out.
+        Returns the next complete VIC frame, with or without a running stream. The picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC.
 
-        `format=bmp` returns a BMP file with 4 bits per pixel, whose colour table is the active VIC palette. `format=raw` returns the frame as stored: 192 bytes per line, top line first, two pixels per byte with the left one in the low nibble, each pixel a VIC colour number.
+        `format=bmp` returns a BMP file with 4 bits per pixel and the active VIC palette.
 
-        The call works with and without a running stream; a running WiFi video stream skips at most one frame. Requests are served one at a time, and a second one waits for the first. The WiFi stream block of the FPGA does the grab, so without it the call answers 501.
+        `format=raw` returns VIC colour numbers, 192 bytes per line, top line first. A byte holds two pixels, the left one in the low nibble.
       operationId: getScreenshot
       parameters:
         - name: format
           in: query
           required: false
-          description: '`bmp` for a BMP file, `raw` for the frame as stored.'
+          description: '`bmp` for a BMP file, `raw` for colour numbers.'
           schema:
             type: string
             enum:
@@ -3446,7 +3446,11 @@ paths:
 
         By default the streams leave through the wired Ethernet port, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected.
 
-        With `interface=wifi`, video and audio leave through the WiFi interface instead, from the addresses of that interface, to a single host; a multicast group or broadcast is refused. This needs the WiFi stream block of the FPGA (501 without it) and a WiFi link with an IP address (503 without it). The debug stream stays on the wire. A WiFi stream and a wired stream of the same kind run side by side, and starting a running WiFi stream again restarts it with the new options. WiFi video is coded with PackBits unless `encoding=raw` asks for the packets of the wired stream, and its frame rate follows what the link takes; `interval` limits it further. WiFi audio is mono with 16 bit samples at 24 kHz unless `rate` or `coding` say otherwise, in packets of 192 samples behind a 4 byte header: a packet number, a format byte (bit 0 mu-law, bit 2 half rate) and a zero byte. A WiFi video stream restarts by itself when the video standard changes, and both WiFi streams stop when the WiFi link goes down or its address changes.
+        `interface=wifi` sends video or audio over WiFi, to a single host. It can run beside the wired stream of the same kind. Starting it again applies the new options.
+
+        The frame rate of WiFi video drops when the link cannot carry every frame. A WiFi stream stops when the WiFi link goes down or its address changes, and has to be started again.
+
+        WiFi audio is mono, wired audio is stereo at 48 kHz. The packets of all streams are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
       operationId: startStream
       parameters:
         - name: stream
@@ -3470,7 +3474,7 @@ paths:
         - name: palette
           in: query
           required: false
-          description: 'For video, request runtime VIC palette packets (0 or 1). The packets leave through the interface of the video stream. The setting is device-wide per interface: it applies to every receiver of the stream, and the most recent start sets it.'
+          description: 'For video: 1 also sends the VIC palette, in packets of its own. The most recent start on an interface sets this for every receiver there.'
           schema:
             type: integer
           example: 0
@@ -3488,7 +3492,7 @@ paths:
         - name: encoding
           in: query
           required: false
-          description: 'For WiFi video: `packbits` codes each packet with PackBits, `raw` sends the packets of the wired stream.'
+          description: 'For WiFi video: `packbits`, or `raw` for the packets of the wired stream.'
           schema:
             type: string
             enum:
@@ -3652,7 +3656,7 @@ paths:
       description: |2-
         Stops the named stream. Stopping a stream that is not running is not an error, so this is safe to call unconditionally when a client shuts down.
 
-        Without `interface`, the stream stops on the wire and on WiFi. A WiFi video stream ends with a complete frame; the call waits for it for at most half a second, and a frame buffer still in use after that is freed once the hardware has finished with it.
+        Without `interface`, the stream stops on Ethernet and on WiFi. A WiFi video stream completes its frame first, so the call can take up to half a second.
       operationId: stopStream
       parameters:
         - name: stream

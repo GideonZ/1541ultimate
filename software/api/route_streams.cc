@@ -37,28 +37,25 @@ API_DOC(PUT, streams, start,
                 "interface carried this request. Without an Ethernet link that has an IP address "
                 "the call fails, even when WiFi is connected.\n"
                 "\n"
-                "With `interface=wifi`, video and audio leave through the WiFi interface "
-                "instead, from the addresses of that interface, to a single host; a multicast "
-                "group or broadcast is refused. This needs the WiFi stream block of the FPGA "
-                "(501 without it) and a WiFi link with an IP address (503 without it). The "
-                "debug stream stays on the wire. A WiFi stream and a wired stream of the same "
-                "kind run side by side, and starting a running WiFi stream again restarts it "
-                "with the new options. WiFi video is coded with PackBits unless "
-                "`encoding=raw` asks for the packets of the wired stream, and its frame rate "
-                "follows what the link takes; `interval` limits it further. WiFi audio is mono "
-                "with 16 bit samples at 24 kHz unless `rate` or `coding` say otherwise, in "
-                "packets of 192 samples behind a 4 byte header: a packet number, a format byte "
-                "(bit 0 mu-law, bit 2 half rate) and a zero byte. A WiFi video stream restarts "
-                "by itself when the video standard changes, and both WiFi streams stop when the "
-                "WiFi link goes down or its address changes.")
+                "`interface=wifi` sends video or audio over WiFi, to a single host. It can run "
+                "beside the wired stream of the same kind. Starting it again applies the new "
+                "options.\n"
+                "\n"
+                "The frame rate of WiFi video drops when the link cannot carry every frame. A WiFi "
+                "stream stops when the WiFi link goes down or its address changes, and has to be "
+                "started again.\n"
+                "\n"
+                "WiFi audio is mono, wired audio is stereo at 48 kHz. The packets of all streams are "
+                "described in "
+                "https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.")
     PATH("/v1/streams/{stream}:start", "startStream", "")
     PATH_PARAM("stream", "string", "Which stream to act on.", "video")
     PATH_PARAM_ENUM("stream", "video,audio,debug")
     PARAM("ip", "string", "Where to send the stream. An address, optionally followed by a port.", "", "192.168.1.10:11000")
-    PARAM("palette", "integer", "For video, request runtime VIC palette packets (0 or 1). The packets leave through the interface of the video stream. The setting is device-wide per interface: it applies to every receiver of the stream, and the most recent start sets it.", "", "0")
+    PARAM("palette", "integer", "For video: 1 also sends the VIC palette, in packets of its own. The most recent start on an interface sets this for every receiver there.", "", "0")
     PARAM("interface", "string", "The interface the stream leaves through.", "ethernet", "wifi")
     PARAM_ENUM("interface", "ethernet,wifi")
-    PARAM("encoding", "string", "For WiFi video: `packbits` codes each packet with PackBits, `raw` sends the packets of the wired stream.", "packbits", "raw")
+    PARAM("encoding", "string", "For WiFi video: `packbits`, or `raw` for the packets of the wired stream.", "packbits", "raw")
     PARAM_ENUM("encoding", "packbits,raw")
     PARAM("interval", "integer(1..255)", "For WiFi video: send at most one frame in this many.", "1", "2")
     PARAM("rate", "integer", "For WiFi audio: the sample rate in Hz, 24000 or 48000.", "24000", "48000")
@@ -137,10 +134,8 @@ API_DOC(PUT, streams, stop,
     DESCRIPTION("Stops the named stream. Stopping a stream that is not running is not an error, "
                 "so this is safe to call unconditionally when a client shuts down.\n"
                 "\n"
-                "Without `interface`, the stream stops on the wire and on WiFi. A WiFi video "
-                "stream ends with a complete frame; the call waits for it for at most half a "
-                "second, and a frame buffer still in use after that is freed once the hardware "
-                "has finished with it.")
+                "Without `interface`, the stream stops on Ethernet and on WiFi. A WiFi video "
+                "stream completes its frame first, so the call can take up to half a second.")
     PATH("/v1/streams/{stream}:stop", "stopStream", "")
     PATH_PARAM("stream", "string", "Which stream to act on.", "video")
     PATH_PARAM_ENUM("stream", "video,audio,debug")
