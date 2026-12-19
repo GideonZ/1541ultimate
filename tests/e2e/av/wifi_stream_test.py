@@ -34,6 +34,7 @@ import argparse
 import sys
 import time
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
@@ -607,7 +608,7 @@ def case_options(ctx: Context) -> None:
                 detail(f"heights seen {dict(video.snapshot().heights)}")
             # A restarted stream counts its packets from 0 again. The receiver keeps its last number
             # when one arrives out of order, so the restart is looked for in the arrival order.
-            restart = [(before, after) for before, after in zip(numbers, numbers[1:])
+            restart = [(before, after) for before, after in pairwise(numbers)
                        if after < RESTART_NEAR and after + RESTART_NEAR < before]
             expect(restart, f"the video packet numbers did not restart near 0: {len(numbers)} packets "
                             f"from {numbers[0] if numbers else None}, lowest {min(numbers, default=None)}")
