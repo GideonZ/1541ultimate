@@ -25,7 +25,7 @@ Screen_VT100::~Screen_VT100() {
 
 void Screen_VT100::set_line_drawing(int mode)
 {
-	if (mode != LINE_DRAWING_UTF8 && mode != LINE_DRAWING_ASCII) {
+	if (mode != LINE_DRAWING_UTF8 && mode != LINE_DRAWING_ASCII && mode != LINE_DRAWING_CP437) {
 		mode = LINE_DRAWING_VT100;
 	}
 	if (mode != LINE_DRAWING_VT100 && draw_mode) {
@@ -35,28 +35,32 @@ void Screen_VT100::set_line_drawing(int mode)
 	line_drawing = mode;
 }
 
-// A DEC Special Graphics character as UTF-8 or as ASCII. Characters outside
+// A DEC Special Graphics character as UTF-8, ASCII or CP437. Characters outside
 // that set (the letters in the mapping below) are themselves.
 static const char *line_char(char dec, int mode, char *own)
 {
-	static const struct { char dec; const char *utf8; const char *ascii; } lines[] = {
-		{ 'l', "\xE2\x94\x8C", "+" },  // top left corner
-		{ 'k', "\xE2\x94\x90", "+" },  // top right corner
-		{ 'm', "\xE2\x94\x94", "+" },  // bottom left corner
-		{ 'j', "\xE2\x94\x98", "+" },  // bottom right corner
-		{ 'q', "\xE2\x94\x80", "-" },  // horizontal line
-		{ 'x', "\xE2\x94\x82", "|" },  // vertical line
-		{ 'w', "\xE2\x94\xAC", "+" },  // T down
-		{ 'v', "\xE2\x94\xB4", "+" },  // T up
-		{ 't', "\xE2\x94\x9C", "+" },  // T right
-		{ 'u', "\xE2\x94\xA4", "+" },  // T left
-		{ 's', "\xE2\x8E\xBD", "_" },  // scan line 9 (low)
-		{ 'o', "\xE2\x8E\xBA", "-" },  // scan line 1 (high)
-		{ '`', "\xE2\x97\x86", "*" },  // diamond
+	// CP437 has no scan lines and no printable diamond: those are ASCII there.
+	static const struct { char dec; const char *utf8; const char *ascii; const char *cp437; } lines[] = {
+		{ 'l', "\xE2\x94\x8C", "+", "\xDA" },  // top left corner
+		{ 'k', "\xE2\x94\x90", "+", "\xBF" },  // top right corner
+		{ 'm', "\xE2\x94\x94", "+", "\xC0" },  // bottom left corner
+		{ 'j', "\xE2\x94\x98", "+", "\xD9" },  // bottom right corner
+		{ 'q', "\xE2\x94\x80", "-", "\xC4" },  // horizontal line
+		{ 'x', "\xE2\x94\x82", "|", "\xB3" },  // vertical line
+		{ 'w', "\xE2\x94\xAC", "+", "\xC2" },  // T down
+		{ 'v', "\xE2\x94\xB4", "+", "\xC1" },  // T up
+		{ 't', "\xE2\x94\x9C", "+", "\xC3" },  // T right
+		{ 'u', "\xE2\x94\xA4", "+", "\xB4" },  // T left
+		{ 's', "\xE2\x8E\xBD", "_", "_" },      // scan line 9 (low)
+		{ 'o', "\xE2\x8E\xBA", "-", "-" },      // scan line 1 (high)
+		{ '`', "\xE2\x97\x86", "*", "*" },      // diamond
 	};
 	for (unsigned i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
 		if (lines[i].dec == dec) {
-			return (mode == LINE_DRAWING_UTF8) ? lines[i].utf8 : lines[i].ascii;
+			if (mode == LINE_DRAWING_UTF8) {
+				return lines[i].utf8;
+			}
+			return (mode == LINE_DRAWING_CP437) ? lines[i].cp437 : lines[i].ascii;
 		}
 	}
 	own[0] = dec;

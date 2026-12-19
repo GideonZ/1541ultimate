@@ -128,8 +128,8 @@ static const char *itype[]      = { "Freeze", "Overlay on HDMI" };
 static const char *cfg_save[]   = { "No", "Ask", "Yes" };
 static const char *navstyles[] = { "Quick Search", "WASD Cursors" };
 static const char *filename_views[] = { "Stored names", "PETSCII names" };
-// The order is LINE_DRAWING_VT100, _UTF8, _ASCII in screen.h.
-static const char *line_drawings[] = { "VT100", "UTF-8", "ASCII" };
+// The order is LINE_DRAWING_VT100, _UTF8, _ASCII, _CP437 in screen.h.
+static const char *line_drawings[] = { "VT100", "UTF-8", "ASCII", "CP437 (Win telnet)" };
 
 struct t_cfg_definition user_if_config[] = {
 #if U64
@@ -146,7 +146,7 @@ struct t_cfg_definition user_if_config[] = {
     { CFG_USERIF_ULTICOPY_NAME, CFG_TYPE_ENUM, "Ulticopy Uses disk name", "%s", en_dis, 0, 1, 1 },
     { CFG_USERIF_FILENAME_OVERFLOW_SQUEEZE, CFG_TYPE_ENUM, "Filename overflow squeeze", "%s", filename_overflow_squeeze, 0, 3, 0 },
     { CFG_USERIF_CBM_NAMES, CFG_TYPE_ENUM, "Filename view", "%s", filename_views, 0, 1, 0 },
-    { CFG_USERIF_LINE_DRAWING, CFG_TYPE_ENUM, "Telnet Line Drawing", "%s", line_drawings, 0, 2, 0 },
+    { CFG_USERIF_LINE_DRAWING, CFG_TYPE_ENUM, "Telnet Line Drawing", "%s", line_drawings, 0, 3, 0 },
     { 0xFE, CFG_TYPE_SEP, "", "", NULL, 0, 0, 0 },
     { 0xFE, CFG_TYPE_SEP, "Temp Folder", "", NULL, 0, 0, 0 },
     { CFG_USERIF_TEMP_AUTO_CLEANUP, CFG_TYPE_ENUM, "Temp Auto Cleanup", "%s", en_dis, 0, 1, 1 },

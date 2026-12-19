@@ -31,9 +31,13 @@
 // What a Telnet screen sends for box lines ("Telnet Line Drawing" in the User
 // Interface Settings). VT100: the DEC Special Graphics set (ESC ( 0), which
 // some terminals lack. UTF-8: the Unicode box drawing characters. ASCII: + - |.
+// CP437: the box characters of the DOS code page, one byte each, for Windows'
+// telnet.exe, which shows bytes in the console's code page (437 or 850; both
+// have the single-line box characters at the same codes).
 #define LINE_DRAWING_VT100 0
 #define LINE_DRAWING_UTF8  1
 #define LINE_DRAWING_ASCII 2
+#define LINE_DRAWING_CP437 3
 
 class Screen
 {
