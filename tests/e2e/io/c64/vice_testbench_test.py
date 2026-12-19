@@ -108,6 +108,8 @@ POLL_SECONDS = 0.2
 
 # Without the debug register: what the program shows.
 BORDER = 0xD020
+SCREEN_COLUMNS = 40
+SCREEN_LINES_SHOWN = 12
 BORDER_PASS = (5, 13)               # green, light green
 BORDER_FAIL = (2, 10)               # red, light red
 SCREEN = 0x0400
@@ -129,32 +131,40 @@ MACHINE_STORE = "U64 Specific Settings"
 C64_STORE = "C64 and Cartridge Settings"
 SID_STORE = "UltiSID Configuration"
 SOCKET_STORE = "SID Sockets Configuration"
+ADDRESS_STORE = "SID Addressing"
+SID_ADDRESS = "$D400"               # where every program looks for the SID
+SID_ASIDE = "$D440"                 # where the machine's own SID goes while a chip is used
 MODE = (MACHINE_STORE, "System Mode")
 EXPANSION = (C64_STORE, "RAM Expansion Unit")
 # What a program finds unless its entry in the list asks for something else.
 # A machine that lacks one of these items is what it is.
+# The SID is the machine's own, alone at its address: a chip in a socket would
+# answer there as well, and with the sockets off and the machine's own SID
+# elsewhere nothing would.
+NO_SOCKETS = {(SOCKET_STORE, "SID Socket 1"): "Disabled",
+              (SOCKET_STORE, "SID Socket 2"): "Disabled"}
 DEFAULTS = {
     MODE: "PAL",
     (MACHINE_STORE, "Turbo Control"): "Off",
     EXPANSION: "Disabled",
+    (ADDRESS_STORE, "UltiSID 1 Address"): SID_ADDRESS,
+    **NO_SOCKETS,
 }
 # Option in the list -> the settings it stands for.
 REU_SIZES = {"reu128k": "128 KB", "reu256k": "256 KB", "reu512k": "512 KB", "reu1m": "1 MB",
              "reu2m": "2 MB", "reu4m": "4 MB", "reu8m": "8 MB", "reu16m": "16 MB"}
-# A program for one kind of SID gets the machine's own SID as that kind, alone:
-# a chip in a socket would answer at the same address.
-NO_SOCKETS = {(SOCKET_STORE, "SID Socket 1"): "Disabled",
-              (SOCKET_STORE, "SID Socket 2"): "Disabled"}
+# A program for one kind of SID gets the machine's own SID as that kind.
 OPTION_SETTINGS = {
     "vicii-ntsc": {MODE: "NTSC"},
     "geo512k": {EXPANSION: "GeoRAM Mode"},
     "sid-old": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "6581",
-                (SID_STORE, "UltiSID 1 Filter Curve"): "6581", **NO_SOCKETS},
+                (SID_STORE, "UltiSID 1 Filter Curve"): "6581"},
     "sid-new": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "8580",
-                (SID_STORE, "UltiSID 1 Filter Curve"): "8580 Lo", **NO_SOCKETS},
+                (SID_STORE, "UltiSID 1 Filter Curve"): "8580 Lo"},
     **{option: {EXPANSION: "Enabled", (C64_STORE, "REU Size"): size}
        for option, size in REU_SIZES.items()},
 }
+SID_KINDS = ("sid-old", "sid-new")
 # Options that name a chip of the C64 itself. A real C64 has the one or the other.
 CHIP_OPTIONS = (CIA_OLD, "sid-old", "sid-new", "vicii-ntsc", "vicii-old", "vicii-new")
 
@@ -274,6 +284,34 @@ def fetch(path: str, checkout: Path | None, timeout: float) -> bytes:
     return local.read_bytes()
 
 
+def use_socketed_sids(api: UltimateApi) -> None:
+    """Have the programs meet the chips in the SID sockets instead of the machine's own SID.
+
+    A program for one kind of SID gets the socket that holds that kind, a
+    program that asks for none the first socket that holds a chip. A kind no
+    socket holds cannot be set, and its programs are skipped.
+    """
+    sockets = api.configs.category(SOCKET_STORE)
+    holds = {number: str(sockets.get(f"SID Detected Socket {number}", "")) for number in (1, 2)}
+
+    def socket(number: int) -> dict[tuple[str, str], str]:
+        return {(SOCKET_STORE, f"SID Socket {number}"): "Enabled",
+                (SOCKET_STORE, f"SID Socket {3 - number}"): "Disabled",
+                (ADDRESS_STORE, f"SID Socket {number} Address"): SID_ADDRESS,
+                (ADDRESS_STORE, "UltiSID 1 Address"): SID_ASIDE}
+
+    for option, chip in (("sid-old", "6581"), ("sid-new", "8580")):
+        found = [number for number, held in holds.items() if held == chip]
+        OPTION_SETTINGS[option] = (socket(found[0]) if found
+                                   else {(SOCKET_STORE, f"a {chip} in a socket"): ""})
+    filled = [number for number, held in holds.items() if held in ("6581", "8580")]
+    if not filled:
+        raise Failure(f"no SID chip in a socket of this machine: {holds}")
+    DEFAULTS.update(socket(filled[0]))
+    detail("SID: the chips in the sockets, " + ", ".join(
+        f"socket {number} {held or 'empty'}" for number, held in holds.items()))
+
+
 class Settings:
     """The machine's settings as the programs need them, and the way back."""
 
@@ -307,6 +345,10 @@ class Settings:
         for option in program.options:
             for key, value in OPTION_SETTINGS.get(option, {}).items():
                 if not self.has(key):
+                    if option in SID_KINDS and not self._stores[key[0]]:
+                        # No SID of its own to set: the machine has the SID
+                        # chip it has, as it has the CIAs it has.
+                        continue
                     return option
                 wanted[key] = value
         for key, value in wanted.items():
@@ -395,6 +437,17 @@ def screen_text(api: UltimateApi) -> str:
                    for code in (byte & 0x7F for byte in api.machine.readmem(SCREEN, SCREEN_SIZE)))
 
 
+# What the screen held when a program last ended without showing a pass.
+shown_last: list[str] = []
+
+
+def screen_lines(api: UltimateApi) -> list[str]:
+    """The text screen's lines that hold something, at most SCREEN_LINES_SHOWN."""
+    text = screen_text(api)
+    lines = [text[at:at + SCREEN_COLUMNS].rstrip() for at in range(0, len(text), SCREEN_COLUMNS)]
+    return [line for line in lines if line.strip()][-SCREEN_LINES_SHOWN:]
+
+
 def shown_verdict(api: UltimateApi, program: Program, block: str) -> int | None:
     """PASS or FAIL as the program shows it, or None while it shows neither."""
     border = api.machine.readmem(BORDER, 1)[0]
@@ -433,6 +486,7 @@ def run_program_shown(api: UltimateApi, program: Program, image: bytes, block: s
     else:
         time.sleep(max(0.0, deadline - time.monotonic()))
     value = shown_verdict(api, program, block)
+    shown_last[:] = [] if value == PASS else screen_lines(api)
     if value is None:
         api.machine.reset()
     return value
@@ -441,6 +495,15 @@ def run_program_shown(api: UltimateApi, program: Program, image: bytes, block: s
 def run_on_real_c64(api: UltimateApi, program: Program, image: bytes,
                     block: str) -> int | None:
     """Watched, and when that does not pass, once more left alone."""
+    if EXPECT_NOTHING in program.options:
+        # Such a program turns the border green before it stops for good, and
+        # red when it goes on. Green is therefore not a report, and looking
+        # for it early would end the run before the program has stopped.
+        value = run_program_shown(api, program, image, block, watch=False)
+        if value == PASS:
+            api.machine.reset()
+            return None
+        return value
     value = run_program_shown(api, program, image, block, watch=True)
     if value != PASS:
         # Watching may have disturbed it.
@@ -569,6 +632,8 @@ def run(args) -> None:
                 detail(f"not in VICE's repository: {path}")
 
     failed = []
+    if args.sid == "sockets":
+        use_socketed_sids(api)
     settings = Settings(api)
     drive = Drive(api)
     try:
@@ -605,7 +670,12 @@ def run(args) -> None:
                      if option in CHIP_OPTIONS and not (both and option == CIA_OLD)]
             excuse = "" if register or not chips else (
                 f"it is for a C64 with {', '.join(chips)}, which this one may not be")
-            if not judge(program, value, known, excuse):
+            met = judge(program, value, known, excuse)
+            if not register and shown_last and (not met or excuse):
+                for line in shown_last:
+                    detail("screen: " + line)
+            del shown_last[:]
+            if not met:
                 failed.append(program.label)
     finally:
         restored = [teardown_step(f"restore {item}",
@@ -634,6 +704,9 @@ def main() -> int:
                          "for example 'cia*'")
     parser.add_argument("--testprogs", default="", metavar="DIR",
                         help="a local checkout of VICE's testprogs instead of a download")
+    parser.add_argument("--sid", choices=("own", "sockets"), default="own",
+                        help="the SID the programs meet: the machine's own (default) or "
+                             "the chips in its SID sockets")
     parser.add_argument("--list", action="store_true",
                         help="print the selected programs and stop")
     args = parser.parse_args()
