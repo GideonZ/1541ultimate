@@ -585,6 +585,12 @@ def run(args) -> None:
                     drive.prepare(mount and mount[0], mount and files[mount[1]])
                     value, both = run_one(api, program, files[program.path], args.block,
                                           register, checkout, args.timeout)
+            except Failure as exc:
+                # The device refused something this program needs. That is this
+                # program's result; the ones after it may not need it.
+                check_fail(format_exception(exc))
+                failed.append(program.label)
+                continue
             except Exception as exc:
                 check_fail(format_exception(exc))
                 raise
