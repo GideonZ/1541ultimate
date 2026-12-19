@@ -1536,7 +1536,8 @@ def run_profile_checks(runner):
                               "the shallowest one that includes it")
             seen = suites
         expect("every suite is reachable",
-               seen >= {s.name for s in runner.SUITES if s.category == "e2e"},
+               seen >= {s.name for s in runner.SUITES
+                        if s.category == "e2e" and not s.explicit_only},
                True)
 
     with check("a suite named with -s runs whatever the profile says"):

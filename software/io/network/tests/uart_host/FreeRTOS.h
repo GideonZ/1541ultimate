@@ -16,6 +16,10 @@ typedef void *QueueHandle_t;
 #define pdFALSE  0
 #define pdPASS   pdTRUE
 
+// These tests invoke the simulated ISR synchronously on the calling thread.
+#define portENTER_CRITICAL() ((void)0)
+#define portEXIT_CRITICAL()  ((void)0)
+
 QueueHandle_t xQueueCreate(UBaseType_t len, UBaseType_t size);
 BaseType_t xQueueGenericReset(QueueHandle_t q, BaseType_t newQueue);
 BaseType_t xQueueSend(QueueHandle_t q, const void *item, TickType_t ticks);
