@@ -1,0 +1,13 @@
+# Programs of VICE's testbench known to fail on the Ultimate 64 and C64 Ultimate.
+# One per line: path below testprogs/, then the reason or the issue number.
+
+# Bit 3 of $01 reads 1 whenever it is an input. The tests expect the level the
+# pin was last driven to, as bits 6 and 7 already show it. trap16 and trap17 run
+# code through $0001, where $14 and $34 (two-byte NOPs) become $1C and $3C
+# (three-byte NOPs), skip the RTS at $0002 and $0003 and never return.
+# A real C64 with nothing on its cassette port passes all three; with
+# the Ultimate II+L's tape adapter plugged in it fails them as the C64 Ultimate
+# does, so the line behaves as if it were pulled up.
+general/Lorenz-2.15/src/cpuport.prg bit 3 of $01 reads 1 as an input
+general/Lorenz-2.15/src/trap16.prg bit 3 of $01 reads 1 as an input
+general/Lorenz-2.15/src/trap17.prg bit 3 of $01 reads 1 as an input
