@@ -21,6 +21,7 @@ extern "C" {
 #include "blockdev_file.h"
 #include "endianness.h"
 #include "gcr_track_bounds.h"
+#include "gcr_sync_walk.h"
 
 #define HARDWARE_ENCODING 1
 
@@ -482,7 +483,8 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
     uint8_t *st = status;
 
     bool expect_data = false;
-    bool wrapped = false;
+    uint8_t *last_sync = gcr;
+    int searched = 0;
 
     current = gcr;
     begin = gcr;
@@ -498,12 +500,12 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
         if (!new_gcr) {
             break; // no sync found
         }
-        if (new_gcr < current) {
-            if (wrapped) {
-                break;
-            }
-            wrapped = true;
+        // Twice round the track, and every block has been seen behind its
+        // header. `current` is no measure of that, see gcr_sync_walk.h.
+        if (!gcr_sync_walk_goes_on(searched, int(last_sync - begin), int(new_gcr - begin), trackLen)) {
+            break;
         }
+        last_sync = new_gcr;
         pntr = current = new_gcr;
 
         uint8_t shift = 0;
