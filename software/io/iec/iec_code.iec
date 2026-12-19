@@ -137,8 +137,14 @@ atn_irq_vec
             SET CLK=1  # release clock
             SET JIFFYDOS=0      # JiffyDOS detection has to be done on each ATN
             SET ADDRESSED=0     # no one is addressed anymore on new ATN
-            WAIT FOR 20 us
-            WAIT UNTIL CLK=0  
+            # The host takes CLK with ATN or soon after it: the KERNAL a few us later, JiffyDOS
+            # 18 us later. IDEDOS, before it opens a file, takes CLK with ATN and lets go of it
+            # again 12 us later, then waits for every device to release DATA, as for a byte.
+            # So CLK is looked for from the start, not only after 20 us, which missed the IDEDOS
+            # pulse and held DATA low until IDEDOS gave up: DEVICE NOT PRESENT, for every
+            # device on the bus. The 4 us let our own CLK rise first, if we were holding it.
+            WAIT FOR 4 us
+            WAIT UNTIL CLK=0
             LOAD CTRL_ATN_BEGIN
             PUSHC
 
