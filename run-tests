@@ -533,6 +533,41 @@ SUITES: Sequence[Suite] = (
     # -H only, because it addresses the stream source rather than the REST
     # surface and takes no password or timeout.
     Suite("e2e", "av-stream", "tests/e2e/av/stream_test.py", "-H @HOST@"),
+    # Needs no device: the Wi-Fi and wired stream receivers (PackBits, mu-law, palette packets, loss
+    # counting, screenshot decoding) against synthetic packets, each property also against a defective variant.
+    Suite("e2e", "stream-receiver", "tests/lib/stream_receiver_test.py", "", profile=profiles.SMOKE),
+    # The wifi-stream-* and screenshot* suites skip, never pass, on a device whose firmware refuses
+    # interface=wifi or answers it with wired-format packets. Each runs on PAL and NTSC where the device switches.
+    # Wi-Fi audio alone at 24 and 48 kHz, 16 bit and mu-law: no packet missing, the tone ladder at the right pitch.
+    Suite("e2e", "wifi-stream-audio", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case audio"),
+    # Wi-Fi video alone: coded, uncoded and every Nth frame, one colour per frame, and a picture that does not compress.
+    Suite("e2e", "wifi-stream-video", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case video"),
+    # Wi-Fi audio and video together: the tone ladder and the background colours both arrive intact.
+    Suite("e2e", "wifi-stream-av", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case av"),
+    # Pictures that compress well arrive over Wi-Fi at the frame rate of the wired stream, with audio and REST calls.
+    Suite("e2e", "wifi-stream-rate", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case rate"),
+    # Wi-Fi and Ethernet streams at once reach their own receivers without loss.
+    Suite("e2e", "wifi-stream-concurrent", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case concurrent"),
+    # Wired streams leave in the master's formats, source ports and sizes, with and without Wi-Fi streams running.
+    Suite("e2e", "wifi-stream-wired", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case wired"),
+    # Wi-Fi refusals (multicast, unknown interface, debug), retargeting, stop and restart, and a standard switch mid-stream.
+    Suite("e2e", "wifi-stream-options", "tests/e2e/av/wifi_stream_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case options"),
+    # machine:screenshot, raw and BMP, equals the streamed frame and the palette packet; it starts no stream.
+    Suite("e2e", "screenshot", "tests/e2e/av/screenshot_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case screenshot"),
+    # Four clients take screenshots during Wi-Fi audio and video; the streams keep running and no screenshot is torn.
+    Suite("e2e", "screenshot-streams", "tests/e2e/av/screenshot_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case streams"),
+    # A palette change over the command interface reaches the Wi-Fi and wired receivers and the BMP colour table.
+    Suite("e2e", "screenshot-palette", "tests/e2e/av/screenshot_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case palette"),
     # A start over WiFi while the Ethernet port has no address is refused with
     # an error naming the wired link (#989). Manual because, until the next
     # restart, the wired port gives up its DHCP lease and keeps its address as
@@ -753,6 +788,10 @@ SUITES: Sequence[Suite] = (
     # arrow key and a lone ESC are delivered at different points in the decoder.
     Suite("perf", "telnet-key-latency",
           "tests/perf/telnet_key_latency_perf_test.py", "-H @HOST@ -p @PASS@"),
+    # Ten minutes each of Wi-Fi audio and video beside a file transfer and REST probe, against its own
+    # acceptance figures; writes a JSON summary. Manual: about 35 minutes.
+    Suite("perf", "wifi-stream-acceptance", "tests/perf/wifi_stream_acceptance_perf_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True, profile=profiles.DEEP),
 
     # --------------------------------------------------------------- soak --
     # Creates disk images to measure whether the heap comes back, so it needs a
@@ -763,6 +802,10 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     Suite("soak", "ident-leak", "tests/soak/network/ident_leak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Wi-Fi and wired streams together for ten minutes (stress) or half an hour (soak) with start and stop cycles,
+    # PAL/NTSC switches, concurrent screenshots, palette changes and heap checks; writes a JSON summary.
+    Suite("soak", "wifi-stream-soak", "tests/soak/network/wifi_stream_soak_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),
     # Physical Pico 2 W fixture; selected explicitly with -s after setup.
     Suite("soak", "usb-keyboard-repeat", "tests/soak/io/usb/usb_keyboard_repeat_soak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),

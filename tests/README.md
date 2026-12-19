@@ -367,10 +367,14 @@ e2e:
   reu-turbo                         .      .      x      x      x
   runner-policy                     .      x      x      x      x
   save-c64-memory                   .      .      x      x      x
+  screenshot                        .      .      x      x      x
+  screenshot-palette                .      .      x      x      x
+  screenshot-streams                .      .      x      x      x
   sid-top-of-memory                 .      .      x      x      x
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
+  stream-receiver                   x      x      x      x      x
   stream-routing                    .      .      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
@@ -396,6 +400,13 @@ e2e:
   web-index                         .      .      .      x      x
   web-theme                         .      .      .      x      x
   web-tokenizer                     .      .      .      x      x
+  wifi-stream-audio                 .      .      x      x      x
+  wifi-stream-av                    .      .      x      x      x
+  wifi-stream-concurrent            .      .      x      x      x
+  wifi-stream-options               .      .      x      x      x
+  wifi-stream-rate                  .      .      x      x      x
+  wifi-stream-video                 .      .      x      x      x
+  wifi-stream-wired                 .      .      x      x      x
 
 perf:
   rest-latency                      .      .      x      x      x
@@ -403,6 +414,7 @@ perf:
   telnet-key-latency                .      .      x      x      x
   temp-auto-cleanup-perf            .      .      x      x      x
   typing-speed                      .      .      x      x      x
+  wifi-stream-acceptance            .      .      .      x      x
 
 soak:
   assembly-search-leak              .      .      x      x      x
@@ -417,10 +429,11 @@ soak:
   prg-context-menu-leak             .      .      x      x      x
   softiec-soak                      .      .      x      x      x
   usb-keyboard-repeat               .      .      .      x      x
+  wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     95    118    118
-  suite runs                       16     38     95    236    354
+  suites                           17     39    106    131    131
+  suite runs                       17     39    106    262    393
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
@@ -447,6 +460,35 @@ so it needs two device interfaces with an address on this host's subnet and a li
 both, and the device's menu at its root. It reads the link state from the menu, which it
 opens and closes again; in Freeze mode that stops the C64 while the menu is open. It skips,
 with the reason printed, when any of that is missing.
+
+## Wi-Fi streams and screenshots
+
+`wifi-stream-*` and `screenshot*` start the video and audio streams with `interface=wifi` and
+receive them on this host over UDP, so the device has to reach this host over Wi-Fi. `--receiver
+ADDRESS` names this host as the device sees it; without it the address of the interface that
+routes to the device is used. Each case runs the pictures from `tests/e2e/av/wifi_fixture.asm`
+(colour bars, a picture that is one colour per frame, and one that does not compress) on PAL and
+on NTSC where `System Mode` can be switched, and puts the setting back.
+
+A suite skips, and never passes, when the first `interface=wifi` start is answered with 501 (the
+gateware has no Wi-Fi stream block), 503 (the Wi-Fi link is down or has no address) or a 4xx that names an unknown parameter,
+or when the packets arrive in the wired format. The skip names the reason. A 501 or 503 later in
+a run is a failure. `wifi-stream-wired` runs its wired checks on such a device and skips only the
+check that needs Wi-Fi streams; the screenshot suites skip when `machine:screenshot` answers 501.
+A frame that the device ended early is counted apart from malformed
+packets and is reported by the acceptance and soak runs. `stream-receiver` runs without a device and checks the receiver library in
+`tests/lib/stream_receiver.py` against synthetic packets and against deliberately defective variants.
+
+The acceptance and soak suites are manual and write a JSON summary of the measured figures, to
+`--summary` or to a file in the temporary directory:
+
+```sh
+./run-tests -s wifi-stream-acceptance u64     # about 35 minutes
+./run-tests -s wifi-stream-soak --soak-profile stress u64   # ten minutes; soak is half an hour
+```
+
+The soak run does not drop the Wi-Fi link: changing the Wi-Fi settings over REST can take down
+the connection the test itself uses, so a link loss during a stream is not covered.
 
 ## When a run goes wrong
 
