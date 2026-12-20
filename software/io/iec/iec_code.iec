@@ -584,7 +584,8 @@ FAST_LOAD
 
 # SAVE: the host waits for CLK high, pulls DATA and sends the byte as four bit pairs at 11,
 # 21, 35 and 47 cycles, the pairs of a JiffyDOS byte, so _rx_pairs reads them; it releases
-# at 58 cycles and wants CLK low, the acknowledge, at 62. CLK high again takes the next byte.
+# at 58 cycles and wants CLK low, the acknowledge, at 62 (IDEDOS bank 1 $A24A-$A27B). CLK
+# high again takes the next byte.
 FAST_SAVE
             SET CLK=0
             WAIT UNTIL DATA=0           # the host's answer
@@ -595,9 +596,12 @@ _fast_save_byte
             WAIT FOR 2 us               # rise time
             WAIT UNTIL DATA=0           # a byte starts
             SUB _rx_pairs
-            SET CLK=0                   # acknowledge
+            SET CLK=0                   # acknowledge, at about 54 us
             PUSHD
-            WAIT UNTIL DATA=1           # the host releases its last pair
+            # The host releases its last pair at 58 cycles and reads the acknowledge at 62,
+            # then waits for CLK high without a time limit; a 1581 releases CLK at about 71.
+            WAIT FOR 16 us
+            WAIT UNTIL DATA=1
             JUMP _fast_save_byte
 
 MASTER_START

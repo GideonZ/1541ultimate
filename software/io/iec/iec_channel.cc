@@ -2762,8 +2762,10 @@ int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
     int channel = save ? 1 : 0;
     if ((code_channel >= 0) && (code_channel < 15)) {
         IecChannel *code = drive->get_data_channel(code_channel);
-        if (code->state == e_buffer) {
-            for (int i = 0; i + 3 < 256; i++) {
+        // Only what was written: reopening a buffer does not clear it, and the 149 bytes of
+        // a SAVE's code leave the end of a LOAD's 218 in place.
+        if ((code->state == e_buffer) && (code->pointer <= 256)) {
+            for (int i = 0; i + 3 < code->pointer; i++) {
                 if ((code->buffer[i] == 0xA2) && ((code->buffer[i + 1] & 0xF0) == 0x60) &&
                     (code->buffer[i + 2] == 0x86) && (code->buffer[i + 3] == 0x53)) {
                     channel = code->buffer[i + 1] & 0x0F;

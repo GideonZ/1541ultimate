@@ -2691,8 +2691,9 @@ static int s11_ide64_speeder_command(uint8_t *cmd, bool save, uint8_t sa)
 
 // What IDEDOS does before its speeder runs: M-R of $FFFC, which must answer as a 1581,
 // a "#" buffer on channel 14 with the drive code, whose LDX #$60+sa; STX $53 names the
-// file's channel (file_sa < 0 leaves it out), and the M-E, which must answer OK.
-static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int file_sa)
+// file's channel (file_sa < 0 leaves it out) at offset at, and the M-E, which must answer
+// OK. The code is as long as IDEDOS's: 218 bytes for a LOAD, 149 for a SAVE.
+static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int file_sa, int at = 0x31)
 {
     uint8_t reply[16];
     const uint8_t mr[7] = { 'M', '-', 'R', 0xFC, 0xFF, 0x02, 0x0D };
@@ -2705,6 +2706,7 @@ static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int f
 
     open_buffer_channel(testname, dr, 14);
     uint8_t code[218];
+    int code_len = save ? 149 : 218;
     for (int i = 0; i < (int)sizeof(code); i++) {
         code[i] = (uint8_t)(0xEA ^ i); // no LDX #$6x; STX $53 by chance: checked below
     }
@@ -2712,13 +2714,14 @@ static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int f
         REQUIRE(!((code[i] == 0xA2) && (code[i + 2] == 0x86) && (code[i + 3] == 0x53)));
     }
     if (file_sa >= 0) {
+        REQUIRE(at + 4 <= code_len);
         const uint8_t ldx[4] = { 0xA2, (uint8_t)(0x60 | file_sa), 0x86, 0x53 };
-        memcpy(code + 0x31, ldx, sizeof(ldx));
+        memcpy(code + at, ldx, sizeof(ldx));
     }
     // IDEDOS ends the upload with the next ATN, not with an UNLISTEN.
     dr->push_ctrl(SLAVE_CMD_ATN);
     dr->push_ctrl(0x6E);
-    for (int i = 0; i < (int)sizeof(code); i++) {
+    for (int i = 0; i < code_len; i++) {
         dr->push_data(code[i]);
     }
 
@@ -2833,6 +2836,13 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     s11_ide64_start(testname, dr, false, -1);
     REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
     REQUIRE(channel == 0);
+    // The end of a LOAD's code that a shorter SAVE's code leaves in the buffer is not read.
+    s11_ide64_start(testname, dr, false, 5, 0xC0);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
+    REQUIRE(channel == 5);
+    s11_ide64_start(testname, dr, true, -1);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
+    REQUIRE(channel == 1);
 
     // A drive reset forgets a start that did not happen.
     s11_ide64_start(testname, dr, false, 0);

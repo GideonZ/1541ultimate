@@ -1416,7 +1416,8 @@ implemented; they answer `30`, for the same reason as SI-095. Source: HD 9-51.
   is below. The exception is a write to `$0077`, which changes the device number
   (SI-100a). Source for the syntax: HD 9-47.
 * `M-E`+`CHR$(lo)`+`CHR$(hi)` answers `98,UNKNOWN DRIVE CODE` and runs nothing; the reason
-  is below. Source for the syntax: HD 9-48.
+  is below. Source for the syntax: HD 9-48. The exceptions are the two `M-E` commands of
+  IDEDOS that IDE64 mode answers (SI-116).
 
 A reply of `M-R` belongs to the command that asked for it: the next command replaces it,
 whether or not the reply was read, as it replaces a status (SI-154). Test:
@@ -1484,8 +1485,10 @@ reads one of those will then drive this device as that model, and none of those 
 drive code runs here. The rule is about that mismatch, not about the signatures
 themselves: a drive that served a real ROM image and behaved as that model, which is what
 GEOS and Wheels need and what SI-115 places out of scope, would answer the signature on
-purpose. Adding such a mode replaces this requirement rather than breaking it. The
-signatures are, read out of the ROM images in this repository:
+purpose. Adding such a mode replaces this requirement rather than breaking it. IDE64 mode
+(SI-116) is such a mode for one host: it answers the 1581's reset vector, and the drive
+then does what IDEDOS's 1581 speeder needs. The signatures are, read out of the ROM images
+in this repository:
 
 | Address | 1541 | 1571 | 1581 | CMD |
 | --- | --- | --- | --- | --- |
@@ -1503,7 +1506,8 @@ each, before falling back to `UI`. The probe strings are literal bytes inside
 `OS/LIBRARY/IEC.LIB.R`.
 
 **SI-112.** `M-R` returns the requested number of bytes, up to the end of the page
-(SI-105), every byte `$00`, at every address. There is no address table and no exception.
+(SI-105), every byte `$00`, at every address. There is no address table and no exception,
+other than the reset vector that IDE64 mode answers, which is off by default (SI-116).
 
 Three things follow from that choice and each is a reason for it.
 
@@ -1531,7 +1535,8 @@ fall back to the standard serial protocol, which works.
 here so that software can rely on it: `73,U64HD ULTIMATE DOS V2.0,00,00`. The
 leading token is the device family and the trailing token is the DOS version. A
 future revision may raise the version; it may not change the family token, and it may
-not introduce a memory signature at `$FEA0` or anywhere else. Software that needs to
+not introduce a memory signature at `$FEA0` or anywhere else, other than the one IDE64 mode
+answers while it is on (SI-116). Software that needs to
 recognise this drive matches on the string, which is also what SD README tells
 authors to do for sd2iec: "DO NOT use M-R for this purpose. Use the UI command
 instead." That C64 OS already copes with this is not an assumption: the boot in TRACE
@@ -1546,6 +1551,33 @@ no Wheels support, which belongs in `GideonZ/1541u-documentation` rather than he
 Out of scope means this document does not require the mechanism and no test holds the
 drive to it. It does not mean it cannot be added; SI-111 says which requirement such a
 mode would replace.
+
+**SI-116.** The setting "IDE64 Mode" in "SoftIEC Drive Settings", Disabled by default,
+makes the drive answer IDEDOS, the IDE64 cartridge's DOS, as a 1581, so that IDEDOS loads
+and saves with its own 1581 speeder. The speeder needs no parallel cable and no JiffyDOS
+KERNAL, and moves a byte in about 93 C64 cycles, about twenty times the standard protocol.
+The protocol, as measured in VICE with a true 1581, is in `doc/softiec_ide64_mode.md`.
+With the setting on:
+
+* `M-R` of a range that includes `$FFFC` or `$FFFD` answers the 1581's reset vector there,
+  `$24 $AF`, `$00` elsewhere, and then `$0D`, which a 1581 sends after the bytes asked for
+  and IDEDOS's file manager checks. Every other `M-R` answers as SI-112 has it.
+* The `M-E` that IDEDOS's file manager sends to name a 1581, `M-E` `$05 $02 $2C $FC $FF
+  $10 $03 $4C $75 $D5 $4C $CE $94`, answers as `UI` does (SI-114).
+* The `M-E` that starts IDEDOS's speeder, `M-E` `$05 $02 $A9` sa `$20 $29 $90 $20 $11 $9F
+  $69 $03 $48 $98 $48 $60 $00` followed by the speeder's LOAD or SAVE nibble table,
+  answers `00, OK`. The drive code IDEDOS put in the buffer on channel sa is not run. Once
+  the UNLISTEN after the command is over, the drive sends the rest of the file open on
+  channel 0 with the speeder's LOAD, or writes what the speeder's SAVE sends to the file
+  open on channel 1. The channel is the one the drive code names in its
+  `LDX #$60+sa; STX $53`, where it has one.
+* Every other `M-E` answers `98` (SI-105).
+
+The mode is a setting, and off by default, because it breaks SI-111 on purpose: a program
+other than IDEDOS that read `$FFFC` would take the drive for a 1581 and could send it drive
+code that does not run. IDEDOS itself, with the mode off, finds no 1581 and uses the
+standard protocol, or JiffyDOS with a JiffyDOS KERNAL. Tests: `Suite11-SI116-IDE64Mode`,
+`parse`.
 
 ---
 
@@ -2203,7 +2235,7 @@ left for someone else to answer before the work can start.
 | C7 | Wildcards with more than one `*` | `SD match_name()` and CBM DOS stop at the first `*`. This firmware backtracks. GAP calls the difference harmless. | Backtracking stands (SI-136). For one `*` it agrees with sd2iec's default; for more it narrows rather than widens a match, so no command can act on more files than the other devices would. |
 | C8 | G-P byte 1 | HD and RL say reserved zero. FD defines a disk-information bit field and `SD` writes `0xE2`, which decodes as an FD-2000 with a 1.6 MB disk. | **Zero** (SI-042). Byte 1 is a claim about the device model, and this drive is not an FD. |
 | C9 | G-P block unit | HD and FD count 512-byte blocks; RL counts 256-byte blocks. | **512** (SI-041), following the HD, which is the reference text and the larger of the two devices this drive resembles. |
-| C10 | What `M-R` should answer | Nothing documents what C64 OS concludes from each answer. SD README says not to use `M-R` for detection at all. The reporter proposed a constant 42. | **The requested count of `$00` bytes at every address, and no magic table** (SI-112, SI-113). `$00` matches no model signature, and it is the value sd2iec deliberately returns at `$FFFE` to make Action Replay 6 fall back to the KERNAL loader. Faking a 1541 signature would invite a loader to upload drive code this drive cannot run. Identification is the `UI` string, whose format SI-114 fixes. |
+| C10 | What `M-R` should answer | Nothing documents what C64 OS concludes from each answer. SD README says not to use `M-R` for detection at all. The reporter proposed a constant 42. | **The requested count of `$00` bytes at every address, and no magic table** (SI-112, SI-113). `$00` matches no model signature, and it is the value sd2iec deliberately returns at `$FFFE` to make Action Replay 6 fall back to the KERNAL loader. Faking a 1541 signature would invite a loader to upload drive code this drive cannot run. Identification is the `UI` string, whose format SI-114 fixes. The one exception is IDE64 mode, a setting that is off by default, which answers the 1581 reset vector to IDEDOS and then serves IDEDOS's 1581 speeder itself (SI-116). |
 | C11 | Whether `UJ` and `U`+shifted J lock the bus | GAP reports it against firmware 3.10a. Nothing since has tested it. | **Settled from the code, not by re-measuring** (SI-103). `IecDrive::reset()` reaches `IecInterface::configure()`, which sets `HW_IEC_RESET_ENABLE = 0` and holds the IEC processor in reset while it rewrites the slots. Command handlers run on the IEC task inside the bus state machine with the host still addressed, so that call is a bus-lock by construction. The requirement is that no reset command touches the interface, which removes the mechanism whether or not 3.10a's symptom survives today. |
 | C12 | Shifted space (`$A0`) inside a name | The reporter wrote that this "is a topic of its own, but I do not want to start that topic without having discussed that first". | **Decided** (SI-147 for the two defects, SI-148 for the policy): `$A0` is legal inside a name and maps to `{A0}`; a trailing run is padding and is dropped; a name that is empty or starts with `$A0` is refused on create; a listing ends the name at its terminator or at 16 characters rather than at the first `$A0`, because ending it earlier would make this drive and an sd2iec print different names for the same file. |
 | C13 | GAP's report that copy produces `kernal.bin.bin` and ignores paths | Measured against firmware 3.10a. | **Not reproducible.** Measured with a probe linked against the host suite's objects: the target gets one extension and a target path is honoured (SI-075). The requirement is a regression test. |
@@ -2322,7 +2354,7 @@ answer given here, so a later implementation has to change a test on purpose.
 | Requirement | Why it is not implemented | What the drive answers |
 | --- | --- | --- |
 | SI-054 `V` | Validating means rebuilding the block map of an image from every directory, side sector chain and GEOS record chain in it, and a walk that misses one marks live blocks free; an OK without the walk would claim a check that did not happen | `31`, as sd2iec answers |
-| SI-105 `M-W`, `M-E` | Nothing written is kept and nothing is run, so an OK would tell a fast loader its drive code runs; no drive code is ever known, which is what `M-E` answers | `30` for `M-W` to any address but `$0077`, which changes the device number (SI-100a); `98,UNKNOWN DRIVE CODE` for `M-E`, as SD answers for a code it does not know |
+| SI-105 `M-W`, `M-E` | Nothing written is kept and nothing is run, so an OK would tell a fast loader its drive code runs; no drive code is ever known, which is what `M-E` answers | `30` for `M-W` to any address but `$0077`, which changes the device number (SI-100a); `98,UNKNOWN DRIVE CODE` for `M-E`, as SD answers for a code it does not know, but for the two `M-E` commands of IDEDOS in IDE64 mode (SI-116) |
 | SI-137 raw directory | Every program that reads a listing byte by byte opens `$` on a data channel, and the UCI target opens it on whatever channel its client sends; on a host file system the sectors would have to be synthesised from the listing in any case | the listing |
 | SI-145 writing x00 files | A user setting that no report asks for; reading them (SI-144) already gives the interchange | new files are written plain |
 | SI-146 creating R00 files | Follows from SI-145; a plain relative file keeps its two byte layout, which SI-084 reads on both devices | a new relative file is written in the plain two byte layout |
@@ -2590,7 +2622,7 @@ row.
 | Device management: firmware update, hot swapping, card detection, sleep mode | Section 19, which names all four as sd2iec hardware |
 | Device management: device detection and the `UI` identifier | SI-110, SI-111, SI-113, SI-114 |
 | Device management: warm, cold and hard reset | SI-103, SI-103a |
-| Device management: memory access, `M-R`, `M-W`, `M-E` | SI-105, SI-100a, SI-112, SI-115 |
+| Device management: memory access, `M-R`, `M-W`, `M-E` | SI-105, SI-100a, SI-112, SI-115, SI-116 |
 | Device management: user commands `U1` to `UJ` | SI-091, SI-103, SI-104 |
 | Device management: the device address, `U0>` and `S-8`/`S-9`/`S-D` | SI-100, SI-100a, SI-101 |
 | Device management: the bus protocol setting | SI-103: `UI+` and `UI-` answer `00, OK` |
@@ -2705,6 +2737,7 @@ which section 1.3 allows and names.
 | SI-113 | Suite11-SI105-MemoryCommands |
 | SI-114 | Suite11-SI105-MemoryCommands |
 | SI-115 | *(none: see section 1.3)* |
+| SI-116 | Suite11-SI116-IDE64Mode, parse |
 | SI-120 | Suite8-T-RA, iec-dos-commands, parse |
 | SI-121 | parse |
 | SI-122 | parse |

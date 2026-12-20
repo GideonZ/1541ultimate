@@ -159,6 +159,13 @@ through the ATN acknowledge logic, so its wait for DATA low ends and it sees ATN
 - The speeder M-E (bootstrap above + LOAD or SAVE table) is accepted (status 00) and, after
   the UNLISTEN that follows it, the IEC processor runs the LOAD or SAVE protocol above on
   channel 0 or 1. The uploaded drive code is only stored in the `#` buffer, never run.
+  The channel is the operand of the code's `LDX #$60+sa; STX $53` (`A2 6x 86 53`), looked
+  for only in the bytes written since the `#` open; without it, 0 for LOAD and 1 for SAVE.
+- The microcode (`iec_code.iec`, `FAST_LOAD` and `FAST_SAVE`): LOAD pulls CLK, waits for
+  the C64's DATA pulse and continues in the JiffyDOS LOAD loop. SAVE samples the pairs with
+  `_rx_pairs`, the sampler of `JIFFY_RX`, pulls CLK at about T0+54 us and holds it 16 us,
+  past the C64's check at T0+62 cycles (`$A278`); the C64 then waits for CLK high with no
+  time limit, so holding it longer only costs time.
 - Any other M-E still answers 98.
 
 With the mode off nothing changes: M-R answers zeros, so IDEDOS never starts its speeder.
