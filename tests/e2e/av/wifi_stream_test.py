@@ -571,18 +571,20 @@ def case_options(ctx: Context) -> None:
             numbers: list[int] = []
             video.tap = lambda data, _now: (None if sr.is_palette_datagram(data)
                                             else numbers.append(int.from_bytes(data[:2], "little")))
-            ws.set_standard(ctx.api, "NTSC")
-            try:
-                ws.wait_until(lambda: sr.NTSC_LINES in video.snapshot().heights, 15.0,
-                              "240 line frames after the change to NTSC")
-            finally:
-                detail(f"heights seen {dict(video.snapshot().heights)}")
             # A restarted stream counts its packets from 0 again. The receiver keeps its last number
             # when one arrives out of order, so the restart is looked for in the arrival order.
-            restart = [(before, after) for before, after in pairwise(numbers)
-                       if after < RESTART_NEAR and after + RESTART_NEAR < before]
-            expect(restart, f"the video packet numbers did not restart near 0: {len(numbers)} packets "
-                            f"from {numbers[0] if numbers else None}, lowest {min(numbers, default=None)}")
+            # The video format changes before the stream restarts, so a 240 line frame can come first.
+            def restarted() -> bool:
+                return any(after < RESTART_NEAR and after + RESTART_NEAR < before
+                           for before, after in pairwise(numbers))
+
+            ws.set_standard(ctx.api, "NTSC")
+            try:
+                ws.wait_until(lambda: restarted() and sr.NTSC_LINES in video.snapshot().heights, 15.0,
+                              "a restart of the packet numbers near 0, with 240 line frames")
+            finally:
+                detail(f"heights seen {dict(video.snapshot().heights)}, {len(numbers)} packets "
+                       f"from {numbers[0] if numbers else None}, lowest {min(numbers, default=None)}")
 
 
 # --------------------------------------------------------------------- main --
