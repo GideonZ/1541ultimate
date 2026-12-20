@@ -480,7 +480,7 @@ packets and is reported by the acceptance and soak runs. `stream-receiver` runs 
 `tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants.
 
 Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of
-more than 100 ms a radio stall. Audio lost at any other time than the second after a stall fails the run, and so do a stall
+more than 100 ms a radio stall. More than 3 audio packets in 10 minutes lost at other times than the second after a stall fail the run, and so do a stall
 of more than 1 s and stalls in more than 10% of the 10 s windows. The soak run limits the total loss and fails on a pause of more than 1 s.
 
 The acceptance and soak suites are manual and write a JSON summary of the measured figures, to

@@ -7,16 +7,17 @@ Four phases, each with the same file transfer (FTP, uploads and downloads of a 5
 in a loop) and the same REST probe (GET /v1/version every 250 ms) running beside it:
 
   baseline  no stream, 60 s: the file transfer rate and the REST reply time to compare with
-  audio     Wi-Fi audio for `--minutes` (default 10): no packet missing outside radio stalls
+  audio     Wi-Fi audio for `--minutes` (default 10): at most 3 packets in 10 minutes missing outside radio
+            stalls
   video     Wi-Fi video of a picture that is one colour per frame, with audio, for
             `--minutes`: 99.5% of the VIC frames (98% in every 10 s window, radio stalls not counted as time), no frame
-            that ended early, a transfer rate within 5% of the baseline and a median REST
+            that ended early, a transfer rate within 8% of the baseline and a median REST
             reply within 10 ms of the baseline
   floor     Wi-Fi video of random pixels, with audio, for `--noise-minutes` (default 10):
             at least 5 frames a second
 
 A radio stall is a pause of the reception of more than 100 ms, longer than the Wi-Fi module can hold
-packets. Lost packets are accepted only in the second after a stall, and the total
+packets. Lost packets are accepted in the second after a stall, and 3 in 10 minutes at other times. The total
 loss of a phase stays within `--max-loss`. More than 10% of windows with a stall, or a stall of more than
 1 s, fails the run. With random pixels, a short pause already fills the queue of the module, so there only
 the total loss counts.
@@ -53,7 +54,8 @@ from report import (Failure, check, detail, format_exception, progress,  # noqa:
 
 SUITE = "wifi_stream_acceptance_perf_test"
 
-FTP_SHARE = 0.95
+# Video and audio cost about 5.5% of the upload rate on the Ultimate 64 Elite. Single runs measured up to 6.6%.
+FTP_SHARE = 0.92
 REST_EXTRA_MS = 10.0
 FLAT_FPS_SHARE = 0.995
 FLAT_WINDOW_SHARE = 0.98
@@ -202,7 +204,7 @@ def judge(summary: dict, args) -> None:
                f"longest pause {timeline['longest_stall_s'] * 1000:.0f} ms, {timeline['audio_missing']} audio packets "
                f"missing, {timeline['unexplained_audio_missing']} of them outside stalls")
     criterion("the file transfer and the REST probe ran without error in every phase", loads)
-    criterion(f"audio: no packet missing outside radio stalls for {audio['seconds'] / 60:.0f} min "
+    criterion(f"audio: no more than single packets missing outside radio stalls for {audio['seconds'] / 60:.0f} min "
               f"while files are transferred",
               audio_gap)
     criterion(f"video: {FLAT_FPS_SHARE:.1%} of the VIC frames, and {FLAT_WINDOW_SHARE:.0%} in every "

@@ -923,7 +923,10 @@ def case_radio_stalls() -> None:
 
     expect(fault() is None, "a run without loss and stalls passes")
     expect(fault((0.295, 29, 0, 48.0)) is None, "a loss in a stall passes")
-    expect("1 of 30" in (fault((0.295, 30, 1, 48.0)) or ""), "an unexplained loss in a window with a stall fails")
+    expect(fault(*[(0.05, 1, 1, 50.0)] * 3) is None, "3 unexplained losses in 10 minutes pass")
+    expect("4 of 4" in (fault(*[(0.05, 1, 1, 50.0)] * 4) or ""), "4 unexplained losses in 10 minutes fail")
+    expect("2 of 2" in (fault(*[(0.05, 1, 1, 50.0)] * 2, count=6) or ""), "2 unexplained losses in one minute fail")
+    expect("4 of 33" in (fault((0.295, 33, 4, 48.0)) or ""), "unexplained losses in a window with a stall count")
     expect(fault((0.05, 0, 0, 48.0)) == "frame rate", "a low frame rate without a stall fails")
     expect(fault((0.295, 0, 0, 45.0)) == "frame rate", "a lower frame rate than the stall explains fails")
     expect("no packet for" in (fault((1.2, 150, 0, 44.0)) or ""), "a stall of more than a second fails")

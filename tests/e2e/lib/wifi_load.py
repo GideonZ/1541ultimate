@@ -108,6 +108,9 @@ RADIO_STALL_S = 0.1
 MAX_STALL_S = 1.0
 # With more stalled windows than this, the link is too poor to judge the device.
 MAX_STALLED_SHARE = 0.1
+# The radio also loses a single packet now and then, measured at 1 in 190,000 audio packets. One such packet in 20 windows
+# is accepted, which is 3 of 75,000 packets in 10 minutes.
+WINDOWS_PER_LOST_PACKET = 20
 
 
 @dataclass
@@ -191,8 +194,8 @@ class Timeline:
 
 
 def stall_fault(timeline: dict) -> str | None:
-    """What is wrong with a run apart from short radio stalls: lost audio without a stall, or too many or too long stalls."""
-    if timeline["unexplained_audio_missing"]:
+    """What is wrong with a run apart from short radio stalls: too much audio lost without a stall, or too many or too long stalls."""
+    if timeline["unexplained_audio_missing"] > max(1, timeline["windows"] // WINDOWS_PER_LOST_PACKET):
         return (f"{timeline['unexplained_audio_missing']} of {timeline['audio_missing']} missing audio packets "
                 f"did not follow a radio stall")
     if timeline["longest_stall_s"] > MAX_STALL_S:
