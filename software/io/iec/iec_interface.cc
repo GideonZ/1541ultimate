@@ -246,6 +246,7 @@ void IecInterface :: task()
                     case CTRL_ATN_END:
                         DBGIEC(".ATN>");
                         atn = false;
+                        start_fast_transfer();
                         break;
 
                     case CTRL_BYTE_TXED:
@@ -371,6 +372,35 @@ void IecInterface :: task()
                 locked[i]->unlock();
             }
         }
+    }
+}
+
+// At the end of an ATN sequence: a transfer a slave asked for starts now, IDEDOS's speeder
+// after the UNLISTEN that follows its M-E (doc/softiec_ide64_mode.md). That ATN sequence
+// addressed nobody, so the processor is back in its idle loop and takes the command; one
+// that addressed a slave is a host that did not do what IDEDOS does, and the request is
+// dropped. The channel is selected as a TALK or LISTEN to it would select it, which for a
+// read also rewinds it to the last byte the host acknowledged: IDEDOS read the load address
+// over the standard protocol and ended that talk with ATN.
+void IecInterface :: start_fast_transfer(void)
+{
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        if (!slaves[i]) {
+            continue;
+        }
+        int channel = 0;
+        int kind = slaves[i]->take_fast_transfer(channel);
+        if ((kind == IEC_FAST_NONE) || addressed_slave) {
+            continue;
+        }
+        addressed_slave = slaves[i];
+        addressed_slave->push_ctrl(SLAVE_CMD_ATN);
+        addressed_slave->push_ctrl(0x60 | (channel & 15));
+        talking = false;
+        jiffy_load = false;
+        HW_IEC_TX_FIFO_RELEASE = 1; // ATN held the fifo flushed
+        HW_IEC_TX_CTRL = (kind == IEC_FAST_LOAD) ? IEC_CMD_FAST_LOAD : IEC_CMD_FAST_SAVE;
+        DBGIECV(".FAST(%d,%d).", kind, channel);
     }
 }
 

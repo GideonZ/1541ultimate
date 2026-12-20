@@ -128,6 +128,11 @@ public:
     // the partition that carries a name (SI-064, SI-051).
     virtual int do_set_header(filename_t& dest, const char *id) { return 0; }
     virtual int do_rename_partition(const char *newname, const char *oldname) { return 0; }
+    // IDE64 mode (doc/softiec_ide64_mode.md): whether the drive answers IDEDOS as a 1581,
+    // and the start of IDEDOS's speeder, whose drive code the host put in the buffer on
+    // channel code_channel. save tells its SAVE from its LOAD.
+    virtual bool ide64_mode(void) { return false; }
+    virtual int do_ide64_speeder(bool save, int code_channel) { return 0; }
 };
 
 class IecParser

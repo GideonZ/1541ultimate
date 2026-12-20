@@ -824,10 +824,47 @@ int IecParser :: attribute_command(const uint8_t *buffer, int len)
     return ERR_SYNTAX;
 }
 
+// IDE64 mode (SI-116, doc/softiec_ide64_mode.md). IDEDOS starts its 1581 speeder with this
+// M-E, after it put the drive code in a buffer: run from $0205, LDA #sa (the buffer's
+// channel), JSR $9029, JSR $9F11, ADC #3, PHA, TYA, PHA, RTS, which jumps into the buffer.
+// The nibble table and one parameter byte follow, and the table tells LOAD from SAVE.
+static const uint8_t c_ide64_speeder[] = {
+    0x05, 0x02, 0xA9, 0x00, 0x20, 0x29, 0x90, 0x20, 0x11, 0x9F, 0x69, 0x03, 0x48, 0x98, 0x48, 0x60, 0x00
+};
+#define IDE64_SPEEDER_SA    3 // the byte of c_ide64_speeder that is the buffer's channel
+static const uint8_t c_ide64_load_table[16] = {
+    0x0F, 0x07, 0x0D, 0x05, 0x0B, 0x03, 0x09, 0x01, 0x0E, 0x06, 0x0C, 0x04, 0x0A, 0x02, 0x08, 0x00
+};
+static const uint8_t c_ide64_save_table[16] = {
+    0x80, 0x20, 0xA0, 0x40, 0xC0, 0x60, 0xE0, 0x10, 0x90, 0x30, 0xB0, 0x50, 0xD0, 0x70, 0xF0, 0x00
+};
+// IDEDOS's file manager asks a 1581 for its name with BIT $FFFC; BPL +3; JMP $D575 (1541);
+// JMP $94CE (1581), which puts the version message in the error channel.
+static const uint8_t c_ide64_identify[] = {
+    0x05, 0x02, 0x2C, 0xFC, 0xFF, 0x10, 0x03, 0x4C, 0x75, 0xD5, 0x4C, 0xCE, 0x94
+};
+
+// The answer of M-R in IDE64 mode where it reads the 1581's reset vector at $FFFC, the
+// one thing IDEDOS reads to know a drive: $24 $AF, and the $0D a 1581 sends after the
+// bytes asked for. Returns the length, 0 for a read that does not reach the vector.
+static int ide64_memory_read(int address, int count, uint8_t *reply)
+{
+    if ((address > 0xFFFD) || (address + count - 1 < 0xFFFC)) {
+        return 0;
+    }
+    for (int i = 0; i < count; i++) {
+        int a = address + i;
+        reply[i] = (a == 0xFFFC) ? 0x24 : (a == 0xFFFD) ? 0xAF : 0x00;
+    }
+    reply[count] = 0x0D;
+    return count + 1;
+}
+
 // M-R (SI-105). This drive has no drive memory, so M-R answers the number of bytes
 // asked for, every one of them $00, which is no drive's signature (SI-112). M-W and M-E
 // are refused: answering OK would tell a program that its drive code is in place. The
-// exception is an M-W to the listen address, which changes the device number (SI-100a).
+// exception is an M-W to the listen address, which changes the device number (SI-100a),
+// and IDE64 mode, where the drive answers IDEDOS as a 1581 does (SI-116).
 int IecParser :: memory_command(const uint8_t *buffer, int len)
 {
     switch(buffer[2]) {
@@ -844,11 +881,37 @@ int IecParser :: memory_command(const uint8_t *buffer, int len)
         if (count > 256 - buffer[3]) {
             count = 256 - buffer[3];
         }
-        uint8_t zeros[256];
+        uint8_t zeros[257];
         memset(zeros, 0, sizeof(zeros));
+        if (exec->ide64_mode()) {
+            int n = ide64_memory_read(buffer[3] | (buffer[4] << 8), count, zeros);
+            if (n) {
+                return exec->do_cmd_response(zeros, n);
+            }
+        }
         return exec->do_cmd_response(zeros, count);
     }
     case 'E':
+        if (exec->ide64_mode()) {
+            const uint8_t *code = buffer + 3;
+            int code_len = len - 3;
+            int n = sizeof(c_ide64_speeder);
+            if ((code_len >= n + 16) && (memcmp(code, c_ide64_speeder, IDE64_SPEEDER_SA) == 0) &&
+                (memcmp(code + IDE64_SPEEDER_SA + 1, c_ide64_speeder + IDE64_SPEEDER_SA + 1,
+                        n - IDE64_SPEEDER_SA - 1) == 0)) {
+                int sa = code[IDE64_SPEEDER_SA];
+                if (memcmp(code + n, c_ide64_load_table, 16) == 0) {
+                    return exec->do_ide64_speeder(false, sa);
+                }
+                if (memcmp(code + n, c_ide64_save_table, 16) == 0) {
+                    return exec->do_ide64_speeder(true, sa);
+                }
+            }
+            if ((code_len >= (int)sizeof(c_ide64_identify)) &&
+                (memcmp(code, c_ide64_identify, sizeof(c_ide64_identify)) == 0)) {
+                return exec->do_initialize(); // the version message, as UI gives it
+            }
+        }
         // No drive code runs here, so every address holds a code this drive does not
         // know, which is what sd2iec answers when it recognises none (SI-105).
         return ERR_UNKNOWN_DRIVECODE;

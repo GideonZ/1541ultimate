@@ -2744,6 +2744,41 @@ int IecCommandChannel::do_scratch(filename_t filenames[], int n)
     return 0;
 }
 
+bool IecCommandChannel::ide64_mode(void)
+{
+    return drive->ide64_mode();
+}
+
+// IDEDOS's speeder M-E in IDE64 mode (SI-116, doc/softiec_ide64_mode.md). The drive code
+// IDEDOS put in the buffer is not run; the IEC processor does what it does, once the
+// UNLISTEN after this command is over. The code names the channel of the file as the
+// operand of LDX #$60+sa; STX $53, which is 0 for a LOAD and 1 for a SAVE in every IDEDOS
+// seen, and what is taken when the code does not have it. The transfer starts whatever
+// the state of that channel, because IDEDOS waits for it without a timeout: a channel
+// with nothing to read ends the LOAD at once, and a SAVE to one not open for writing
+// loses its bytes, which the error channel then says.
+int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
+{
+    int channel = save ? 1 : 0;
+    if ((code_channel >= 0) && (code_channel < 15)) {
+        IecChannel *code = drive->get_data_channel(code_channel);
+        if (code->state == e_buffer) {
+            for (int i = 0; i + 3 < 256; i++) {
+                if ((code->buffer[i] == 0xA2) && ((code->buffer[i + 1] & 0xF0) == 0x60) &&
+                    (code->buffer[i + 2] == 0x86) && (code->buffer[i + 3] == 0x53)) {
+                    channel = code->buffer[i + 1] & 0x0F;
+                    break;
+                }
+            }
+        }
+    }
+    drive->request_fast_transfer(save ? IEC_FAST_SAVE : IEC_FAST_LOAD, channel);
+    if (drive->log_every_operation()) {
+        log_line(save ? "IDEDOS speeder save" : "IDEDOS speeder load", NULL, 0, NULL, NULL, 0);
+    }
+    return 0;
+}
+
 int IecCommandChannel::do_cmd_response(uint8_t *data, int len)
 {
     memcpy(buffer, data, len);

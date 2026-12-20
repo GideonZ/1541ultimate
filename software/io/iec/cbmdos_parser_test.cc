@@ -583,6 +583,86 @@ void test_attribute_commands(void)
     test_dispatch("EH", 2, ERR_NO_NAME, NULL);
 }
 
+static void test_reply(const char *cmd, int len, int exp_retval, const char *label,
+                       const uint8_t *expected, int exp_len);
+
+// The M-E IDEDOS starts its 1581 speeder with, for the buffer on channel sa, with the
+// nibble table of its LOAD or its SAVE. Returns the length.
+static int ide64_speeder_command(uint8_t *cmd, bool save, uint8_t sa)
+{
+    static const uint8_t start[] = {
+        'M', '-', 'E', 0x05, 0x02, 0xA9, 0x0E, 0x20, 0x29, 0x90, 0x20, 0x11, 0x9F,
+        0x69, 0x03, 0x48, 0x98, 0x48, 0x60, 0x00
+    };
+    static const uint8_t load_table[] = {
+        0x0F, 0x07, 0x0D, 0x05, 0x0B, 0x03, 0x09, 0x01, 0x0E, 0x06, 0x0C, 0x04, 0x0A, 0x02, 0x08, 0x00
+    };
+    static const uint8_t save_table[] = {
+        0x80, 0x20, 0xA0, 0x40, 0xC0, 0x60, 0xE0, 0x10, 0x90, 0x30, 0xB0, 0x50, 0xD0, 0x70, 0xF0, 0x00
+    };
+    memcpy(cmd, start, sizeof(start));
+    cmd[6] = sa;
+    memcpy(cmd + sizeof(start), save ? save_table : load_table, 16);
+    cmd[sizeof(start) + 16] = 0x01;
+    return sizeof(start) + 17;
+}
+
+// SI-116: IDE64 mode. With the setting on, M-R of the 1581 reset vector at $FFFC answers
+// $24 $AF and the $0D a 1581 sends after the bytes asked for, which is how IDEDOS tells a
+// 1581 and picks its speeder; IDEDOS's speeder M-E is accepted and passed on with the
+// channel of the buffer that holds the drive code, and the file manager's identification
+// M-E answers the version message as UI does. Every other M-R and M-E is as with the
+// setting off, which answers as SI-105 and SI-112 have it.
+static void test_ide64_mode(void)
+{
+    uint8_t cmd[64];
+    static const uint8_t identify[] = {
+        'M', '-', 'E', 0x05, 0x02, 0x2C, 0xFC, 0xFF, 0x10, 0x03, 0x4C, 0x75, 0xD5, 0x4C, 0xCE, 0x94
+    };
+    static const uint8_t vector[] = { 0x24, 0xAF, 0x0D };
+    static const uint8_t vector_high[] = { 0xAF, 0x0D };
+    static const uint8_t vector_four[] = { 0x24, 0xAF, 0x00, 0x00, 0x0D };
+    static const uint8_t vector_below[] = { 0x00, 0x24, 0x0D };
+    static const uint8_t zeros[] = { 0x00, 0x00 };
+    int len;
+
+    exec.ide64 = false;
+    test_reply("M-R\xFC\xFF\x02", 6, 0, "SI-116 off: M-R $FFFC", zeros, 2);
+    len = ide64_speeder_command(cmd, false, 14);
+    test_dispatch((const char *)cmd, len, ERR_UNKNOWN_DRIVECODE, NULL);
+    test_dispatch((const char *)identify, sizeof(identify), ERR_UNKNOWN_DRIVECODE, NULL);
+
+    exec.ide64 = true;
+    test_reply("M-R\xFC\xFF\x02", 6, 0, "SI-116: M-R $FFFC,2", vector, 3);
+    test_reply("M-R\xFD\xFF\x01", 6, 0, "SI-116: M-R $FFFD,1", vector_high, 2);
+    test_reply("M-R\xFC\xFF\x00", 6, 0, "SI-116: M-R $FFFC,0 stops at the page end", vector_four, 5);
+    test_reply("M-R\xFB\xFF\x02", 6, 0, "SI-116: M-R $FFFB,2", vector_below, 3);
+    test_reply("M-R\xFA\xFF\x02", 6, 0, "SI-116: M-R $FFFA,2 misses the vector", zeros, 2);
+    test_reply("M-R\xFE\xFF\x02", 6, 0, "SI-116: M-R $FFFE,2 misses the vector", zeros, 2);
+    test_reply("M-R\xA4\xFE\x02", 6, 0, "SI-116: M-R $FEA4,2", zeros, 2);
+
+    len = ide64_speeder_command(cmd, false, 14);
+    test_dispatch((const char *)cmd, len, 0, "ide64 speeder", 0, 14);
+    len = ide64_speeder_command(cmd, true, 14);
+    test_dispatch((const char *)cmd, len, 0, "ide64 speeder", 1, 14);
+    len = ide64_speeder_command(cmd, false, 3);
+    test_dispatch((const char *)cmd, len, 0, "ide64 speeder", 0, 3);
+    // A table of neither, the bootstrap with a byte changed, and a command cut short.
+    len = ide64_speeder_command(cmd, false, 14);
+    cmd[20] ^= 0x01;
+    test_dispatch((const char *)cmd, len, ERR_UNKNOWN_DRIVECODE, NULL);
+    len = ide64_speeder_command(cmd, true, 14);
+    cmd[8] = 0x2A;
+    test_dispatch((const char *)cmd, len, ERR_UNKNOWN_DRIVECODE, NULL);
+    len = ide64_speeder_command(cmd, false, 14);
+    test_dispatch((const char *)cmd, len - 2, ERR_UNKNOWN_DRIVECODE, NULL);
+
+    test_dispatch((const char *)identify, sizeof(identify), 73, "initialize");
+    test_dispatch((const char *)identify, sizeof(identify) - 1, ERR_UNKNOWN_DRIVECODE, NULL);
+    test_dispatch("M-E\x00\x05", 5, ERR_UNKNOWN_DRIVECODE, NULL);
+    exec.ide64 = false;
+}
+
 // Sends a command and compares the bytes it answered with, so a clock write can be
 // checked by reading the clock back through each of the four read forms.
 static void test_reply(const char *cmd, int len, int exp_retval, const char *label,
@@ -1026,6 +1106,7 @@ void test_stamp_filter_forms(void)
 int main(int argc, const char *argv[])
 {
     test_rel_record_length_bytes();
+    test_ide64_mode();
     test_stamp_filter_forms();
     test_log_formatters();
     test_pattern_match();
