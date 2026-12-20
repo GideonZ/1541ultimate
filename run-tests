@@ -559,13 +559,13 @@ SUITES: Sequence[Suite] = (
     # Wi-Fi refusals (multicast, unknown interface, debug), retargeting, stop and restart, and a standard switch mid-stream.
     Suite("e2e", "wifi-stream-options", "tests/e2e/av/wifi_stream_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case options"),
-    # machine:screenshot, raw and BMP, equals the streamed frame and the palette packet; it starts no stream.
+    # machine:screenshot, raw and PNG, equals the streamed frame and the palette packet; it starts no stream.
     Suite("e2e", "screenshot", "tests/e2e/av/screenshot_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case screenshot"),
     # Four clients take screenshots during Wi-Fi audio and video; the streams keep running and no screenshot is torn.
     Suite("e2e", "screenshot-streams", "tests/e2e/av/screenshot_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case streams"),
-    # A palette change over the command interface reaches the Wi-Fi and wired receivers and the BMP colour table.
+    # A palette change over the command interface reaches the Wi-Fi and wired receivers and the PNG palette.
     Suite("e2e", "screenshot-palette", "tests/e2e/av/screenshot_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case palette"),
     # A start over WiFi while the Ethernet port has no address is refused with

@@ -7,7 +7,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from stream_client import Client, Handler, Stats, Video, audio_packet, mulaw, packbits
 
@@ -111,6 +111,31 @@ class LocalTests(unittest.TestCase):
                 # A refused start needs no stop; a start without a reply may have run.
                 self.assertEqual("/v1/streams/video:stop" in calls, not refuse)
                 self.assertFalse(client.started)
+
+    def test_each_stream_gets_its_own_encoding(self):
+        calls = []
+
+        class REST(BaseHTTPRequestHandler):
+            def do_PUT(self):
+                url = urlsplit(self.path)
+                calls.append((url.path, dict(parse_qsl(url.query))))
+                self.send_response(200)
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
+            threading.Thread(target=rest.serve_forever, daemon=True).start()
+            self.addCleanup(rest.shutdown)
+            client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
+                                            interface="wifi", no_audio=False, video_port=0, audio_port=0, interval=2,
+                                            video_encoding="raw", rate=None, audio_encoding="mulaw"))
+            for sock in client.sockets:
+                self.addCleanup(sock.close)
+            client.switch("wifi")
+            client.stop()
+        starts = {path: {k: v for k, v in query.items() if k != "ip"} for path, query in calls if path.endswith(":start")}
+        self.assertEqual(starts, {
+            "/v1/streams/video:start": {"interface": "wifi", "palette": "1", "interval": "2", "encoding": "raw"},
+            "/v1/streams/audio:start": {"interface": "wifi", "encoding": "mulaw"}})
 
     def test_stream(self):
         calls = []

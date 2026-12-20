@@ -597,7 +597,7 @@ TEST(WifiStreamerTest, ScreenshotLockSerialisesCallers)
     EXPECT_EQ(0u, b.block.buffers.size());
 }
 
-// BMP conversion
+// PNG conversion
 
 static void collect(void *context, const uint8_t *data, int length)
 {
@@ -605,68 +605,192 @@ static void collect(void *context, const uint8_t *data, int length)
     out->insert(out->end(), data, data + length);
 }
 
-static uint32_t le(const std::vector<uint8_t> &v, int at, int bytes)
+static uint32_t be32(const uint8_t *p)
 {
-    uint32_t value = 0;
-    for (int i = bytes - 1; i >= 0; i--) {
-        value = (value << 8) | v[at + i];
-    }
-    return value;
+    return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
 
-static void check_bmp(int lines)
-{
-    std::vector<uint8_t> frame(lines * WSTR_LINE_BYTES);
-    for (size_t i = 0; i < frame.size(); i++) {
-        frame[i] = (uint8_t)(i * 13 + i / WSTR_LINE_BYTES);
+// A reader of deflate blocks with dynamic Huffman codes (RFC 1951), the only ones the encoder writes.
+struct Inflate {
+    const std::vector<uint8_t> &in;
+    std::vector<uint8_t> out;
+    size_t pos;
+    struct Code { int count[16]; std::vector<int> symbols; };
+
+    explicit Inflate(const std::vector<uint8_t> &in) : in(in), pos(0) { }
+
+    int bits(int n)
+    {
+        int value = 0;
+        for (int i = 0; i < n; i++, pos++) {
+            value |= ((pos / 8 < in.size()) ? (in[pos / 8] >> (pos & 7)) & 1 : 0) << i;
+        }
+        return value;
     }
+    static Code code(const std::vector<int> &lengths)
+    {
+        Code c = { { 0 }, std::vector<int>() };
+        for (int length = 1; length < 16; length++) {
+            for (size_t s = 0; s < lengths.size(); s++) {
+                if (lengths[s] == length) {
+                    c.count[length]++;
+                    c.symbols.push_back((int)s);
+                }
+            }
+        }
+        return c;
+    }
+    int symbol(const Code &c)
+    {
+        int value = 0, first = 0, index = 0;
+        for (int length = 1; length < 16; length++) {
+            value |= bits(1);
+            if (value - first < c.count[length]) {
+                return c.symbols[index + value - first];
+            }
+            index += c.count[length];
+            first = (first + c.count[length]) << 1;
+            value <<= 1;
+        }
+        return -1;
+    }
+    bool block(bool *last)
+    {
+        static const int order[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+        *last = bits(1);
+        if (bits(2) != 2) {
+            return false;
+        }
+        const int literals = bits(5) + 257, distances = bits(5) + 1, used = bits(4) + 4;
+        std::vector<int> lengths(19, 0), all;
+        for (int i = 0; i < used; i++) {
+            lengths[order[i]] = bits(3);
+        }
+        const Code meta = code(lengths);
+        while ((int)all.size() < literals + distances) {
+            const int s = symbol(meta);
+            if ((s < 0) || ((s == 16) && all.empty())) {
+                return false;
+            }
+            const int value = (s < 16) ? s : (s == 16) ? all.back() : 0;
+            const int repeat = (s < 16) ? 1 : (s == 18) ? bits(7) + 11 : (s == 17) ? bits(3) + 3 : bits(2) + 3;
+            all.insert(all.end(), repeat, value);
+        }
+        const Code lit = code(std::vector<int>(all.begin(), all.begin() + literals));
+        const Code dist = code(std::vector<int>(all.begin() + literals, all.end()));
+        for (;;) {
+            const int s = symbol(lit);
+            if ((s < 0) || (pos / 8 > in.size())) {
+                return false;
+            }
+            if (s == 256) {
+                return true;
+            }
+            if (s < 256) {
+                out.push_back((uint8_t)s);
+                continue;
+            }
+            int extra = (s < 265) || (s == 285) ? 0 : (s - 261) / 4;
+            int base = 3;
+            for (int i = 257; i < s; i++) {
+                base += 1 << ((i < 265) ? 0 : (i - 261) / 4);
+            }
+            const int length = (s == 285) ? 258 : base + bits(extra);
+            const int d = symbol(dist);
+            if (d < 0) {
+                return false;
+            }
+            base = 1;
+            for (int i = 0; i < d; i++) {
+                base += 1 << ((i < 4) ? 0 : (i - 2) / 2);
+            }
+            extra = (d < 4) ? 0 : (d - 2) / 2;
+            const size_t distance = base + bits(extra);
+            if (distance > out.size()) {
+                return false;
+            }
+            for (int i = 0; i < length; i++) {
+                out.push_back(out[out.size() - distance]);
+            }
+        }
+    }
+};
+
+static void check_png(const std::vector<uint8_t> &frame)
+{
+    const int lines = (int)(frame.size() / WSTR_LINE_BYTES);
     uint8_t rgb[16][3];
     for (int i = 0; i < 16; i++) {
         rgb[i][0] = (uint8_t)(0x10 * i + 1); // red
         rgb[i][1] = (uint8_t)(0x10 * i + 2); // green
         rgb[i][2] = (uint8_t)(0x10 * i + 3); // blue
     }
-    std::vector<uint8_t> bmp;
-    WifiStreamer::write_bmp(collect, &bmp, frame.data(), lines, rgb);
+    std::vector<uint8_t> png;
+    ASSERT_TRUE(WifiStreamer::write_png(collect, &png, frame.data(), lines, rgb));
+    ASSERT_TRUE((png.size() > 8) && (memcmp(png.data(), "\x89PNG\r\n\x1a\n", 8) == 0));
 
-    ASSERT_EQ((size_t)WifiStreamer::bmp_size(lines), bmp.size());
-    EXPECT_EQ('B', (char)bmp[0]);
-    EXPECT_EQ('M', (char)bmp[1]);
-    EXPECT_EQ((uint32_t)bmp.size(), le(bmp, 2, 4));
-    EXPECT_EQ(118u, le(bmp, 10, 4));
-    EXPECT_EQ(40u, le(bmp, 14, 4));
-    EXPECT_EQ(384u, le(bmp, 18, 4));
-    EXPECT_EQ((uint32_t)lines, le(bmp, 22, 4)); // positive: bottom-up
-    EXPECT_EQ(1u, le(bmp, 26, 2));
-    EXPECT_EQ(4u, le(bmp, 28, 2));
-    EXPECT_EQ(0u, le(bmp, 30, 4));               // no compression
-    EXPECT_EQ((uint32_t)(lines * 192), le(bmp, 34, 4));
-    EXPECT_EQ(16u, le(bmp, 46, 4));
-    for (int i = 0; i < 16; i++) {
-        EXPECT_EQ((int)rgb[i][2], (int)bmp[54 + 4 * i]);
-        EXPECT_EQ((int)rgb[i][1], (int)bmp[55 + 4 * i]);
-        EXPECT_EQ((int)rgb[i][0], (int)bmp[56 + 4 * i]);
-        EXPECT_EQ(0, (int)bmp[57 + 4 * i]);
+    std::string names;
+    std::vector<uint8_t> header, palette, data;
+    for (size_t at = 8; at < png.size(); ) {
+        ASSERT_TRUE(at + 12 <= png.size());
+        const size_t length = be32(&png[at]);
+        ASSERT_TRUE(at + 12 + length <= png.size());
+        const std::string name((const char *)&png[at + 4], 4);
+        std::vector<uint8_t> &part = (name == "IHDR") ? header : (name == "PLTE") ? palette : data;
+        if (name != "pHYs") {
+            part.insert(part.end(), png.begin() + at + 8, png.begin() + at + 8 + length);
+        }
+        names += name + " ";
+        at += 12 + length;
     }
-    // The first stored row is the bottom line, and the left pixel moves to the high nibble.
-    for (int row = 0; row < lines; row++) {
-        const uint8_t *src = &frame[(lines - 1 - row) * WSTR_LINE_BYTES];
-        const uint8_t *dst = &bmp[118 + row * WSTR_LINE_BYTES];
+    EXPECT_EQ(std::string("IHDR PLTE pHYs IDAT IEND "), names);
+    ASSERT_EQ((size_t)13, header.size());
+    EXPECT_EQ(384u, be32(&header[0]));
+    EXPECT_EQ((uint32_t)lines, be32(&header[4]));
+    EXPECT_EQ(4, (int)header[8]);   // bits per pixel
+    EXPECT_EQ(3, (int)header[9]);   // palette
+    EXPECT_EQ(0, header[10] | header[11] | header[12]);
+    ASSERT_EQ(sizeof(rgb), palette.size());
+    EXPECT_EQ(0, memcmp(rgb, palette.data(), sizeof(rgb)));
+
+    // Two bytes of zlib header before the deflate blocks.
+    Inflate inflate(data);
+    inflate.pos = 16;
+    for (bool last = false; !last; ) {
+        ASSERT_TRUE(inflate.block(&last));
+    }
+    ASSERT_EQ((size_t)(lines * (1 + WSTR_LINE_BYTES)), inflate.out.size());
+    int wrong = 0;
+    for (int y = 0; y < lines; y++) {
+        const uint8_t *src = &frame[y * WSTR_LINE_BYTES];
+        const uint8_t *dst = &inflate.out[y * (1 + WSTR_LINE_BYTES)];
+        wrong += (dst[0] != 0);
         for (int x = 0; x < WSTR_LINE_BYTES; x++) {
-            if (dst[x] != (uint8_t)(((src[x] & 0x0F) << 4) | (src[x] >> 4))) {
-                EXPECT_EQ((int)(uint8_t)(((src[x] & 0x0F) << 4) | (src[x] >> 4)), (int)dst[x]);
-                return;
-            }
+            wrong += (dst[1 + x] != (uint8_t)(((src[x] & 0x0F) << 4) | (src[x] >> 4)));
         }
     }
+    EXPECT_EQ(0, wrong);
 }
 
-TEST(WifiStreamerBmpTest, PalFrame)
+TEST(WifiStreamerPngTest, PalAndNtscFrames)
 {
-    check_bmp(WSTR_LINES_PAL);
+    for (int lines : { WSTR_LINES_PAL, WSTR_LINES_NTSC }) {
+        std::vector<uint8_t> frame(lines * WSTR_LINE_BYTES);
+        for (size_t i = 0; i < frame.size(); i++) {
+            frame[i] = (uint8_t)(i * 13 + i / WSTR_LINE_BYTES);
+        }
+        check_png(frame);
+    }
 }
 
-TEST(WifiStreamerBmpTest, NtscFrame)
+TEST(WifiStreamerPngTest, OneColourAndNoise)
 {
-    check_bmp(WSTR_LINES_NTSC);
+    std::vector<uint8_t> frame(WSTR_LINES_PAL * WSTR_LINE_BYTES, 0x66);
+    check_png(frame);
+    uint32_t state = 1;
+    for (size_t i = 0; i < frame.size(); i++) {
+        state = state * 1664525u + 1013904223u;
+        frame[i] = (uint8_t)(state >> 24);
+    }
+    check_png(frame);
 }

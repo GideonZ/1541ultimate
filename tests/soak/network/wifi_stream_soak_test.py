@@ -7,7 +7,7 @@ Every iteration is one video standard and has two parts:
 
   steady   Wi-Fi audio and video of the colour bars picture, with the wired audio and video
            streams, a file transfer and a REST probe beside them, in windows of 10 s. Every
-           30 s four clients take a screenshot at the same time (raw and BMP), and each has to
+           30 s four clients take a screenshot at the same time (raw and PNG), and each has to
            equal the frame of the stream. Every 30 s the palette changes through the command
            interface, and both video streams have to announce it.
   cycles   `--cycles` starts and stops of both Wi-Fi streams. Each start has to deliver

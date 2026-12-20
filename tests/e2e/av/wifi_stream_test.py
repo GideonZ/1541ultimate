@@ -84,9 +84,9 @@ SETTLE_SECONDS = 1.0
 AUDIO_VARIANTS = (
     # label, start options, half rate, mu-law
     ("24 kHz 16 bit (default)", {}, True, False),
-    ("24 kHz mu-law", {"coding": "mulaw"}, True, True),
+    ("24 kHz mu-law", {"encoding": "mulaw"}, True, True),
     ("48 kHz 16 bit", {"rate": 48000}, False, False),
-    ("48 kHz mu-law", {"rate": 48000, "coding": "mulaw"}, False, True),
+    ("48 kHz mu-law", {"rate": 48000, "encoding": "mulaw"}, False, True),
 )
 
 
@@ -557,6 +557,13 @@ def case_options(ctx: Context) -> None:
         refused(ctx, "audio", f"{ctx.address}:11001", interface="bluetooth")
     with check("the debug stream has no Wi-Fi interface"):
         refused(ctx, "debug", f"{ctx.address}:11002", interface="wifi")
+    with check("an option of the other stream, or of Wi-Fi on the wire, is refused"):
+        video, audio = f"{ctx.address}:11000", f"{ctx.address}:11001"
+        refused(ctx, "video", video, interface="wifi", encoding="mulaw")
+        refused(ctx, "video", video, interface="wifi", rate=24000)
+        refused(ctx, "audio", audio, interface="wifi", encoding="raw")
+        refused(ctx, "audio", audio, interface="wifi", interval=2)
+        refused(ctx, "video", video, encoding="packbits")
     with check("a Wi-Fi stream is retargeted by a second start and stops on request"), \
             ws.Run(ctx.api, ctx.address) as run:
         first = run.audio(name="first")

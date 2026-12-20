@@ -109,17 +109,19 @@ public:
         delete hdr; // no longer needed
     }
 
-    void binary_response(void)
+    // An attachment is offered as a download. `show` lets a browser display it instead.
+    void binary_response(const char *content_type = "application/octet-stream", bool show = false)
     {
         StreamTextLog *hdr = new StreamTextLog(HTTP_BUFFER_SIZE, (char *)resp->_buf);
         if (attachment) {
             hdr->format("HTTP/1.1 200 OK\r\n");
-            hdr->format("Content-Type: application/octet-stream\r\n");
+            hdr->format("Content-Type: %s\r\n", content_type);
+            const char *disposition = show ? "inline" : "attachment";
             const char *fn = attachment->getFileName();
             if (fn) {
-                hdr->format("Content-Disposition: attachment; filename=\"%s\"\r\n", fn);
+                hdr->format("Content-Disposition: %s; filename=\"%s\"\r\n", disposition, fn);
             } else {
-                hdr->format("Content-Disposition: attachment\r\n");
+                hdr->format("Content-Disposition: %s\r\n", disposition);
             }
             hdr->format("Content-Length: %d\r\n", attachment->getLength());
             resp->BodyContext = attachment;

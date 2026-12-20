@@ -94,11 +94,9 @@ public:
 
     static int frame_lines(bool ntsc) { return ntsc ? WSTR_LINES_NTSC : WSTR_LINES_PAL; }
 
-    // A frame as a BMP file: 4 bits per pixel, rows bottom-up, the palette as colour table.
-    static const int bmp_header_size = 14 + 40 + 16 * 4;
-    static int bmp_size(int lines) { return bmp_header_size + lines * WSTR_LINE_BYTES; }
+    // A frame as a PNG file: 4 bits per pixel, with the palette. False when out of memory.
     typedef void (*byte_sink_t)(void *context, const uint8_t *data, int length);
-    static void write_bmp(byte_sink_t sink, void *context, const uint8_t *frame, int lines, const uint8_t rgb[16][3]);
+    static bool write_png(byte_sink_t sink, void *context, const uint8_t *frame, int lines, const uint8_t rgb[16][3]);
 };
 
 // Present when the FPGA reports CAPAB_WIFI_STREAM, otherwise NULL.

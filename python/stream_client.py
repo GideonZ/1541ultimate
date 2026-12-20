@@ -119,7 +119,7 @@ def api(args, path, method="GET", **params):
     with build_opener(ProxyHandler({})).open(Request(url, headers=headers, method=method), timeout=5) as response:
         return response.read()
 
-def screenshot(args, fmt="bmp"):
+def screenshot(args, fmt="png"):
     try:
         return api(args, "machine:screenshot", format=fmt)
     except HTTPError as exc:
@@ -192,9 +192,9 @@ class Client:
                     options = {"palette": 1} if kind == "video" else {}
                     if interface == "wifi":
                         options["interface"] = interface
-                        for name in (("interval", "encoding") if kind == "video" else ("rate", "coding")):
+                        for name in ("interval", "video_encoding") if kind == "video" else ("rate", "audio_encoding"):
                             if getattr(self.args, name) is not None:
-                                options[name] = getattr(self.args, name)
+                                options[name.split("_")[-1]] = getattr(self.args, name)
                     # Recorded before the request so a lost reply still gets a stop.
                     self.started.add((kind, interface))
                     try:
@@ -285,9 +285,9 @@ class Handler(BaseHTTPRequestHandler):
         client = self.server.client
         if self.path == "/":
             return self.respond(200, PAGE.encode(), "text/html; charset=utf-8")
-        if self.path == "/screenshot.bmp":
+        if self.path == "/screenshot.png":
             try:
-                return self.respond(200, screenshot(client.args), "image/bmp")
+                return self.respond(200, screenshot(client.args), "image/png")
             except (OSError, ValueError) as exc:
                 return self.respond(502, str(exc).encode())
         if self.path != "/records":
@@ -327,8 +327,8 @@ let palette=new Uint8Array(48), audio, next=0, gain, frame;
 function redraw(){if(frame){draw(frame);frame=null;}requestAnimationFrame(redraw);}
 requestAnimationFrame(redraw);
 async function change(i){let r=await fetch('/'+i,{method:'PUT'});if(!r.ok)alert(await r.text());}
-async function shot(){let r=await fetch('/screenshot.bmp');if(!r.ok)return alert(await r.text());
- let a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='screenshot.bmp';a.click();
+async function shot(){let r=await fetch('/screenshot.png');if(!r.ok)return alert(await r.text());
+ let a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='screenshot.png';a.click();
  setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
 sound.onclick=async()=>{if(!audio){audio=new (window.AudioContext||window.webkitAudioContext)();
  gain=audio.createGain();gain.connect(audio.destination);gain.gain.value=0;}
@@ -360,10 +360,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("host")
     p.add_argument("--interface", choices=("ethernet", "wifi"), default="ethernet")
-    p.add_argument("--encoding", choices=("raw", "packbits"))
+    p.add_argument("--video-encoding", choices=("packbits", "raw"))
+    p.add_argument("--audio-encoding", choices=("pcm", "mulaw"))
     p.add_argument("--interval", type=int, choices=range(1, 256), metavar="N")
     p.add_argument("--rate", type=int, choices=(24000, 48000))
-    p.add_argument("--coding", choices=("pcm", "mulaw"))
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
         p.add_argument("--" + kind + "-port", type=int, default=port)
     for flag in ("no-audio", "no-browser"):
@@ -377,8 +377,8 @@ def main():
     try:
         if args.screenshot:
             path = Path(args.screenshot)
-            if path.suffix.lower() not in (".bmp", ".raw"):
-                p.error("Screenshot file must end in .bmp or .raw")
+            if path.suffix.lower() not in (".png", ".raw"):
+                p.error("Screenshot file must end in .png or .raw")
             path.write_bytes(screenshot(args, path.suffix.lower()[1:]))
             return
         client = Client(args)

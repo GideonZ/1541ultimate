@@ -504,6 +504,7 @@ API_CALL(PUT, machine, debugreg, NULL, ARRAY( { { "value", P_REQUIRED } }))
 typedef struct {
     StreamRamFile *file;
     bool raw;
+    bool encoded;
 } screenshot_target_t;
 
 static void screenshot_write(void *context, const uint8_t *data, int length)
@@ -520,7 +521,7 @@ static void screenshot_frame(void *context, const uint8_t *frame, int lines)
     } else {
         uint8_t rgb[16][3];
         U64Config::get_palette_rgb(rgb);
-        WifiStreamer::write_bmp(screenshot_write, target->file, frame, lines, rgb);
+        target->encoded = WifiStreamer::write_png(screenshot_write, target->file, frame, lines, rgb);
     }
 }
 
@@ -530,28 +531,28 @@ API_DOC(GET, machine, screenshot,
     DESCRIPTION("Returns the next complete VIC frame, with or without a running stream. The "
                 "picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC.\n"
                 "\n"
-                "`format=bmp` returns a BMP file with 4 bits per pixel and the active VIC "
-                "palette.\n"
+                "`format=png` returns a PNG file with the active VIC palette.\n"
                 "\n"
                 "`format=raw` returns VIC colour numbers, 192 bytes per line, top line first. A "
                 "byte holds two pixels, the left one in the low nibble.")
     PATH("/v1/machine:screenshot", "getScreenshot", "")
-    PARAM("format", "string", "`bmp` for a BMP file, `raw` for colour numbers.", "bmp", "raw")
-    PARAM_ENUM("format", "bmp,raw")
-    RESPONSE("200", "application/octet-stream", "", "The frame, offered as screenshot.bmp or screenshot.raw.", "")
-    RESPONSE_ERROR("400", "Format must be bmp or raw", "")
+    PARAM("format", "string", "`png` for a PNG file, `raw` for colour numbers.", "png", "raw")
+    PARAM_ENUM("format", "png,raw")
+    RESPONSE("200", "image/png", "", "The frame, as `image/png` for `format=png` and as `application/octet-stream` for `format=raw`.", "")
+    RESPONSE("200", "application/octet-stream", "", "", "")
+    RESPONSE_ERROR("400", "Format must be png or raw", "")
+    RESPONSE_ERROR("500", "Out of memory", "")
     RESPONSE_ERROR("501", "The FPGA has no WiFi stream block", "")
     RESPONSE_ERROR("503", "The screenshot did not complete in time", "")
     RESPONSE_ERROR("503", "An earlier screenshot is still pending in the hardware", "")
     RESPONSE_ERROR("503", "Every attempt of the screenshot ended early", "")
-    RESPONSE_ERROR("507", "Out of memory", "")
 )
 API_CALL(GET, machine, screenshot, NULL, ARRAY( { { "format", P_OPTIONAL } }))
 {
-    const char *format = args.get_or("format", "bmp");
+    const char *format = args.get_or("format", "png");
     const bool raw = (strcmp(format, "raw") == 0);
-    if (!raw && (strcmp(format, "bmp") != 0)) {
-        resp->error("Format must be bmp or raw");
+    if (!raw && (strcmp(format, "png") != 0)) {
+        resp->error("Format must be png or raw");
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
@@ -564,19 +565,27 @@ API_CALL(GET, machine, screenshot, NULL, ARRAY( { { "format", P_OPTIONAL } }))
     screenshot_target_t target;
     target.file = new StreamRamFile(4096);
     target.raw = raw;
+    target.encoded = true;
 
-    const wstr_result_t result = wifiStreamer->screenshot(screenshot_frame, &target);
+    wstr_result_t result = wifiStreamer->screenshot(screenshot_frame, &target);
+    if (!target.encoded) {
+        result = WSTR_ERR_NO_MEMORY;
+    }
     if (result == WSTR_OK) {
-        target.file->setFileName(raw ? "screenshot.raw" : "screenshot.bmp");
+        target.file->setFileName(raw ? "screenshot.raw" : "screenshot.png");
         resp->attachment = target.file;
-        resp->binary_response();
+        if (raw) {
+            resp->binary_response();
+        } else {
+            resp->binary_response("image/png", true);
+        }
         return;
     }
     delete target.file;
     switch (result) {
     case WSTR_ERR_NO_MEMORY:
         resp->error("Out of memory");
-        resp->json_response(HTTP_INSUFFICIENT_STORAGE);
+        resp->json_response(HTTP_INTERNAL_SERVER_ERROR);
         break;
     case WSTR_ERR_TIMEOUT:
         resp->error("The screenshot did not complete in time");

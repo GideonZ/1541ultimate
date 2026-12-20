@@ -55,34 +55,34 @@ API_DOC(PUT, streams, start,
     PARAM("palette", "integer", "For video: 1 also sends the VIC palette, in packets of its own. The most recent start on an interface sets this for every receiver there.", "", "0")
     PARAM("interface", "string", "The interface the stream leaves through.", "ethernet", "wifi")
     PARAM_ENUM("interface", "ethernet,wifi")
-    PARAM("encoding", "string", "For WiFi video: `packbits`, or `raw` for the packets of the wired stream.", "packbits", "raw")
-    PARAM_ENUM("encoding", "packbits,raw")
-    PARAM("interval", "integer(1..255)", "For WiFi video: send at most one frame in this many.", "1", "2")
-    PARAM("rate", "integer", "For WiFi audio: the sample rate in Hz, 24000 or 48000.", "24000", "48000")
-    PARAM("coding", "string", "For WiFi audio: `pcm` sends 16 bit samples, `mulaw` G.711 mu-law bytes.", "pcm", "mulaw")
-    PARAM_ENUM("coding", "pcm,mulaw")
+    PARAM("encoding", "string", "Only with `interface=wifi`. For video: `packbits`, the default, or `raw` for the packets of the wired stream. For audio: `pcm`, the default, for 16 bit samples, or `mulaw` for G.711 mu-law bytes.", "", "")
+    PARAM_ENUM("encoding", "packbits,raw,pcm,mulaw")
+    PARAM("interval", "integer(1..255)", "Only for video with `interface=wifi`: send at most one frame in this many. The default is 1.", "", "")
+    PARAM("rate", "integer", "Only for audio with `interface=wifi`: the sample rate in Hz. The default is 24000.", "", "")
+    PARAM_ENUM("rate", "24000,48000")
     RESPONSE("200", "application/json", "ErrorResponse", "The stream is running.", "")
     RESPONSE_ERROR("400", "Palette must be 0 or 1 and is only valid for the video stream", "")
     RESPONSE_ERROR("400", "Interface must be ethernet or wifi", "")
     RESPONSE_ERROR("400", "The debug stream is sent over Ethernet only", "")
-    RESPONSE_ERROR("400", "Encoding and interval are only valid for a WiFi video stream", "")
-    RESPONSE_ERROR("400", "Encoding must be raw or packbits", "")
+    RESPONSE_ERROR("400", "Encoding, interval and rate are only valid with interface=wifi", "")
+    RESPONSE_ERROR("400", "Encoding must be packbits or raw for video", "")
+    RESPONSE_ERROR("400", "Encoding must be pcm or mulaw for audio", "")
+    RESPONSE_ERROR("400", "Interval is only valid for the video stream", "")
     RESPONSE_ERROR("400", "Interval must be a whole number from 1 to 255", "")
-    RESPONSE_ERROR("400", "Rate and coding are only valid for a WiFi audio stream", "")
+    RESPONSE_ERROR("400", "Rate is only valid for the audio stream", "")
     RESPONSE_ERROR("400", "Rate must be 24000 or 48000", "")
-    RESPONSE_ERROR("400", "Coding must be pcm or mulaw", "")
     RESPONSE_ERROR("400", "A WiFi stream needs a single host, not a multicast group or broadcast", "")
     RESPONSE_ERROR("404", "Unrecognized stream name 'screen'", "")
     RESPONSE_ERROR("404", "Network Host Resolve Error", "")
-    RESPONSE_ERROR("500", "Wired Ethernet link is down or has no IP address", "")
+    RESPONSE_ERROR("500", "Out of memory", "")
     RESPONSE_ERROR("501", "The FPGA has no WiFi stream block", "")
+    RESPONSE_ERROR("503", "Wired Ethernet link is down or has no IP address", "")
     RESPONSE_ERROR("503", "WiFi link is down or has no IP address", "")
     RESPONSE_ERROR("503", "The WiFi stream hardware has not released its buffer yet", "")
-    RESPONSE_ERROR("507", "Out of memory", "")
 )
 API_CALL(PUT, streams, start, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "palette", P_OPTIONAL }, { "interface", P_OPTIONAL },
                                               { "encoding", P_OPTIONAL }, { "interval", P_OPTIONAL },
-                                              { "rate", P_OPTIONAL }, { "coding", P_OPTIONAL } }))
+                                              { "rate", P_OPTIONAL } }))
 {
     const char *streamName = args.get_path(0);
     SubsysCommand *sys_command;
@@ -103,7 +103,7 @@ API_CALL(PUT, streams, start, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "palette",
     int mode;
     const char *optionError = stream_start_mode(streamIndex, args.get_or("interface", NULL), args.get_or("palette", NULL),
                                                 args.get_or("encoding", NULL), args.get_or("interval", NULL),
-                                                args.get_or("rate", NULL), args.get_or("coding", NULL), &mode);
+                                                args.get_or("rate", NULL), &mode);
     if (optionError) {
         resp->error(optionError);
         resp->json_response(HTTP_BAD_REQUEST);

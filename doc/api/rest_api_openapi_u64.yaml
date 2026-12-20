@@ -4,7 +4,7 @@
 openapi: '3.1.0'
 info:
   title: Ultimate 64 REST API
-  version: '1.0'
+  version: '1.1'
   summary: REST interface of the Ultimate firmware on the Ultimate 64, Ultimate 64 Elite and Ultimate 64 Elite II.
   description: |2
     Available since release 3.11.
@@ -2529,7 +2529,7 @@ paths:
       description: |2-
         Returns the next complete VIC frame, with or without a running stream. The picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC.
 
-        `format=bmp` returns a BMP file with 4 bits per pixel and the active VIC palette.
+        `format=png` returns a PNG file with the active VIC palette.
 
         `format=raw` returns VIC colour numbers, 192 bytes per line, top line first. A byte holds two pixels, the left one in the low nibble.
       operationId: getScreenshot
@@ -2537,18 +2537,22 @@ paths:
         - name: format
           in: query
           required: false
-          description: '`bmp` for a BMP file, `raw` for colour numbers.'
+          description: '`png` for a PNG file, `raw` for colour numbers.'
           schema:
             type: string
             enum:
-              - bmp
+              - png
               - raw
-            default: bmp
+            default: png
           example: raw
       responses:
         '200':
-          description: The frame, offered as screenshot.bmp or screenshot.raw.
+          description: 'The frame, as `image/png` for `format=png` and as `application/octet-stream` for `format=raw`.'
           content:
+            image/png:
+              schema:
+                type: string
+                format: binary
             application/octet-stream:
               schema:
                 type: string
@@ -2560,12 +2564,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                Format must be bmp or raw:
+                Format must be png or raw:
                   value:
                     errors:
-                      - Format must be bmp or raw
+                      - Format must be png or raw
         '403':
           $ref: '#/components/responses/Forbidden'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Out of memory:
+                  value:
+                    errors:
+                      - Out of memory
         '501':
           description: Not implemented
           content:
@@ -2596,17 +2611,6 @@ paths:
                   value:
                     errors:
                       - Every attempt of the screenshot ended early
-        '507':
-          description: Insufficient storage
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                Out of memory:
-                  value:
-                    errors:
-                      - Out of memory
   '/v1/machine:writemem':
     post:
       tags:
@@ -3492,43 +3496,31 @@ paths:
         - name: encoding
           in: query
           required: false
-          description: 'For WiFi video: `packbits`, or `raw` for the packets of the wired stream.'
+          description: 'Only with `interface=wifi`. For video: `packbits`, the default, or `raw` for the packets of the wired stream. For audio: `pcm`, the default, for 16 bit samples, or `mulaw` for G.711 mu-law bytes.'
           schema:
             type: string
             enum:
               - packbits
               - raw
-            default: packbits
-          example: raw
+              - pcm
+              - mulaw
         - name: interval
           in: query
           required: false
-          description: 'For WiFi video: send at most one frame in this many.'
+          description: 'Only for video with `interface=wifi`: send at most one frame in this many. The default is 1.'
           schema:
             type: integer
             minimum: 1
             maximum: 255
-            default: 1
-          example: 2
         - name: rate
           in: query
           required: false
-          description: 'For WiFi audio: the sample rate in Hz, 24000 or 48000.'
+          description: 'Only for audio with `interface=wifi`: the sample rate in Hz. The default is 24000.'
           schema:
             type: integer
-            default: 24000
-          example: 48000
-        - name: coding
-          in: query
-          required: false
-          description: 'For WiFi audio: `pcm` sends 16 bit samples, `mulaw` G.711 mu-law bytes.'
-          schema:
-            type: string
             enum:
-              - pcm
-              - mulaw
-            default: pcm
-          example: mulaw
+              - 24000
+              - 48000
       responses:
         '200':
           description: The stream is running.
@@ -3555,30 +3547,34 @@ paths:
                   value:
                     errors:
                       - The debug stream is sent over Ethernet only
-                Encoding and interval are only valid for a WiFi video stream:
+                Encoding, interval and rate are only valid with interface=wifi:
                   value:
                     errors:
-                      - Encoding and interval are only valid for a WiFi video stream
-                Encoding must be raw or packbits:
+                      - Encoding, interval and rate are only valid with interface=wifi
+                Encoding must be packbits or raw for video:
                   value:
                     errors:
-                      - Encoding must be raw or packbits
+                      - Encoding must be packbits or raw for video
+                Encoding must be pcm or mulaw for audio:
+                  value:
+                    errors:
+                      - Encoding must be pcm or mulaw for audio
+                Interval is only valid for the video stream:
+                  value:
+                    errors:
+                      - Interval is only valid for the video stream
                 Interval must be a whole number from 1 to 255:
                   value:
                     errors:
                       - Interval must be a whole number from 1 to 255
-                Rate and coding are only valid for a WiFi audio stream:
+                Rate is only valid for the audio stream:
                   value:
                     errors:
-                      - Rate and coding are only valid for a WiFi audio stream
+                      - Rate is only valid for the audio stream
                 Rate must be 24000 or 48000:
                   value:
                     errors:
                       - Rate must be 24000 or 48000
-                Coding must be pcm or mulaw:
-                  value:
-                    errors:
-                      - Coding must be pcm or mulaw
                 A WiFi stream needs a single host, not a multicast group or broadcast:
                   value:
                     errors:
@@ -3607,10 +3603,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                Wired Ethernet link is down or has no IP address:
+                Out of memory:
                   value:
                     errors:
-                      - Wired Ethernet link is down or has no IP address
+                      - Out of memory
         '501':
           description: Not implemented
           content:
@@ -3629,6 +3625,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
+                Wired Ethernet link is down or has no IP address:
+                  value:
+                    errors:
+                      - Wired Ethernet link is down or has no IP address
                 WiFi link is down or has no IP address:
                   value:
                     errors:
@@ -3637,17 +3637,6 @@ paths:
                   value:
                     errors:
                       - The WiFi stream hardware has not released its buffer yet
-        '507':
-          description: Insufficient storage
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                Out of memory:
-                  value:
-                    errors:
-                      - Out of memory
   '/v1/streams/{stream}:stop':
     put:
       tags:
@@ -4370,4 +4359,4 @@ components:
               type: string
               description: Version of the REST interface itself, not of the firmware.
               examples:
-                - '1.0'
+                - '1.1'

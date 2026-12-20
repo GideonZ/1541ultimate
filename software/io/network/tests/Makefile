@@ -514,7 +514,8 @@ network-target:
 WIFI_STREAMER_TEST := $(OUTPUT_DIR)/wifiStreamerTest
 wifi-streamer:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) -Iwifi_streamer_host $(CXXFLAGS) -fsanitize=address,undefined wifi_streamer_test.cpp ../wifi_streamer.cc \
+	$(CXX) -Iwifi_streamer_host -I../../printer $(CXXFLAGS) -fsanitize=address,undefined wifi_streamer_test.cpp ../wifi_streamer.cc \
+	    ../../printer/mps_png.cc \
 	    ../../usb/tests/host_test_main.cpp -lpthread -o $(WIFI_STREAMER_TEST)
 	env -u LD_PRELOAD $(WIFI_STREAMER_TEST)
 

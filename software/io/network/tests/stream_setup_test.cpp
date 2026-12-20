@@ -140,10 +140,10 @@ TEST(StreamSetup, QueryAddress)
 }
 
 static int start_mode(int id, const char *intf, const char *palette, const char *encoding, const char *interval,
-                      const char *rate, const char *coding, std::string *error)
+                      const char *rate, std::string *error)
 {
     int mode = -1;
-    const char *e = stream_start_mode(id, intf, palette, encoding, interval, rate, coding, &mode);
+    const char *e = stream_start_mode(id, intf, palette, encoding, interval, rate, &mode);
     *error = e ? e : "";
     return e ? -1 : mode;
 }
@@ -151,27 +151,27 @@ static int start_mode(int id, const char *intf, const char *palette, const char 
 TEST(StreamOptionsTest, WiredStartWithoutNewOptionsIsUnchanged)
 {
     std::string e;
-    EXPECT_EQ(0, start_mode(0, NULL, NULL, NULL, NULL, NULL, NULL, &e));
-    EXPECT_EQ(1, start_mode(1, NULL, NULL, NULL, NULL, NULL, NULL, &e));
-    EXPECT_EQ(2, start_mode(2, NULL, NULL, NULL, NULL, NULL, NULL, &e));
-    EXPECT_EQ(STREAM_MODE_PALETTE, start_mode(0, NULL, "1", NULL, NULL, NULL, NULL, &e));
-    EXPECT_EQ(0, start_mode(0, NULL, "0", NULL, NULL, NULL, NULL, &e));
-    EXPECT_EQ(0, start_mode(0, "ethernet", NULL, NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(0, start_mode(0, NULL, NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(1, start_mode(1, NULL, NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(2, start_mode(2, NULL, NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(STREAM_MODE_PALETTE, start_mode(0, NULL, "1", NULL, NULL, NULL, &e));
+    EXPECT_EQ(0, start_mode(0, NULL, "0", NULL, NULL, NULL, &e));
+    EXPECT_EQ(0, start_mode(0, "ethernet", NULL, NULL, NULL, NULL, &e));
     const char *palette_error = "Palette must be 0 or 1 and is only valid for the video stream";
-    EXPECT_EQ(-1, start_mode(0, NULL, "2", NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(-1, start_mode(0, NULL, "2", NULL, NULL, NULL, &e));
     EXPECT_EQ(std::string(palette_error), e);
-    EXPECT_EQ(-1, start_mode(1, NULL, "0", NULL, NULL, NULL, NULL, &e));
+    EXPECT_EQ(-1, start_mode(1, NULL, "0", NULL, NULL, NULL, &e));
     EXPECT_EQ(std::string(palette_error), e);
 }
 
 TEST(StreamOptionsTest, WifiDefaults)
 {
     std::string e;
-    const int video = start_mode(0, "wifi", NULL, NULL, NULL, NULL, NULL, &e);
+    const int video = start_mode(0, "wifi", NULL, NULL, NULL, NULL, &e);
     EXPECT_EQ(STREAM_MODE_WIFI, video);
     EXPECT_EQ(1, STREAM_MODE_INTERVAL(video));
     EXPECT_EQ(0, video & STREAM_MODE_RAW);      // PackBits
-    const int audio = start_mode(1, "WiFi", NULL, NULL, NULL, NULL, NULL, &e);
+    const int audio = start_mode(1, "WiFi", NULL, NULL, NULL, NULL, &e);
     EXPECT_EQ(1 | STREAM_MODE_WIFI, audio);      // 24 kHz, 16 bit
 }
 
@@ -179,41 +179,46 @@ TEST(StreamOptionsTest, WifiOptionValues)
 {
     std::string e;
     EXPECT_EQ(STREAM_MODE_WIFI | STREAM_MODE_RAW | (8 << STREAM_MODE_INTERVAL_SHIFT) | STREAM_MODE_PALETTE,
-              start_mode(0, "wifi", "1", "raw", "8", NULL, NULL, &e));
-    EXPECT_EQ(STREAM_MODE_WIFI | (1 << STREAM_MODE_INTERVAL_SHIFT), start_mode(0, "wifi", NULL, "packbits", "1", NULL, NULL, &e));
-    EXPECT_EQ(255, STREAM_MODE_INTERVAL(start_mode(0, "wifi", NULL, NULL, "255", NULL, NULL, &e)));
+              start_mode(0, "wifi", "1", "raw", "8", NULL, &e));
+    EXPECT_EQ(STREAM_MODE_WIFI | (1 << STREAM_MODE_INTERVAL_SHIFT), start_mode(0, "wifi", NULL, "packbits", "1", NULL, &e));
+    EXPECT_EQ(255, STREAM_MODE_INTERVAL(start_mode(0, "wifi", NULL, NULL, "255", NULL, &e)));
     EXPECT_EQ(1 | STREAM_MODE_WIFI | STREAM_MODE_FULL_RATE | STREAM_MODE_MULAW,
-              start_mode(1, "wifi", NULL, NULL, NULL, "48000", "mulaw", &e));
-    EXPECT_EQ(1 | STREAM_MODE_WIFI, start_mode(1, "wifi", NULL, NULL, NULL, "24000", "pcm", &e));
+              start_mode(1, "wifi", NULL, "mulaw", NULL, "48000", &e));
+    EXPECT_EQ(1 | STREAM_MODE_WIFI, start_mode(1, "wifi", NULL, "pcm", NULL, "24000", &e));
 }
 
 TEST(StreamOptionsTest, BadValuesAndMisplacedOptions)
 {
     struct Case {
-        int id; const char *intf, *palette, *encoding, *interval, *rate, *coding, *error;
+        int id; const char *intf, *palette, *encoding, *interval, *rate, *error;
     } cases[] = {
-        { 0, "radio", NULL, NULL, NULL, NULL, NULL, "Interface must be ethernet or wifi" },
-        { 0, "", NULL, NULL, NULL, NULL, NULL, "Interface must be ethernet or wifi" },
-        { 2, "wifi", NULL, NULL, NULL, NULL, NULL, "The debug stream is sent over Ethernet only" },
-        { 0, "wifi", NULL, "rle", NULL, NULL, NULL, "Encoding must be raw or packbits" },
-        { 0, "wifi", NULL, NULL, "0", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 0, "wifi", NULL, NULL, "256", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 0, "wifi", NULL, NULL, "99999999999", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 0, "wifi", NULL, NULL, "-1", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 0, "wifi", NULL, NULL, "2x", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 0, "wifi", NULL, NULL, "", NULL, NULL, "Interval must be a whole number from 1 to 255" },
-        { 1, "wifi", NULL, NULL, NULL, "44100", NULL, "Rate must be 24000 or 48000" },
-        { 1, "wifi", NULL, NULL, NULL, NULL, "alaw", "Coding must be pcm or mulaw" },
-        { 0, NULL, NULL, "raw", NULL, NULL, NULL, "Encoding and interval are only valid for a WiFi video stream" },
-        { 0, "ethernet", NULL, NULL, "2", NULL, NULL, "Encoding and interval are only valid for a WiFi video stream" },
-        { 1, "wifi", NULL, "raw", NULL, NULL, NULL, "Encoding and interval are only valid for a WiFi video stream" },
-        { 1, NULL, NULL, NULL, NULL, "48000", NULL, "Rate and coding are only valid for a WiFi audio stream" },
-        { 0, "wifi", NULL, NULL, NULL, NULL, "mulaw", "Rate and coding are only valid for a WiFi audio stream" },
-        { 1, "wifi", "1", NULL, NULL, NULL, NULL, "Palette must be 0 or 1 and is only valid for the video stream" },
+        { 0, "radio", NULL, NULL, NULL, NULL, "Interface must be ethernet or wifi" },
+        { 0, "", NULL, NULL, NULL, NULL, "Interface must be ethernet or wifi" },
+        { 2, "wifi", NULL, NULL, NULL, NULL, "The debug stream is sent over Ethernet only" },
+        { 0, "wifi", NULL, "rle", NULL, NULL, "Encoding must be packbits or raw for video" },
+        { 0, "wifi", NULL, "pcm", NULL, NULL, "Encoding must be packbits or raw for video" },
+        { 0, "wifi", NULL, "mulaw", NULL, NULL, "Encoding must be packbits or raw for video" },
+        { 1, "wifi", NULL, "alaw", NULL, NULL, "Encoding must be pcm or mulaw for audio" },
+        { 1, "wifi", NULL, "raw", NULL, NULL, "Encoding must be pcm or mulaw for audio" },
+        { 1, "wifi", NULL, "packbits", NULL, NULL, "Encoding must be pcm or mulaw for audio" },
+        { 0, "wifi", NULL, NULL, "0", NULL, "Interval must be a whole number from 1 to 255" },
+        { 0, "wifi", NULL, NULL, "256", NULL, "Interval must be a whole number from 1 to 255" },
+        { 0, "wifi", NULL, NULL, "99999999999", NULL, "Interval must be a whole number from 1 to 255" },
+        { 0, "wifi", NULL, NULL, "-1", NULL, "Interval must be a whole number from 1 to 255" },
+        { 0, "wifi", NULL, NULL, "2x", NULL, "Interval must be a whole number from 1 to 255" },
+        { 0, "wifi", NULL, NULL, "", NULL, "Interval must be a whole number from 1 to 255" },
+        { 1, "wifi", NULL, NULL, NULL, "44100", "Rate must be 24000 or 48000" },
+        { 1, "wifi", NULL, NULL, "2", NULL, "Interval is only valid for the video stream" },
+        { 0, "wifi", NULL, NULL, NULL, "24000", "Rate is only valid for the audio stream" },
+        { 0, NULL, NULL, "raw", NULL, NULL, "Encoding, interval and rate are only valid with interface=wifi" },
+        { 0, "ethernet", NULL, NULL, "2", NULL, "Encoding, interval and rate are only valid with interface=wifi" },
+        { 1, NULL, NULL, NULL, NULL, "48000", "Encoding, interval and rate are only valid with interface=wifi" },
+        { 2, NULL, NULL, "raw", NULL, NULL, "Encoding, interval and rate are only valid with interface=wifi" },
+        { 1, "wifi", "1", NULL, NULL, NULL, "Palette must be 0 or 1 and is only valid for the video stream" },
     };
     for (const Case &c : cases) {
         std::string e;
-        EXPECT_EQ(-1, start_mode(c.id, c.intf, c.palette, c.encoding, c.interval, c.rate, c.coding, &e));
+        EXPECT_EQ(-1, start_mode(c.id, c.intf, c.palette, c.encoding, c.interval, c.rate, &e));
         EXPECT_EQ(std::string(c.error), e);
     }
 }

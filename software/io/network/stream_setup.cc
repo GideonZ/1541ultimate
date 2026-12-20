@@ -34,7 +34,7 @@ static bool parse_interval(const char *text, int *value)
 }
 
 const char *stream_start_mode(int streamID, const char *interface, const char *palette, const char *encoding,
-                              const char *interval, const char *rate, const char *coding, int *mode)
+                              const char *interval, const char *rate, int *mode)
 {
     int m = streamID;
 
@@ -58,39 +58,35 @@ const char *stream_start_mode(int streamID, const char *interface, const char *p
         m |= STREAM_MODE_WIFI;
     }
 
-    if ((encoding || interval) && (!wifi || (streamID != STREAM_ID_VIDEO))) {
-        return "Encoding and interval are only valid for a WiFi video stream";
+    if ((encoding || interval || rate) && !wifi) {
+        return "Encoding, interval and rate are only valid with interface=wifi";
     }
+    const bool video = (streamID == STREAM_ID_VIDEO);
     if (encoding) {
-        if (strcasecmp(encoding, "raw") == 0) {
-            m |= STREAM_MODE_RAW;
-        } else if (strcasecmp(encoding, "packbits") != 0) {
-            return "Encoding must be raw or packbits";
+        if (strcasecmp(encoding, video ? "raw" : "mulaw") == 0) {
+            m |= video ? STREAM_MODE_RAW : STREAM_MODE_MULAW;
+        } else if (strcasecmp(encoding, video ? "packbits" : "pcm") != 0) {
+            return video ? "Encoding must be packbits or raw for video" : "Encoding must be pcm or mulaw for audio";
         }
     }
     if (interval) {
         int n;
+        if (!video) {
+            return "Interval is only valid for the video stream";
+        }
         if (!parse_interval(interval, &n)) {
             return "Interval must be a whole number from 1 to 255";
         }
         m |= (n << STREAM_MODE_INTERVAL_SHIFT);
     }
-
-    if ((rate || coding) && (!wifi || (streamID != STREAM_ID_AUDIO))) {
-        return "Rate and coding are only valid for a WiFi audio stream";
-    }
     if (rate) {
+        if (video) {
+            return "Rate is only valid for the audio stream";
+        }
         if (strcmp(rate, "48000") == 0) {
             m |= STREAM_MODE_FULL_RATE;
         } else if (strcmp(rate, "24000") != 0) {
             return "Rate must be 24000 or 48000";
-        }
-    }
-    if (coding) {
-        if (strcasecmp(coding, "mulaw") == 0) {
-            m |= STREAM_MODE_MULAW;
-        } else if (strcasecmp(coding, "pcm") != 0) {
-            return "Coding must be pcm or mulaw";
         }
     }
 

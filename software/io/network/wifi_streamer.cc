@@ -1,12 +1,13 @@
 #include "wifi_streamer.h"
 #include "task.h"
+#include "mps_png.h"
+#include <stdlib.h>
 #include <string.h>
 
 const uint8_t WifiStreamer::default_pause;
 const int WifiStreamer::release_timeout_ms;
 const int WifiStreamer::shot_timeout_ms;
 const int WifiStreamer::shot_attempts;
-const int WifiStreamer::bmp_header_size;
 
 WifiStreamer::WifiStreamer(WifiStreamerHardware *hw) : hw(hw)
 {
@@ -220,46 +221,46 @@ wstr_result_t WifiStreamer::screenshot(frame_consumer_t consumer, void *context)
     return result;
 }
 
-static void put_le(uint8_t *p, uint32_t value, int bytes)
+bool WifiStreamer::write_png(byte_sink_t sink, void *context, const uint8_t *frame, int lines, const uint8_t rgb[16][3])
 {
-    for (int i = 0; i < bytes; i++) {
-        p[i] = (uint8_t)(value >> (8 * i));
+    // The encoder takes one filter byte before each line, and 0 is no filter.
+    uint8_t *image = (uint8_t *)malloc(lines * (1 + WSTR_LINE_BYTES));
+    if (!image) {
+        return false;
     }
-}
-
-void WifiStreamer::write_bmp(byte_sink_t sink, void *context, const uint8_t *frame, int lines, const uint8_t rgb[16][3])
-{
-    uint8_t header[bmp_header_size];
-    memset(header, 0, sizeof(header));
-    header[0] = 'B';
-    header[1] = 'M';
-    put_le(header + 2, bmp_size(lines), 4);
-    put_le(header + 10, bmp_header_size, 4);    // offset of the pixels
-    put_le(header + 14, 40, 4);                 // size of BITMAPINFOHEADER
-    put_le(header + 18, WSTR_LINE_BYTES * 2, 4); // width
-    put_le(header + 22, lines, 4);              // positive height: rows bottom-up
-    put_le(header + 26, 1, 2);                  // planes
-    put_le(header + 28, 4, 2);                  // bits per pixel
-    put_le(header + 34, lines * WSTR_LINE_BYTES, 4);
-    put_le(header + 46, 16, 4);                 // colours used
-    put_le(header + 50, 16, 4);                 // important colours
-    for (int i = 0; i < 16; i++) {
-        uint8_t *entry = header + 54 + 4 * i;   // blue, green, red, zero
-        entry[0] = rgb[i][2];
-        entry[1] = rgb[i][1];
-        entry[2] = rgb[i][0];
-    }
-    sink(context, header, sizeof(header));
-
-    // The frame has the left pixel of each byte in the low nibble, BMP in the high one.
-    // 192 bytes per row is a multiple of 4, so the rows need no padding.
-    uint8_t row[WSTR_LINE_BYTES];
-    for (int y = lines - 1; y >= 0; y--) {
-        const uint8_t *src = frame + y * WSTR_LINE_BYTES;
+    // The frame has the left pixel of each byte in the low nibble, PNG in the high one.
+    uint8_t *dst = image;
+    for (int y = 0; y < lines; y++) {
+        *dst++ = 0;
         for (int x = 0; x < WSTR_LINE_BYTES; x++) {
-            const uint8_t b = src[x];
-            row[x] = (uint8_t)((b << 4) | (b >> 4));
+            const uint8_t b = *frame++;
+            *dst++ = (uint8_t)((b << 4) | (b >> 4));
         }
-        sink(context, row, sizeof(row));
     }
+
+    LodePNGState state;
+    lodepng_state_init(&state);
+    state.info_png.color.colortype = LCT_PALETTE;
+    state.info_png.color.bitdepth = 4;
+    // A window of two lines finds the repeats of a C64 picture. A larger one costs the CPU
+    // up to three times as long for files that are a few percent smaller.
+    state.encoder.zlibsettings.windowsize = 512;
+    state.encoder.zlibsettings.nicematch = 64;
+    state.encoder.zlibsettings.lazymatching = 0;
+    unsigned error = 0;
+    for (int i = 0; (i < 16) && !error; i++) {
+        error = lodepng_palette_add(&state.info_png.color, rgb[i][0], rgb[i][1], rgb[i][2], 255);
+    }
+    unsigned char *png = NULL;
+    size_t size = 0;
+    if (!error) {
+        error = lodepng_encode_mps(&png, &size, image, WSTR_LINE_BYTES * 2, lines, &state);
+    }
+    if (!error) {
+        sink(context, png, (int)size);
+    }
+    free(png);
+    lodepng_state_cleanup(&state);
+    free(image);
+    return !error;
 }

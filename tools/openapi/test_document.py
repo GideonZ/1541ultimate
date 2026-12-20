@@ -364,6 +364,22 @@ class DuplicateDeclarationTest(unittest.TestCase):
             '    RESPONSE("200", "application/json", "ErrorResponse", "Something else.", "")\n',
         )])
 
+    def test_one_code_may_answer_with_two_content_types(self):
+        built = build(replacements=[(
+            '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n',
+            '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n'
+            '    RESPONSE("200", "image/bmp", "", "", "")\n',
+        )])
+        response = built["paths"]["/v1/demo"]["get"]["responses"]["200"]
+        self.assertEqual(response["description"], "The demos.")
+        self.assertEqual(sorted(response["content"]), ["application/json", "image/bmp"])
+
+    def test_the_enum_of_an_integer_holds_integers(self):
+        declared = '    PARAM("value", "integer(0..255)", "Byte to write.", "0", "64")\n'
+        built = build("large", replacements=[(declared, declared + '    PARAM_ENUM("value", "64,128")\n')])
+        value = built["paths"]["/v1/demo/{slot}:poke"]["put"]["parameters"][1]
+        self.assertEqual(value["schema"]["enum"], [64, 128])
+
     def test_two_response_examples_of_one_name_are_refused(self):
         refuses(self, "two RESPONSE_EXAMPLE directives named 'one' for 200", replacements=[(
             '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n',

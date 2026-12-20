@@ -4,7 +4,7 @@
 openapi: '3.1.0'
 info:
   title: Ultimate II REST API
-  version: '1.0'
+  version: '1.1'
   summary: REST interface of the Ultimate firmware on the Ultimate II, Ultimate II+ and Ultimate II+L.
   description: |2
     Available since release 3.11.
@@ -3747,4 +3747,4 @@ components:
               type: string
               description: Version of the REST interface itself, not of the firmware.
               examples:
-                - '1.0'
+                - '1.1'

@@ -16,6 +16,7 @@ import socket
 import struct
 import sys
 import time
+import zlib
 import warnings
 from pathlib import Path
 
@@ -711,46 +712,42 @@ def case_udp_receiver():
 # -------------------------------------------------------------- screenshots --
 
 
-def build_bmp(indices, height, palette, bottom_up=True):
-    """A reference BMP writer: high nibble is the left pixel, rows padded to 4 bytes."""
-    rows = []
-    for row in range(height):
-        line = indices[row * 384:(row + 1) * 384]
-        rows.append(bytes((line[i] << 4) | line[i + 1] for i in range(0, 384, 2)))
-    if bottom_up:
-        rows.reverse()
-    table = b"".join(bytes((b, g, r, 0)) for r, g, b in palette)
-    offset = 14 + 40 + len(table)
-    pixel_data = b"".join(rows)
-    info = struct.pack("<IiiHHIIiiII", 40, 384, height if bottom_up else -height, 1, 4, 0,
-                       len(pixel_data), 2835, 2835, 16, 0)
-    return b"BM" + struct.pack("<IHHI", offset + len(pixel_data), 0, 0, offset) + info + table + pixel_data
+def png_chunk(name, data):
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
 
 
-def prop_bmp(parse):
+def build_png(indices, height, palette, depth=4, line_filter=0):
+    """A reference PNG writer: high nibble is the left pixel, one filter byte before each line."""
+    rows = b"".join(bytes([line_filter]) + bytes((indices[i] << 4) | indices[i + 1]
+                                                 for i in range(row * 384, (row + 1) * 384, 2))
+                    for row in range(height))
+    return (shot.PNG_SIGNATURE + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 384, height, depth, 3, 0, 0, 0))
+            + png_chunk(b"PLTE", b"".join(bytes(colour) for colour in palette))
+            + png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b""))
+
+
+def prop_png(parse):
     rng = random.Random(4)
     palette = tuple((rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(16))
     for height in sr.HEIGHTS:
         indices = bytes(rng.randrange(16) for _ in range(384 * height))
-        for bottom_up in (True, False):
-            bitmap = parse(build_bmp(indices, height, palette, bottom_up))
-            expect(bitmap.height == height and bitmap.palette == palette,
-                   f"{height} lines, bottom up {bottom_up}: size or palette")
-            expect(bitmap.indices == indices, f"{height} lines, bottom up {bottom_up}: pixels differ")
+        bitmap = parse(build_png(indices, height, palette))
+        expect(bitmap.height == height and bitmap.palette == palette, f"{height} lines: size or palette")
+        expect(bitmap.indices == indices, f"{height} lines: pixels differ")
 
 
 def parse_without_nibble_swap(data):
-    """Defect: BMP pixels read with the left pixel in the low nibble, as raw is."""
-    bitmap = shot.parse_bmp(data)
+    """Defect: PNG pixels read with the left pixel in the low nibble, as raw is."""
+    bitmap = shot.parse_png(data)
     flipped = bytearray(bitmap.indices)
     flipped[0::2], flipped[1::2] = bitmap.indices[1::2], bitmap.indices[0::2]
     return shot.Bitmap(bitmap.width, bitmap.height, bitmap.palette, bytes(flipped))
 
 
 def case_screenshot_formats():
-    prop_bmp(shot.parse_bmp)
-    must_fail("nibble order of raw used for BMP", lambda: prop_bmp(parse_without_nibble_swap))
-    must_fail("rows read upside down", lambda: prop_bmp(lambda data: _upside_down(shot.parse_bmp(data))))
+    prop_png(shot.parse_png)
+    must_fail("nibble order of raw used for PNG", lambda: prop_png(parse_without_nibble_swap))
+    must_fail("rows read upside down", lambda: prop_png(lambda data: _upside_down(shot.parse_png(data))))
     raw = bytes([0x21, 0x43] * 96) * 240
     height, indices = shot.parse_raw(raw)
     expect(height == 240 and indices[:4] == bytes([1, 2, 3, 4]), "raw: the left pixel is the low nibble")
@@ -760,14 +757,18 @@ def case_screenshot_formats():
         except Failure:
             continue
         raise Failure(f"raw screenshot of {len(bad)} bytes accepted")
-    good = build_bmp(bytes(384 * 240), 240, [(0, 0, 0)] * 16)
-    for label, bad in (("magic", b"XM" + good[2:]), ("size", good[:-1]),
-                       ("depth", good[:14 + 14] + b"\x08\x00" + good[14 + 16:])):
+    black, colours = bytes(384 * 240), [(0, 0, 0)] * 16
+    good = build_png(black, 240, colours)
+    for label, bad in (("signature", b"X" + good[1:]), ("size", good[:-1]), ("tail", good + b"\0"),
+                       ("CRC", good[:20] + bytes([good[20] ^ 1]) + good[21:]),
+                       ("depth", build_png(black, 240, colours, depth=8)),
+                       ("palette", build_png(black, 240, colours[:15])),
+                       ("line filter", build_png(black, 240, colours, line_filter=1))):
         try:
-            shot.parse_bmp(bad)
+            shot.parse_png(bad)
         except Failure:
             continue
-        raise Failure(f"BMP with a bad {label} accepted")
+        raise Failure(f"PNG with a bad {label} accepted")
     expect(shot.single_colour(bytes([3] * 10)) == 3 and shot.single_colour(bytes([3] * 9 + [4])) is None,
            "single_colour")
 
@@ -929,7 +930,7 @@ CASES = (
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),
     ("the address probe of a stream start is not counted as a packet", case_address_probe_is_not_a_packet),
-    ("screenshot BMP and raw decode", case_screenshot_formats),
+    ("screenshot PNG and raw decode", case_screenshot_formats),
     ("the colour bars check finds a wrong column and a black picture", case_bars_picture),
     ("the flip check finds a picture of two colours", case_flip_picture),
     ("the tone ladder check in PAL and NTSC at both rates", case_ladder),

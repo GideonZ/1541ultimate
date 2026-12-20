@@ -21,7 +21,7 @@
 // Checks the query options of a stream start and folds them into a mode. An option that
 // was not given is NULL. Returns NULL when the options are valid, otherwise the error text.
 const char *stream_start_mode(int streamID, const char *interface, const char *palette, const char *encoding,
-                              const char *interval, const char *rate, const char *coding, int *mode);
+                              const char *interval, const char *rate, int *mode);
 
 // The same for a stop. Without an interface, the stream stops on every interface.
 const char *stream_stop_mode(int streamID, const char *interface, int *mode);

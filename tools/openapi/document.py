@@ -107,7 +107,7 @@ def _enum(doc, directive, name):
 def _parameter(where, name, type_name, description, example, enum, required, default=None):
     schema = _schema_for(type_name)
     if enum:
-        schema["enum"] = enum
+        schema["enum"] = [_as_declared(type_name, value) for value in enum]
     if default:
         schema["default"] = _as_declared(type_name, default)
     parameter = {
@@ -200,11 +200,13 @@ def _responses(call, doc, operation_id):
     for group in applying("RESPONSE"):
         seen = set()
         for code, content_type, schema_name, description, _ in group:
-            once(seen, code, "two RESPONSE directives for %s" % code)
-            entry = {"description": description}
+            once(seen, (code, content_type), "two RESPONSE directives for %s" % code)
+            # A second content type for the same status adds to the first one
+            added = any(number == code and other != content_type for number, other in seen)
+            entry = out[code] if added else {"description": description}
             if content_type:
                 schema = _reference(schema_name) if schema_name else dict(_BINARY)
-                entry["content"] = {content_type: {"schema": schema}}
+                entry.setdefault("content", {})[content_type] = {"schema": schema}
             out[code] = entry
     for group in applying("RESPONSE_EXAMPLE"):
         seen = set()

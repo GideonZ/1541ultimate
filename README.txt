@@ -7,7 +7,7 @@ $ git submodule init
 $ git submodule update
 
 Ultimate 64 video and audio demo: python3 python/stream_client.py HOST
-Use --interface wifi for Wi-Fi or --screenshot FILE.bmp for a single image.
+Use --interface wifi for Wi-Fi or --screenshot FILE.png for a single image.
 Run with --help for options (Python 3.8+, standard library only).
 
 * In order to build the various versions, you need the following toolchains:

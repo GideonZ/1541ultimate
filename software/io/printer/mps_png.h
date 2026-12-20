@@ -70,6 +70,7 @@ struct LodePNGCompressSettings /*deflate = compress*/ {
   unsigned minmatch; /*minimum lz77 length. 3 is normally best, 6 can be better for some PNGs. Default: 0*/
   unsigned nicematch; /*stop searching if >= this length found. Set to 258 for best compression. Default: 128*/
   unsigned lazymatching; /*use lazy matching: better compression but a bit slower. Default: true*/
+  void (*block_done)(void); /*called after each deflate block, for progress and task switches. Default: 0*/
 };
 
 /*The PNG color types (also used for raw image).*/

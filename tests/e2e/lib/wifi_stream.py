@@ -8,7 +8,7 @@ pictures and tones that come back.
 The calls, as the firmware's REST API describes them:
 
     PUT /v1/streams/video:start?ip=<host:port>&interface=wifi[&encoding=raw][&interval=N][&palette=1]
-    PUT /v1/streams/audio:start?ip=<host:port>&interface=wifi[&rate=48000][&coding=mulaw]
+    PUT /v1/streams/audio:start?ip=<host:port>&interface=wifi[&rate=48000][&encoding=mulaw]
     PUT /v1/streams/<name>:stop[?interface=wifi|ethernet]
     GET /v1/machine:screenshot[?format=raw]
 
@@ -509,7 +509,7 @@ def decode_screenshot(body: bytes, raw: bool, lines: int) -> bytes:
     if raw:
         height, indices = shot.parse_raw(body)
     else:
-        bitmap = shot.parse_bmp(body)
+        bitmap = shot.parse_png(body)
         height, indices = bitmap.height, bitmap.indices
     if height != lines:
         raise Failure(f"a screenshot of {height} lines in a {lines} line picture")

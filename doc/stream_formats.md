@@ -10,7 +10,7 @@ packet number 0, also when a change between PAL and NTSC restarts it.
 | Stream | Default port | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
 | Video | 11000 | not encoded | PackBits, or not encoded with `encoding=raw` |
-| Audio | 11001 | 48 kHz, stereo, 16 bit | 24 or 48 kHz, mono, 16 bit or mu-law |
+| Audio | 11001 | 48 kHz, stereo, 16 bit | 24 or 48 kHz (`rate`), mono, 16 bit, or mu-law with `encoding=mulaw` |
 
 ## Video
 

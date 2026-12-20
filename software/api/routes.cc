@@ -152,7 +152,7 @@ int execute_api_v1(HTTPReqMessage *req, HTTPRespMessage *resp)
 }
 
 // tools/openapi/schemas.py reads this as well.
-#define REST_API_VERSION "1.0"
+#define REST_API_VERSION "1.1"
 
 API_DOC(GET, version, none,
     TAG("About")

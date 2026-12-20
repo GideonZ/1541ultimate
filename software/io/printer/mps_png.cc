@@ -28,11 +28,6 @@
 #include <cstdlib>
 #include "mps_png.h"
 
-#ifndef NOT_ULTIMATE
-#include "iec_printer.h"    /* Only to handle progression bar while printing */
-#include "FreeRTOS.h"
-#endif /* NOT_ULTIMATE */
-
 /*******************************  Constants  ****************************/
 
 /*this is a good tradeoff between speed and compression ratio*/
@@ -1867,10 +1862,9 @@ static unsigned lodepng_deflatev(ucvector* out, const unsigned char* in, size_t 
                 end = insize;
 
             error = deflateDynamic(&writer, &hash, in, start, end, settings, final);
-#ifndef NOT_ULTIMATE
-            iec_printer->updateFlushProgressBar();
-            vTaskDelay(2);    // Force task switch and prevent holding CPU for too long
-#endif /* NOT_ULTIMATE */
+
+            if(settings->block_done)
+                settings->block_done();
         }
     }
 
@@ -1918,9 +1912,10 @@ void lodepng_compress_settings_init(LodePNGCompressSettings* settings)
     settings->minmatch = 3;
     settings->nicematch = 128;
     settings->lazymatching = 1;
+    settings->block_done = 0;
 }
 
-const LodePNGCompressSettings lodepng_default_compress_settings = {DEFAULT_WINDOWSIZE, 3, 128, 1};
+const LodePNGCompressSettings lodepng_default_compress_settings = {DEFAULT_WINDOWSIZE, 3, 128, 1, 0};
 
 void lodepng_encoder_settings_init(LodePNGEncoderSettings* settings)
 {

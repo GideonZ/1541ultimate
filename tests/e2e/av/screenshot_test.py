@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """E2E: the screenshot call, alone and during streams, and palette changes.
 
-`GET /v1/machine:screenshot` answers a BMP of 4 bits per pixel whose colour table is the
+`GET /v1/machine:screenshot` answers a PNG of 4 bits per pixel whose colour table is the
 active palette; `?format=raw` answers the grab buffer, 192 bytes a line with the left pixel
 in the low nibble. The picture is 384 x 272 in PAL and 384 x 240 in NTSC.
 
-  screenshot  no stream running: raw and BMP agree, the picture is the colour bars the
+  screenshot  no stream running: raw and PNG agree, the picture is the colour bars the
               test program draws and the same picture the wired stream carries, and the
-              BMP colour table is the palette the wired stream announces
+              PNG palette is the palette the wired stream announces
   streams     repeated screenshots from several HTTP clients at once while Wi-Fi audio
               and video stream: no picture is torn (a flip picture is one colour in
               every screenshot and every frame), the stream keeps delivering frames and
               audio, and every request is answered
   palette     a palette change made through the command interface reaches the Wi-Fi and
               the wired receiver as a palette packet with a new generation, the same on
-              both, and the BMP colour table follows; the pixel data of the pictures do
+              both, and the PNG palette follows; the pixel data of the pictures do
               not change, because the stream carries colour indices
 
 Each case runs in PAL and in NTSC when the device can switch. A device without the screenshot
@@ -101,15 +101,22 @@ def case_screenshot(api: UltimateApi, address: str, standard: str) -> None:
         expect_picture(lines, indices, height, "the raw screenshot")
         expect(indices == reference.indices, "the raw screenshot differs from the wired frame of "
                                              "the same static picture")
-    with check(f"{standard}: the BMP is the same picture"):
-        bitmap = shot.parse_bmp(fetch(api, raw=False))
+    with check(f"{standard}: the PNG is the same picture"):
+        bitmap = shot.parse_png(fetch(api, raw=False))
         expect(bitmap.height == lines and bitmap.indices == indices,
-               "the BMP pixels differ from the raw screenshot")
+               "the PNG pixels differ from the raw screenshot")
         detail("colour table: " + " ".join(f"{r:02x}{g:02x}{b:02x}" for r, g, b in bitmap.palette[:4]) + " ...")
-    with check(f"{standard}: the BMP colour table is the palette of the wired stream"):
+    with check(f"{standard}: a browser can show the PNG, and raw is a download"):
+        for params, content_type, disposition in ((None, "image/png", "inline"),
+                                                  ({"format": "raw"}, "application/octet-stream", "attachment")):
+            _, headers, _ = api.rest.request("GET", ws.SCREENSHOT_PATH, params=params)
+            got = {name.lower(): value for name, value in headers.items()}
+            expect(got.get("content-type") == content_type
+                   and got.get("content-disposition", "").startswith(disposition), f"{params}: {got}")
+    with check(f"{standard}: the PNG palette is the palette of the wired stream"):
         packet = wired_palette(api, address)
         expect(bitmap.palette == packet.colours,
-               f"BMP colour table {bitmap.palette[:3]}..., palette packet {packet.colours[:3]}...")
+               f"PNG palette {bitmap.palette[:3]}..., palette packet {packet.colours[:3]}...")
     with check(f"{standard}: ten screenshots in a row are the same picture"):
         for index in range(10):
             same = decode(fetch(api, raw=index % 2 == 0), index % 2 == 0, lines) == indices
@@ -192,7 +199,7 @@ def case_streams(api: UltimateApi, address: str, standard: str, max_loss: float)
         for client in clients:
             for raw, _, body in client.results:
                 expect(decode(body, raw, lines) == reference.indices,
-                       f"{client.name}: a {'raw' if raw else 'BMP'} screenshot differs from the "
+                       f"{client.name}: a {'raw' if raw else 'PNG'} screenshot differs from the "
                        f"streamed frame of a static picture")
         latencies = [seconds for client in clients for _, seconds, _ in client.results]
         detail(f"{len(latencies)} screenshots, {statistics.median(latencies) * 1000:.0f} ms median, "
@@ -255,18 +262,18 @@ def case_palette(api: UltimateApi, address: str, standard: str) -> None:
                               5.0, "a frame on every receiver")
                 pictures = {name: r.frames()[-1].packed for name, r in both.items()}
                 expect(pictures["wired"] == pictures["Wi-Fi"], "the two streams carry different pictures")
-                expect(shot.parse_bmp(fetch(api, False)).palette == current,
-                       "the BMP colour table is not the active palette")
+                expect(shot.parse_png(fetch(api, False)).palette == current,
+                       "the PNG palette is not the active palette")
             before = {name: r.latest_palette.generation for name, r in both.items()}
-            with check(f"{standard}: a new palette reaches both receivers and the BMP"):
+            with check(f"{standard}: a new palette reaches both receivers and the PNG"):
                 fresh = tuple(((17 * i + 40) & 255, (255 - 13 * i) & 255, (29 * i + 7) & 255)
                               for i in range(16))
                 ws.uci_palette(uci, ws.CTRL_SET_PALETTE, ws.flat(fresh))
                 arrived = ws.await_palette("the new palette", both, before["wired"], fresh)
                 expect(arrived["wired"].generation == arrived["Wi-Fi"].generation,
                        f"generations differ: {arrived['wired'].generation} and {arrived['Wi-Fi'].generation}")
-                expect(shot.parse_bmp(fetch(api, False)).palette == fresh,
-                       "the BMP colour table did not follow the palette change")
+                expect(shot.parse_png(fetch(api, False)).palette == fresh,
+                       "the PNG palette did not follow the palette change")
                 for name, receiver in both.items():
                     expect(receiver.snapshot().palette_generations[-1] != before[name], f"{name}: no new generation")
                     expect(not receiver.snapshot().malformed, f"{name}: malformed packets")
@@ -293,8 +300,8 @@ def case_palette(api: UltimateApi, address: str, standard: str) -> None:
                     expect(receiver.latest_palette.generation != previous, f"{name}: no new generation")
                 expect(wired.latest_palette.colours == wifi.latest_palette.colours,
                        "the two streams announce different palettes after the reset")
-                expect(shot.parse_bmp(fetch(api, False)).palette == wired.latest_palette.colours,
-                       "the BMP colour table differs from the announced palette")
+                expect(shot.parse_png(fetch(api, False)).palette == wired.latest_palette.colours,
+                       "the PNG palette differs from the announced palette")
         with check(f"{standard}: without palette=1 no palette packet is sent"), ws.Run(api, address) as run:
             video = run.video()
             time.sleep(SETTLE_SECONDS)
