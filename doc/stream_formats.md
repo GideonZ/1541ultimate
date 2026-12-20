@@ -2,6 +2,7 @@
 
 The packets of the video and audio streams of the Ultimate 64, the Elite II and the C64 Ultimate. The REST API
 starts and stops them, with `start` and `stop` over Ethernet and with `start_wifi` and `stop_wifi` over WiFi.
+`GET /v1/streams` lists the running streams with their formats.
 
 Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first. The packet number counts
 up by one and wraps after 65535. A gap means that packets were lost. They are not sent again. A WiFi stream starts at

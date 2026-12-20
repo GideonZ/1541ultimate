@@ -2,6 +2,7 @@
 #include "subsys.h"
 #include "http_codes.h"
 #include "data_streamer.h"
+#include "json.h"
 
 class StreamNameToInt : public Dict<const char *, int>
 {
@@ -35,6 +36,33 @@ static SubsysResultCode_t stream_command(SubsysResultCode_e (*call)(SubsysComman
     SubsysCommand *sys_command = new SubsysCommand(NULL, -1, (int)dataStreamer, mode, path, "");
     sys_command->direct_call = call;
     return sys_command->execute();
+}
+
+API_DOC(GET, streams, none,
+    TAG("Streams")
+    SUMMARY("List the running data streams")
+    DESCRIPTION("Reports every stream that is running, whether it was started by this API, from the "
+                "menu or over the DMA service. The list is empty when nothing is being sent.\n"
+                "\n"
+                "The order is video, audio, debug, with Ethernet before WiFi. `ip`, `encoding`, "
+                "`frame_interval`, `palette` and `sample_rate` have the same values as the options of "
+                "`start_wifi`. `start` takes only `ip` and `palette`, as the format over Ethernet is fixed.\n"
+                "\n"
+                "The streams are sent over UDP, so a listed stream may have no receiver.")
+    PATH("/v1/streams", "listStreams", "")
+    RESPONSE("200", "application/json", "StreamsResponse", "The running streams.", "")
+    RESPONSE_EXAMPLE("200", "Video over WiFi and audio over Ethernet", "{\n  \"streams\" : [\n    {\n      \"stream\" : \"video\",\n      \"interface\" : \"wifi\",\n      \"source_ip\" : \"192.168.1.21\",\n      \"ip\" : \"192.168.1.10:11000\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"packbits\",\n      \"frame_interval\" : 1,\n      \"palette\" : 0\n    },\n    {\n      \"stream\" : \"audio\",\n      \"interface\" : \"ethernet\",\n      \"source_ip\" : \"192.168.1.20\",\n      \"ip\" : \"239.0.1.65:11001\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"pcm\",\n      \"sample_rate\" : 48000,\n      \"channels\" : 2\n    }\n  ],\n  \"errors\" : []\n}", "")
+)
+API_CALL(GET, streams, none, NULL, ARRAY({ }))
+{
+    stream_info_t running[STREAM_INFO_MAX];
+    const int count = dataStreamer->runningStreams(running);
+    JSON_List *streams = JSON::List();
+    resp->json->add("streams", streams);
+    for (int i = 0; i < count; i++) {
+        stream_info_json(streams, running[i]);
+    }
+    resp->json_response(HTTP_OK);
 }
 
 API_DOC(PUT, streams, start,

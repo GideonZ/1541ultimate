@@ -1,4 +1,6 @@
 #include "stream_setup.h"
+#include "json.h"
+#include <stdio.h>
 #include <string.h>
 
 static bool parse_interval(const char *text, int *value)
@@ -196,4 +198,40 @@ void wifi_stream_actions(bool link_up, uint32_t ip, bool standard_changed,
             actions[id] = WIFI_STREAM_RESTART;
         }
     }
+}
+
+static void address_text(char *text, uint32_t ip)
+{
+    sprintf(text, "%d.%d.%d.%d", (int)(ip & 0xFF), (int)((ip >> 8) & 0xFF), (int)((ip >> 16) & 0xFF), (int)(ip >> 24));
+}
+
+void stream_info_json(JSON_List *streams, const stream_info_t &info)
+{
+    static const char *const names[] = { "video", "audio", "debug" };
+    const bool wifi = (info.mode & STREAM_MODE_WIFI) != 0;
+    char source[16];
+    char dest[24];
+    address_text(source, info.source_ip);
+    address_text(dest, info.dest_ip);
+    sprintf(dest + strlen(dest), ":%d", info.dest_port);
+
+    JSON_Object *obj = JSON::Obj();
+    obj->add("stream", names[info.id])
+        ->add("interface", wifi ? "wifi" : "ethernet")
+        ->add("source_ip", source)
+        ->add("ip", dest)
+        ->add("stops_in_ms", info.stops_in_ms);
+    // Over Ethernet the format is fixed: raw video of every frame, and 16 bit stereo at 48 kHz.
+    if (info.id == STREAM_ID_VIDEO) {
+        obj->add("encoding", (wifi && !(info.mode & STREAM_MODE_RAW)) ? "packbits" : "raw")
+            ->add("frame_interval", stream_mode_interval(info.mode))
+            ->add("palette", (info.mode & STREAM_MODE_PALETTE) ? 1 : 0);
+    } else if (info.id == STREAM_ID_AUDIO) {
+        obj->add("encoding", (info.mode & STREAM_MODE_MULAW) ? "mulaw" : "pcm")
+            ->add("sample_rate", (wifi && !(info.mode & STREAM_MODE_FULL_RATE)) ? 24000 : 48000)
+            ->add("channels", wifi ? 1 : 2);
+    } else {
+        obj->add("bus_mode", info.bus_mode);
+    }
+    streams->add(obj);
 }

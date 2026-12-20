@@ -3435,6 +3435,48 @@ paths:
                   value:
                     errors:
                       - SID File Memory Rollover
+  /v1/streams:
+    get:
+      tags:
+        - Streams
+      summary: List the running data streams
+      description: |2-
+        Reports every stream that is running, whether it was started by this API, from the menu or over the DMA service. The list is empty when nothing is being sent.
+
+        The order is video, audio, debug, with Ethernet before WiFi. `ip`, `encoding`, `frame_interval`, `palette` and `sample_rate` have the same values as the options of `start_wifi`. `start` takes only `ip` and `palette`, as the format over Ethernet is fixed.
+
+        The streams are sent over UDP, so a listed stream may have no receiver.
+      operationId: listStreams
+      responses:
+        '200':
+          description: The running streams.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamsResponse'
+              examples:
+                Video over WiFi and audio over Ethernet:
+                  value:
+                    streams:
+                      - stream: video
+                        interface: wifi
+                        source_ip: '192.168.1.21'
+                        ip: '192.168.1.10:11000'
+                        stops_in_ms: 0
+                        encoding: packbits
+                        frame_interval: 1
+                        palette: 0
+                      - stream: audio
+                        interface: ethernet
+                        source_ip: '192.168.1.20'
+                        ip: '239.0.1.65:11001'
+                        stops_in_ms: 0
+                        encoding: pcm
+                        sample_rate: 48000
+                        channels: 2
+                    errors: []
+        '403':
+          $ref: '#/components/responses/Forbidden'
   '/v1/streams/audio:start_wifi':
     put:
       tags:
@@ -4509,6 +4551,75 @@ components:
       properties:
         kind:
           const: release_all
+    StreamInfo:
+      type: object
+      required:
+        - stream
+        - interface
+        - source_ip
+        - ip
+        - stops_in_ms
+      properties:
+        stream:
+          type: string
+          enum:
+            - video
+            - audio
+            - debug
+          description: What is sent.
+        interface:
+          type: string
+          enum:
+            - ethernet
+            - wifi
+          description: The interface the stream leaves through.
+        source_ip:
+          type: string
+          description: Address of the device that the packets come from.
+        ip:
+          type: string
+          description: 'Where the stream goes, always as `address:port`. A host name is reported as its address.'
+        stops_in_ms:
+          type: integer
+          description: Milliseconds until the stream stops by itself, 0 without a time limit. Only a start over the DMA service can set a limit.
+        encoding:
+          type: string
+          enum:
+            - raw
+            - packbits
+            - pcm
+            - mulaw
+          description: '`raw` or `packbits` for video, `pcm` or `mulaw` for audio. Absent for debug.'
+        frame_interval:
+          type: integer
+          description: 'Video only: at most one frame in this many is sent. Always 1 over Ethernet.'
+        palette:
+          type: integer
+          enum:
+            - 0
+            - 1
+          description: 'Video only: 1 when the VIC palette is sent as well.'
+        sample_rate:
+          type: integer
+          description: 'Audio only: the nominal sample rate in Hz.'
+        channels:
+          type: integer
+          description: 'Audio only: 2 over Ethernet, 1 over WiFi.'
+        bus_mode:
+          type: string
+          description: 'Debug only: what is traced, as named by the `Debug Stream Mode` setting. A change of the setting applies from the next start.'
+    StreamsResponse:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          required:
+            - streams
+          properties:
+            streams:
+              type: array
+              description: One entry per running stream, empty when none is running.
+              items:
+                $ref: '#/components/schemas/StreamInfo'
     VersionResponse:
       allOf:
         - $ref: '#/components/schemas/ErrorResponse'

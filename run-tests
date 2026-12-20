@@ -579,6 +579,9 @@ SUITES: Sequence[Suite] = (
     # stops it, unicast and multicast.
     Suite("e2e", "stream-routing", "tests/e2e/network/stream_routing_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # GET /v1/streams reports exactly the running streams, on both interfaces and for every option, time limit and bus mode.
+    Suite("e2e", "stream-list", "tests/e2e/network/stream_list_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Drives the machine's online file search (Assembly 64, or CommoServe on a
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
     Suite("e2e", "assembly64", "tests/e2e/io/c64/assembly64_test.py",

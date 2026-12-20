@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+class JSON_List;
+
 // Or'ed into SubsysCommand::mode of a stream start or stop. The stream ID is the low byte.
 #define STREAM_MODE_PALETTE         0x0100  // video: runtime palette packets
 #define STREAM_MODE_WIFI            0x0200  // through the Wi-Fi interface
@@ -70,5 +72,20 @@ typedef struct {
 // `link_up` and `ip` are the state of the Wi-Fi interface; without one, the link is down.
 void wifi_stream_actions(bool link_up, uint32_t ip, bool standard_changed,
                          const wifi_stream_state_t streams[2], wifi_stream_action_t actions[2]);
+
+// A running stream, as GET /v1/streams reports it.
+typedef struct {
+    int         id;           // STREAM_ID_*
+    int         mode;         // STREAM_MODE_*
+    uint32_t    source_ip;
+    uint32_t    dest_ip;
+    int         dest_port;
+    int         stops_in_ms;  // 0 without a time limit
+    const char *bus_mode;     // of the debug stream, otherwise NULL
+} stream_info_t;
+
+enum { STREAM_INFO_MAX = 5 }; // video and audio on both interfaces, and debug
+
+void stream_info_json(JSON_List *streams, const stream_info_t &info);
 
 #endif

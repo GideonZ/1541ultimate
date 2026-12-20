@@ -374,6 +374,7 @@ e2e:
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
+  stream-list                       .      .      x      x      x
   stream-receiver                   x      x      x      x      x
   stream-routing                    .      .      x      x      x
   stream-wired-link                 .      .      .      x      x
@@ -432,8 +433,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           17     39    106    131    131
-  suite runs                       17     39    106    262    393
+  suites                           17     39    107    132    132
+  suite runs                       17     39    107    264    396
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

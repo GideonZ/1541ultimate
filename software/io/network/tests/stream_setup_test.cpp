@@ -1,10 +1,13 @@
 // io/network/stream_setup.cc: the header template, the options of a stream start and stop,
-// and where the palette packet goes.
+// where the palette packet goes, and what is reported about a running stream.
 #include "host_test/host_test.h"
 #include "stream_setup.h"
+#include "json.h"
 
 #include <string.h>
 #include <string>
+
+extern "C" void outbyte(int) { } // for small_printf.cc
 
 // An independent copy of the header construction of the wired streams, so that a change of the
 // shared builder that alters a wired byte fails here.
@@ -328,4 +331,76 @@ TEST(WifiStreamActionTest, StandardChangeRestartsVideoOnly)
     // A stream that lost its interface stops, and does not start again.
     EXPECT_EQ(std::string("SS"), actions_of(false, old_ip, true, true, old_ip, true, old_ip));
     EXPECT_EQ(std::string("SS"), actions_of(true, new_ip, true, true, old_ip, true, old_ip));
+}
+
+// ---- what GET /v1/streams reports ----
+
+static const uint32_t receiver_ip = 0x0A01A8C0; // 192.168.1.10
+static const uint32_t group_ip = 0x400100EF;    // 239.0.1.64
+
+static std::string reported(const stream_info_t &info)
+{
+    JSON_List *list = JSON::List();
+    stream_info_json(list, info);
+    std::string text;
+    for (const char *c = list->render(); *c; c++) {
+        if ((*c != ' ') && (*c != '\n')) {
+            text += *c;
+        }
+    }
+    delete list;
+    return text;
+}
+
+static std::string reported_wifi(int id, const char *palette, const char *encoding, const char *interval, const char *rate)
+{
+    int mode = 0;
+    EXPECT_TRUE(stream_start_wifi_mode(id, palette, encoding, interval, rate, &mode) == NULL);
+    const stream_info_t info = { id, mode, old_ip, receiver_ip, 11000 + id, 0, NULL };
+    return reported(info);
+}
+
+TEST(StreamInfoTest, WiredStreamsHaveTheirFixedFormat)
+{
+    const stream_info_t video = { STREAM_ID_VIDEO, 0, old_ip, group_ip, 11000, 0, NULL };
+    EXPECT_EQ(std::string("[{\"stream\":\"video\",\"interface\":\"ethernet\",\"source_ip\":\"192.168.1.81\","
+                          "\"ip\":\"239.0.1.64:11000\",\"stops_in_ms\":0,\"encoding\":\"raw\",\"frame_interval\":1,"
+                          "\"palette\":0}]"), reported(video));
+    const stream_info_t palette = { STREAM_ID_VIDEO, STREAM_MODE_PALETTE, old_ip, group_ip, 11000, 0, NULL };
+    EXPECT_TRUE(reported(palette).find("\"palette\":1}") != std::string::npos);
+    const stream_info_t audio = { STREAM_ID_AUDIO, 0, old_ip, 0xFFFFFFFF, 65535, 4200, NULL };
+    EXPECT_EQ(std::string("[{\"stream\":\"audio\",\"interface\":\"ethernet\",\"source_ip\":\"192.168.1.81\","
+                          "\"ip\":\"255.255.255.255:65535\",\"stops_in_ms\":4200,\"encoding\":\"pcm\","
+                          "\"sample_rate\":48000,\"channels\":2}]"), reported(audio));
+    const stream_info_t debug = { STREAM_ID_DEBUG, 0, old_ip, receiver_ip, 11002, 0, "6510 & VIC" };
+    EXPECT_EQ(std::string("[{\"stream\":\"debug\",\"interface\":\"ethernet\",\"source_ip\":\"192.168.1.81\","
+                          "\"ip\":\"192.168.1.10:11002\",\"stops_in_ms\":0,\"bus_mode\":\"6510&VIC\"}]"), reported(debug));
+}
+
+TEST(StreamInfoTest, WifiVideoReportsTheOptionsOfItsStart)
+{
+    const std::string common = "[{\"stream\":\"video\",\"interface\":\"wifi\",\"source_ip\":\"192.168.1.81\","
+                               "\"ip\":\"192.168.1.10:11000\",\"stops_in_ms\":0,";
+    EXPECT_EQ(common + "\"encoding\":\"packbits\",\"frame_interval\":1,\"palette\":0}]",
+              reported_wifi(STREAM_ID_VIDEO, NULL, NULL, NULL, NULL));
+    EXPECT_EQ(common + "\"encoding\":\"raw\",\"frame_interval\":255,\"palette\":1}]",
+              reported_wifi(STREAM_ID_VIDEO, "1", "raw", "255", NULL));
+    EXPECT_EQ(common + "\"encoding\":\"packbits\",\"frame_interval\":2,\"palette\":0}]",
+              reported_wifi(STREAM_ID_VIDEO, "0", "packbits", "2", NULL));
+}
+
+TEST(StreamInfoTest, WifiAudioReportsTheOptionsOfItsStart)
+{
+    const std::string common = "[{\"stream\":\"audio\",\"interface\":\"wifi\",\"source_ip\":\"192.168.1.81\","
+                               "\"ip\":\"192.168.1.10:11001\",\"stops_in_ms\":0,";
+    const char *encodings[] = { "pcm", "mulaw" };
+    const char *rates[] = { "24000", "48000" };
+    EXPECT_EQ(common + "\"encoding\":\"pcm\",\"sample_rate\":24000,\"channels\":1}]",
+              reported_wifi(STREAM_ID_AUDIO, NULL, NULL, NULL, NULL));
+    for (int e = 0; e < 2; e++) {
+        for (int r = 0; r < 2; r++) {
+            EXPECT_EQ(common + "\"encoding\":\"" + encodings[e] + "\",\"sample_rate\":" + rates[r] + ",\"channels\":1}]",
+                      reported_wifi(STREAM_ID_AUDIO, NULL, encodings[e], NULL, rates[r]));
+        }
+    }
 }

@@ -522,7 +522,9 @@ wifi-streamer:
 STREAM_SETUP_TEST := $(OUTPUT_DIR)/streamSetupTest
 stream-setup:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) $(CXXFLAGS) -fsanitize=address,undefined stream_setup_test.cpp ../stream_setup.cc \
+	$(CXX) $(CXXFLAGS) -I../../../api -I../../../components -I../../../system -I../../stream \
+	    -fsanitize=address,undefined stream_setup_test.cpp ../stream_setup.cc ../../../api/json.cc \
+	    ../../../components/mystring.cc ../../../components/pattern.cc ../../../system/small_printf.cc \
 	    ../../usb/tests/host_test_main.cpp -lpthread -o $(STREAM_SETUP_TEST)
 	env -u LD_PRELOAD $(STREAM_SETUP_TEST)
 

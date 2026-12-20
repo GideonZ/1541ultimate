@@ -397,6 +397,69 @@ SCHEMAS = {
             "additionalProperties": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
         },
     },
+    "StreamsResponse": {
+        "allOf": [
+            {"$ref": "#/components/schemas/ErrorResponse"},
+            {
+                "type": "object",
+                "required": ["streams"],
+                "properties": {
+                    "streams": {
+                        "type": "array",
+                        "description": "One entry per running stream, empty when none is running.",
+                        "items": {"$ref": "#/components/schemas/StreamInfo"},
+                    }
+                },
+            },
+        ]
+    },
+    "StreamInfo": {
+        "type": "object",
+        "required": ["stream", "interface", "source_ip", "ip", "stops_in_ms"],
+        "properties": {
+            "stream": {"type": "string", "enum": ["video", "audio", "debug"], "description": "What is sent."},
+            "interface": {
+                "type": "string",
+                "enum": ["ethernet", "wifi"],
+                "description": "The interface the stream leaves through.",
+            },
+            "source_ip": {"type": "string", "description": "Address of the device that the packets come from."},
+            "ip": {
+                "type": "string",
+                "description": "Where the stream goes, always as `address:port`. A host name is reported as its address.",
+            },
+            "stops_in_ms": {
+                "type": "integer",
+                "description": (
+                    "Milliseconds until the stream stops by itself, 0 without a time limit. "
+                    "Only a start over the DMA service can set a limit."
+                ),
+            },
+            "encoding": {
+                "type": "string",
+                "enum": ["raw", "packbits", "pcm", "mulaw"],
+                "description": "`raw` or `packbits` for video, `pcm` or `mulaw` for audio. Absent for debug.",
+            },
+            "frame_interval": {
+                "type": "integer",
+                "description": "Video only: at most one frame in this many is sent. Always 1 over Ethernet.",
+            },
+            "palette": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "Video only: 1 when the VIC palette is sent as well.",
+            },
+            "sample_rate": {"type": "integer", "description": "Audio only: the nominal sample rate in Hz."},
+            "channels": {"type": "integer", "description": "Audio only: 2 over Ethernet, 1 over WiFi."},
+            "bus_mode": {
+                "type": "string",
+                "description": (
+                    "Debug only: what is traced, as named by the `Debug Stream Mode` setting. "
+                    "A change of the setting applies from the next start."
+                ),
+            },
+        },
+    },
     "DrivesResponse": {
         "allOf": [
             {"$ref": "#/components/schemas/ErrorResponse"},

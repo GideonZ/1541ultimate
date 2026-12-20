@@ -24,6 +24,7 @@ extern "C" {
 
 typedef struct {
     int      stream_id;
+    uint32_t source_ip;         // address of the interface when the stream started
     uint32_t dest_ip;
     int      dest_port;
     uint8_t  dest_mac[6];
@@ -33,7 +34,6 @@ typedef struct {
 // A video or audio stream through the Wi-Fi interface.
 typedef struct {
     stream_config_t dest;       // enable is set while the stream runs
-    uint32_t source_ip;         // address of the Wi-Fi interface when the stream started
     int      mode;              // options of the start, STREAM_MODE_*
     uint8_t  header[42];
 } wifi_stream_t;
@@ -64,6 +64,7 @@ class DataStreamer : public ObjectWithMenu
 
     stream_config_t streams[4];
     TimerHandle_t timers[4];
+    const char *debug_bus_mode; // name of the mode the debug stream started with
 
     wifi_stream_t wifi_streams[2];  // video, audio
     SemaphoreHandle_t wifi_lock;
@@ -97,6 +98,9 @@ public:
 
     static SubsysResultCode_e S_startStream(SubsysCommand *cmd);
     static SubsysResultCode_e S_stopStream(SubsysCommand *cmd);
+
+    // Fills in the running streams, in the order in which they are reported, and returns their number.
+    int  runningStreams(stream_info_t list[STREAM_INFO_MAX]);
 
     void vicPaletteChanged();
     void videoStandardChanged();

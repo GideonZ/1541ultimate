@@ -78,6 +78,7 @@ DataStreamer :: DataStreamer()
     }
     memset(streams, 0, 4*sizeof(stream_config_t));
     memset(wifi_streams, 0, sizeof(wifi_streams));
+    debug_bus_mode = modes[0];
     wifi_lock = NULL;
     wifi_task_handle = NULL;
 
@@ -247,6 +248,7 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     }
     // All of it resolved, so commit it in one step: the palette task reads
     // the destination, the enable and the opt-in together.
+    next.source_ip = source_ip;
     next.enable = 1;
     taskENTER_CRITICAL();
     my_ip = source_ip;
@@ -420,6 +422,7 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
     if (resolved != SSRET_OK) {
         return resolved;
     }
+    next.source_ip = ip[0];
     next.enable = 1;
 
     uint8_t source_mac[6];
@@ -441,7 +444,6 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
         wifi_stream_t *stream = &wifi_streams[streamID];
         taskENTER_CRITICAL();
         stream->dest = next;
-        stream->source_ip = ip[0];
         stream->mode = cmd->mode;
         memcpy(stream->header, header, WSTR_TEMPLATE_SIZE);
         if (streamID == STREAM_ID_VIDEO) {
@@ -473,6 +475,37 @@ wstr_result_t DataStreamer :: stopWifiStream(int streamID)
     return (streamID == STREAM_ID_VIDEO) ? wifiStreamer->stop_video() : wifiStreamer->stop_audio();
 }
 
+int DataStreamer :: runningStreams(stream_info_t list[STREAM_INFO_MAX])
+{
+    int count = 0;
+    taskENTER_CRITICAL();
+    const TickType_t now = xTaskGetTickCount();
+    for (int id = STREAM_ID_VIDEO; id <= STREAM_ID_DEBUG; id++) {
+        const stream_config_t *wired = &streams[id];
+        if (wired->enable) {
+            const bool palette = (id == STREAM_ID_VIDEO) && palette_stream_requested;
+            int left = 0;
+            if (xTimerIsTimerActive(timers[id])) {
+                left = (int)(xTimerGetExpiryTime(timers[id]) - now) * portTICK_PERIOD_MS;
+                if (left < 1) { // due, and the timer task has not run yet
+                    left = 1;
+                }
+            }
+            const stream_info_t info = { id, palette ? STREAM_MODE_PALETTE : 0, wired->source_ip, wired->dest_ip,
+                                         wired->dest_port, left, (id == STREAM_ID_DEBUG) ? debug_bus_mode : NULL };
+            list[count++] = info;
+        }
+        if ((id <= STREAM_ID_AUDIO) && wifi_streams[id].dest.enable) {
+            const wifi_stream_t *wifi = &wifi_streams[id];
+            const stream_info_t info = { id, wifi->mode, wifi->dest.source_ip, wifi->dest.dest_ip,
+                                         wifi->dest.dest_port, 0, NULL };
+            list[count++] = info;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return count;
+}
+
 void DataStreamer :: wifiTask()
 {
     while (true) {
@@ -489,7 +522,7 @@ void DataStreamer :: wifiTask()
         wifi_stream_action_t actions[2];
         for (int id = STREAM_ID_VIDEO; id <= STREAM_ID_AUDIO; id++) {
             states[id].enabled = (wifi_streams[id].dest.enable != 0);
-            states[id].source_ip = wifi_streams[id].source_ip;
+            states[id].source_ip = wifi_streams[id].dest.source_ip;
         }
         wifi_stream_actions(intf && intf->is_link_up(), ip[0], (events & WIFI_EVENT_STANDARD) != 0, states, actions);
         for (int id = STREAM_ID_VIDEO; id <= STREAM_ID_AUDIO; id++) {
@@ -796,6 +829,7 @@ void DataStreamer :: calculate_udp_headers(int id)
         uint8_t mode = cfg->get_value(CFG_STREAM_BUSMODE);
         U64_ETHSTREAM_ENA &= 0x0F;
         U64_ETHSTREAM_ENA |= (modeBytes[mode & 7] << 4);
+        debug_bus_mode = modes[mode];
     }
     // enable
     U64_ETHSTREAM_ENA |= (1 << id);

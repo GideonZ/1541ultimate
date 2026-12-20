@@ -184,6 +184,7 @@ for _action in ("mount", "load_rom"):
     HANDLER_PATHS[("POST", "drives", _action)] = [f"/v1/drives/{{drive}}:{_action}"]
 for _action in ("start", "stop"):
     HANDLER_PATHS[("PUT", "streams", _action)] = [f"/v1/streams/{{stream}}:{_action}"]
+HANDLER_PATHS[("GET", "streams", "none")] = ["/v1/streams"]
 HANDLER_PATHS[("PUT", "streams", "start_wifi")] = ["/v1/streams/video:start_wifi", "/v1/streams/audio:start_wifi"]
 HANDLER_PATHS[("PUT", "streams", "stop_wifi")] = ["/v1/streams/{stream}:stop_wifi"]
 
@@ -898,6 +899,18 @@ def _streams_cases() -> list[Case]:
          "happy", _stream_roundtrip, exclusive=True)
     case(("PUT", "/v1/streams/{stream}:stop"), "covered by the start case above",
          "happy", _stream_roundtrip, exclusive=True)
+
+    def _streams_list(ctx: Ctx) -> None:
+        # What an entry holds is the subject of the stream-list suite.
+        code, _, body = ctx.api.rest.request("GET", "/v1/streams")
+        if code == 404 and not body.strip():
+            raise Skip("this product does not serve the data streams")
+        if code != 200:
+            raise Failure(f"GET /v1/streams answered HTTP {code}: {body[:160]!r}")
+        for entry in json.loads(body)["streams"]:
+            if entry["stream"] not in ("video", "audio", "debug") or entry["interface"] not in ("ethernet", "wifi"):
+                raise Failure(f"unexpected entry in the stream list: {entry}")
+    case(("GET", "/v1/streams"), "lists the running streams", "happy", _streams_list)
 
     def _stream_unknown(ctx: Ctx) -> None:
         ctx.refused("PUT", "/v1/streams/{stream}:start",

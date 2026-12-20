@@ -99,7 +99,8 @@ INPUT_PATH = "/v1/machine:input"
 # route_streams.cc and data_streamer.cc are absent from every U2 makefile, so
 # `streams:start` sent to a cartridge fails and the picture that shows what
 # the cartridge is doing is the computer's anyway.
-STREAM_PREFIX = "/v1/streams/"
+STREAM_PATH = "/v1/streams"
+STREAM_PREFIX = STREAM_PATH + "/"
 
 # Which computer a cartridge is plugged into, for the bench it is plugged into
 # it on. A cartridge named on its own is otherwise taken to be its own
@@ -200,7 +201,7 @@ class Target:
         INPUT_PATH and STREAM_PREFIX.
         """
         bare = path.split("?")[0]
-        if bare == INPUT_PATH or bare.startswith(STREAM_PREFIX):
+        if bare in (INPUT_PATH, STREAM_PATH) or bare.startswith(STREAM_PREFIX):
             return self.computer
         return self.device
 
