@@ -70,6 +70,11 @@ struct LodePNGCompressSettings /*deflate = compress*/ {
   unsigned minmatch; /*minimum lz77 length. 3 is normally best, 6 can be better for some PNGs. Default: 0*/
   unsigned nicematch; /*stop searching if >= this length found. Set to 258 for best compression. Default: 128*/
   unsigned lazymatching; /*use lazy matching: better compression but a bit slower. Default: true*/
+  unsigned btype; /*deflate block type: 2 = dynamic Huffman trees, 1 = predefined trees (fewer instructions and less memory). Default: 2*/
+  unsigned hashsize; /*number of values of the LZ77 hash table, a power of two <= 65536. Default: 65536*/
+  unsigned blocksize; /*bytes of input per deflate block, 0 chooses it from the size of the input. Default: 0*/
+  unsigned matchinsert; /*positions of a match entered in the hash table, 0 = all. Fewer is faster and compresses less. Default: 0*/
+  unsigned maxchain; /*earlier positions compared per search, 0 derives it from windowsize. Default: 0*/
   void (*block_done)(void); /*called after each deflate block, for progress and task switches. Default: 0*/
 };
 
@@ -199,10 +204,6 @@ unsigned lodepng_palette_add(LodePNGColorMode* info,
 unsigned lodepng_encode_mps(unsigned char** out, size_t* outsize,
                             const unsigned char* image, unsigned w, unsigned h,
                             LodePNGState* state);
-/*Compress a buffer with deflate. See RFC 1951. Out buffer must be freed after use.*/
-unsigned lodepng_deflate(unsigned char** out, size_t* outsize,
-                         const unsigned char* in, size_t insize,
-                         const LodePNGCompressSettings* settings);
 
 
 #endif /* _MPS_PNG_H_ */

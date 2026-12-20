@@ -4,7 +4,7 @@ CXXFLAGS := -std=c++11 -g -Wall -Wextra -Werror -DPRINTER_SPOOL_HOST_TEST -Ihost
 # mps_printer.h sits next to it). The copy needs one change for a 64 bit host: a string used as an int.
 CMDFLAGS := -std=c++14 -g -fpermissive -w -DPRINTER_SPOOL_HOST_TEST -DIEC_PRINTER_FLUSH_WAIT_MS=300 -Ihost_printer -Ihost_rtos -Ibuild -I. $(EXTRA)
 
-all: spool printer-cmd
+all: spool printer-cmd png
 
 # 'make EXTRA="-fsanitize=address,undefined"' for the sanitizers
 spool:
@@ -18,7 +18,13 @@ printer-cmd:
 	$(CXX) $(CMDFLAGS) printer_cmd_test.cpp build/iec_printer.cc -lpthread -o cmdTest
 	timeout 120 ./cmdTest
 
-clean:
-	rm -rf spoolTest spoolTest.dSYM cmdTest cmdTest.dSYM build
+# The PNG encoder with the allocation hooks of the test; mps_png.cc has an unused variable and function.
+png:
+	$(CXX) $(CXXFLAGS) -Wno-unused-variable -Wno-unused-function png_test.cpp ../mps_png.cc -lpthread \
+	    -Wl,--wrap=malloc,--wrap=realloc,--wrap=free -o pngTest
+	timeout 120 ./pngTest
 
-.PHONY: all spool printer-cmd clean
+clean:
+	rm -rf spoolTest spoolTest.dSYM cmdTest cmdTest.dSYM pngTest pngTest.dSYM build
+
+.PHONY: all spool printer-cmd png clean

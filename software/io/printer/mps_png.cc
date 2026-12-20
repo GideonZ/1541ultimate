@@ -55,7 +55,8 @@ which is possible in case of only 0 or 1 present symbols. */
 /*3 bytes of data get encoded into two bytes. The hash cannot use more than 3
 bytes as input because 3 is the minimum match length for deflate*/
 static const unsigned HASH_NUM_VALUES = 65536;
-static const unsigned HASH_BIT_MASK = 65535; /*HASH_NUM_VALUES - 1, but C90 does not like that as initializer*/
+/*head entry without a position. Positions are below 32768, so none can be equal to it.*/
+#define HASH_NONE 0xFFFFu
 
 /* CRC polynomial: 0xedb88320 */
 static unsigned lodepng_crc32_table[256] = {
@@ -148,17 +149,6 @@ Example: if(!uivector_resize(&lz77_encoded, datasize)) ERROR_BREAK(83);
 #define LODEPNG_MIN(a, b) (((a) < (b)) ? (a) : (b))
 //#define LODEPNG_ABS(x) ((x) < 0 ? -(x) : (x))
 
-/*TODO: this ignores potential out of memory errors*/
-#define WRITEBIT(writer, bit){\
-  /* append new byte */\
-  if(((writer->bp) & 7u) == 0) {\
-    if(!ucvector_resize(writer->data, writer->data->size + 1)) return;\
-    writer->data->data[writer->data->size - 1] = 0;\
-  }\
-  (writer->data->data[writer->data->size - 1]) |= (bit << ((writer->bp) & 7u));\
-  ++writer->bp;\
-}
-
 /*********************************  Types  ******************************/
 /*dynamic vector of unsigned chars*/
 typedef struct ucvector
@@ -178,7 +168,8 @@ typedef struct uivector
 
 typedef struct Hash
 {
-    int* head;              /*hash value to head circular pos - can be outdated if went around window*/
+    unsigned short* head;   /*hash value to head circular pos, HASH_NONE if none - can be outdated if went around window*/
+    unsigned mask;          /*number of hash values - 1*/
 
     /*circular pos to prev circular pos*/
     unsigned short* chain;
@@ -194,7 +185,9 @@ typedef struct Hash
 typedef struct
 {
     ucvector* data;
-    unsigned char bp;       /*ok to overflow, indicates bit pos inside byte*/
+    unsigned bits;          /*bits not yet appended to data, the first one in the lowest bit*/
+    unsigned nbits;         /*number of bits in bits, below 8 between two calls of writeBits*/
+    unsigned error;         /*0, or 83 once data could not grow: the stream is then incomplete*/
 } LodePNGBitWriter;
 
 typedef struct HuffmanTree
@@ -246,7 +239,9 @@ static void HuffmanTree_init(HuffmanTree* tree)
 static void LodePNGBitWriter_init(LodePNGBitWriter* writer, ucvector* data)
 {
     writer->data = data;
-    writer->bp = 0;
+    writer->bits = 0;
+    writer->nbits = 0;
+    writer->error = 0;
 }
 
 /*returns 1 if success, 0 if failure ==> nothing done*/
@@ -272,8 +267,12 @@ static unsigned ucvector_reserve(ucvector* p, size_t size)
 /*returns 1 if success, 0 if failure ==> nothing done*/
 static unsigned ucvector_resize(ucvector* p, size_t size)
 {
+    if(!ucvector_reserve(p, size))
+        return 0;
+
     p->size = size;
-    return ucvector_reserve(p, size);
+
+    return 1;
 }
 
 static ucvector ucvector_init(unsigned char* buffer, size_t size)
@@ -734,6 +733,16 @@ static unsigned HuffmanTree_makeFromLengths2(HuffmanTree* tree)
     if(!error)
         error = HuffmanTree_makeTable(tree);
 
+    /*makeTable above reads the codes MSB first. The writer sends the lowest bit first, so the codes are stored reversed.*/
+    if(!error)
+    {
+        for(n = 0; n != tree->numcodes; ++n)
+        {
+            if(tree->lengths[n] != 0)
+                tree->codes[n] = reverseBits(tree->codes[n], tree->lengths[n]);
+        }
+    }
+
     return error;
 }
 
@@ -761,35 +770,42 @@ static unsigned HuffmanTree_makeFromLengths(HuffmanTree* tree, const unsigned* b
     return HuffmanTree_makeFromLengths2(tree);
 }
 
-/* LSB of value is written first, and LSB of bytes is used first */
-static void writeBits(LodePNGBitWriter* writer, unsigned value, size_t nbits)
+static void writeByte(LodePNGBitWriter* writer, unsigned char byte)
 {
-    if(nbits == 1)
-    { /* compiler should statically compile this case if nbits == 1 */
-        WRITEBIT(writer, value);
-    }
-    else
-    {
-        /* TODO: increase output size only once here rather than in each WRITEBIT */
-        size_t i;
+    ucvector* data = writer->data;
 
-        for(i = 0; i != nbits; ++i)
-        {
-            WRITEBIT(writer, (unsigned char)((value >> i) & 1));
-        }
+    if(data->size == data->allocsize && !ucvector_reserve(data, data->size + 1))
+    {
+        writer->error = 83; /*alloc fail*/
+        return;
+    }
+
+    data->data[data->size++] = byte;
+}
+
+/* LSB of value is written first, and LSB of bytes is used first. nbits is at most 16 and value has no more bits.
+Huffman codes are stored reversed (see HuffmanTree_makeFromLengths2), so that they go through here as well. */
+static void writeBits(LodePNGBitWriter* writer, unsigned value, unsigned nbits)
+{
+    writer->bits |= value << writer->nbits;
+    writer->nbits += nbits;
+
+    while(writer->nbits >= 8)
+    {
+        writeByte(writer, (unsigned char)writer->bits);
+        writer->bits >>= 8;
+        writer->nbits -= 8;
     }
 }
 
-/* This one is to use for adding huffman symbol, the value bits are written MSB first */
-static void writeBitsReversed(LodePNGBitWriter* writer, unsigned value, size_t nbits)
+/*append the last, partial byte*/
+static void writeBitsFlush(LodePNGBitWriter* writer)
 {
-    size_t i;
+    if(writer->nbits != 0)
+        writeByte(writer, (unsigned char)writer->bits);
 
-    for(i = 0; i != nbits; ++i)
-    {
-        /* TODO: increase output size only once here rather than in each WRITEBIT */
-        WRITEBIT(writer, (unsigned char)((value >> (nbits - 1u - i)) & 1u));
-    }
+    writer->bits = 0;
+    writer->nbits = 0;
 }
 
 /*
@@ -805,7 +821,7 @@ static void writeLZ77data(LodePNGBitWriter* writer, const uivector* lz77_encoded
     for(i = 0; i != lz77_encoded->size; ++i)
     {
         unsigned val = lz77_encoded->data[i];
-        writeBitsReversed(writer, tree_ll->codes[val], tree_ll->lengths[val]);
+        writeBits(writer, tree_ll->codes[val], tree_ll->lengths[val]);
 
         if(val > 256) /*for a length code, 3 more things have to be added*/
         {
@@ -820,7 +836,7 @@ static void writeLZ77data(LodePNGBitWriter* writer, const uivector* lz77_encoded
             unsigned distance_extra_bits = lz77_encoded->data[++i];
 
             writeBits(writer, length_extra_bits, n_length_extra_bits);
-            writeBitsReversed(writer, tree_d->codes[distance_code], tree_d->lengths[distance_code]);
+            writeBits(writer, tree_d->codes[distance_code], tree_d->lengths[distance_code]);
             writeBits(writer, distance_extra_bits, n_distance_extra_bits);
         }
     }
@@ -917,11 +933,14 @@ static void boundaryPM(BPMLists* lists, BPMNode* leaves, size_t numpresent, int 
     }
 }
 
-/*sort the leaves with stable mergesort*/
-static void bpmnode_sort(BPMNode* leaves, size_t num)
+/*sort the leaves with stable mergesort. Returns 1 if success, 0 if failure*/
+static unsigned bpmnode_sort(BPMNode* leaves, size_t num)
 {
     BPMNode* mem = (BPMNode*)malloc(sizeof(*leaves) * num);
     size_t width, counter = 0;
+
+    if(!mem)
+        return 0; /*error: not enough memory*/
 
     for(width = 1; width < num; width *= 2)
     {
@@ -951,6 +970,8 @@ static void bpmnode_sort(BPMNode* leaves, size_t num)
         memcpy(leaves, mem, sizeof(*leaves) * num);
 
     free(mem);
+
+    return 1;
 }
 
 unsigned lodepng_huffman_code_lengths(unsigned* lengths, const unsigned* frequencies,
@@ -1004,7 +1025,8 @@ unsigned lodepng_huffman_code_lengths(unsigned* lengths, const unsigned* frequen
         BPMLists lists;
         BPMNode* node;
 
-        bpmnode_sort(leaves, numpresent);
+        if(!bpmnode_sort(leaves, numpresent))
+            error = 83; /*alloc fail*/
 
         lists.listsize = maxbitlen;
         lists.memsize = 2 * maxbitlen * (maxbitlen + 1);
@@ -1103,7 +1125,8 @@ static size_t searchCodeIndex(const unsigned* array, size_t array_size, size_t v
     return left;
 }
 
-static void addLengthDistance(uivector* values, size_t length, size_t distance)
+/*returns 1 if success, 0 if failure*/
+static unsigned addLengthDistance(uivector* values, size_t length, size_t distance)
 {
     /*values in encoded vector are those used by deflate:
       0-255: literal bytes
@@ -1117,16 +1140,16 @@ static void addLengthDistance(uivector* values, size_t length, size_t distance)
     unsigned extra_distance = (unsigned)(distance - DISTANCEBASE[dist_code]);
 
     size_t pos = values->size;
-    /*TODO: return error when this fails (out of memory)*/
-    unsigned ok = uivector_resize(values, values->size + 4);
 
-    if(ok)
-    {
-        values->data[pos + 0] = length_code + FIRST_LENGTH_CODE_INDEX;
-        values->data[pos + 1] = extra_length;
-        values->data[pos + 2] = dist_code;
-        values->data[pos + 3] = extra_distance;
-    }
+    if(!uivector_resize(values, values->size + 4))
+        return 0;
+
+    values->data[pos + 0] = length_code + FIRST_LENGTH_CODE_INDEX;
+    values->data[pos + 1] = extra_length;
+    values->data[pos + 2] = dist_code;
+    values->data[pos + 3] = extra_distance;
+
+    return 1;
 }
 
 /*wpos = pos & (windowsize - 1)*/
@@ -1134,10 +1157,10 @@ static void updateHashChain(Hash* hash, size_t wpos, unsigned hashval, unsigned 
 {
     hash->val[wpos] = (int)hashval;
 
-    if(hash->head[hashval] != -1)
+    if(hash->head[hashval] != HASH_NONE)
         hash->chain[wpos] = hash->head[hashval];
 
-    hash->head[hashval] = (int)wpos;
+    hash->head[hashval] = (unsigned short)wpos;
     hash->zeros[wpos] = numzeros;
 
     if(hash->headz[numzeros] != -1)
@@ -1146,7 +1169,7 @@ static void updateHashChain(Hash* hash, size_t wpos, unsigned hashval, unsigned 
     hash->headz[numzeros] = (int)wpos;
 }
 
-static unsigned getHash(const unsigned char* data, size_t size, size_t pos)
+static unsigned getHash(const unsigned char* data, size_t size, size_t pos, unsigned mask)
 {
     unsigned result = 0;
 
@@ -1174,7 +1197,7 @@ static unsigned getHash(const unsigned char* data, size_t size, size_t pos)
             result ^= ((unsigned)data[pos + i] << (i * 8u));
     }
 
-    return result & HASH_BIT_MASK;
+    return result & mask;
 }
 
 static unsigned countZeros(const unsigned char* data, size_t size, size_t pos)
@@ -1205,22 +1228,26 @@ this hash technique is one out of several ways to speed this up.
 */
 static unsigned encodeLZ77(uivector* out, Hash* hash,
                            const unsigned char* in, size_t inpos, size_t insize, unsigned windowsize,
-                           unsigned minmatch, unsigned nicematch, unsigned lazymatching)
+                           unsigned minmatch, unsigned nicematch, unsigned lazymatching, unsigned matchinsert,
+                           unsigned maxchain)
 {
     size_t pos;
     unsigned i, error = 0;
 
     /*for large window lengths, assume the user wants no compression loss. Otherwise, max hash chain length speedup.*/
-    unsigned maxchainlength = windowsize >= 8192 ? windowsize : windowsize / 8u;
+    unsigned maxchainlength = maxchain ? maxchain : windowsize >= 8192 ? windowsize : windowsize / 8u;
     unsigned maxlazymatch = windowsize >= 8192 ? MAX_SUPPORTED_DEFLATE_LENGTH : 64;
 
-    unsigned usezeros = 1; /*not sure if setting it to false for windowsize < 8192 is better or worse*/
+    /*not sure if setting it to false for windowsize < 8192 is better or worse. The shortcut relies on all
+      positions being in the hash, so it is off when a match enters only some of them.*/
+    unsigned usezeros = (matchinsert == 0);
     unsigned numzeros = 0;
 
     unsigned offset; /*the offset represents the distance in LZ77 terminology*/
     unsigned length;
     unsigned lazy = 0;
     unsigned lazylength = 0, lazyoffset = 0;
+    unsigned inserted; /*positions of a match that go into the hash*/
     unsigned hashval;
     unsigned current_offset, current_length;
     unsigned prev_offset;
@@ -1241,7 +1268,7 @@ static unsigned encodeLZ77(uivector* out, Hash* hash,
         size_t wpos = pos & (windowsize - 1); /*position for in 'circular' hash buffers*/
         unsigned chainlength = 0;
 
-        hashval = getHash(in, insize, pos);
+        hashval = getHash(in, insize, pos, hash->mask);
 
         if(usezeros && hashval == 0)
         {
@@ -1365,7 +1392,7 @@ static unsigned encodeLZ77(uivector* out, Hash* hash,
                 {
                     length = lazylength;
                     offset = lazyoffset;
-                    hash->head[hashval] = -1; /*the same hashchain update will be done, this ensures no wrong alteration*/
+                    hash->head[hashval] = HASH_NONE; /*the same hashchain update will be done, this ensures no wrong alteration*/
                     hash->headz[numzeros] = -1; /*idem*/
                     --pos;
                 }
@@ -1390,13 +1417,17 @@ static unsigned encodeLZ77(uivector* out, Hash* hash,
         }
         else
         {
-            addLengthDistance(out, length, offset);
+            if(!addLengthDistance(out, length, offset))
+                ERROR_BREAK(83 /*alloc fail*/);
 
-            for(i = 1; i < length; ++i)
+            /*the first position of the match is in the hash already*/
+            inserted = (matchinsert != 0 && length > matchinsert) ? matchinsert : length;
+
+            for(i = 1; i < inserted; ++i)
             {
                 ++pos;
                 wpos = pos & (windowsize - 1);
-                hashval = getHash(in, insize, pos);
+                hashval = getHash(in, insize, pos, hash->mask);
 
                 if(usezeros && hashval == 0)
                 {
@@ -1412,6 +1443,8 @@ static unsigned encodeLZ77(uivector* out, Hash* hash,
 
                 updateHashChain(hash, wpos, hashval, numzeros);
             }
+
+            pos += length - inserted;
         }
     } /*end of the loop through each character of input*/
 
@@ -1483,7 +1516,8 @@ static unsigned deflateDynamic(LodePNGBitWriter* writer, Hash* hash,
         memset(frequencies_cl, 0, NUM_CODE_LENGTH_CODES * sizeof(*frequencies_cl));
 
         error = encodeLZ77(&lz77_encoded, hash, data, datapos, dataend, settings->windowsize,
-                           settings->minmatch, settings->nicematch, settings->lazymatching);
+                           settings->minmatch, settings->nicematch, settings->lazymatching, settings->matchinsert,
+                           settings->maxchain);
         if(error)
             break;
 
@@ -1652,7 +1686,7 @@ static unsigned deflateDynamic(LodePNGBitWriter* writer, Hash* hash,
         /*write the lengths of the lit/len AND the dist alphabet*/
         for(i = 0; i != numcodes_lld_e; ++i)
         {
-            writeBitsReversed(writer, tree_cl.codes[bitlen_lld_e[i]], tree_cl.lengths[bitlen_lld_e[i]]);
+            writeBits(writer, tree_cl.codes[bitlen_lld_e[i]], tree_cl.lengths[bitlen_lld_e[i]]);
 
             /*extra bits of repeat codes*/
             if(bitlen_lld_e[i] == 16)
@@ -1671,7 +1705,7 @@ static unsigned deflateDynamic(LodePNGBitWriter* writer, Hash* hash,
             ERROR_BREAK(64);
 
         /*write the end code*/
-        writeBitsReversed(writer, tree_ll.codes[256], tree_ll.lengths[256]);
+        writeBits(writer, tree_ll.codes[256], tree_ll.lengths[256]);
 
         break; /*end of error-while*/
     }
@@ -1690,11 +1724,64 @@ static unsigned deflateDynamic(LodePNGBitWriter* writer, Hash* hash,
     return error;
 }
 
-static unsigned hash_init(Hash* hash, unsigned windowsize)
+/*the predefined trees of RFC 1951 3.2.6, the same for every block*/
+static unsigned HuffmanTree_makeFixed(HuffmanTree* tree_ll, HuffmanTree* tree_d)
 {
     unsigned i;
 
-    hash->head = (int*)malloc(sizeof(int) * HASH_NUM_VALUES);
+    tree_ll->lengths = (unsigned*)malloc(NUM_DEFLATE_CODE_SYMBOLS * sizeof(unsigned));
+    tree_d->lengths = (unsigned*)malloc(NUM_DISTANCE_SYMBOLS * sizeof(unsigned));
+
+    if(!tree_ll->lengths || !tree_d->lengths)
+        return 83; /*alloc fail*/
+
+    for(i = 0; i != NUM_DEFLATE_CODE_SYMBOLS; ++i)
+        tree_ll->lengths[i] = (i < 144) ? 8 : (i < 256) ? 9 : (i < 280) ? 7 : 8;
+
+    for(i = 0; i != NUM_DISTANCE_SYMBOLS; ++i)
+        tree_d->lengths[i] = 5;
+
+    tree_ll->numcodes = NUM_DEFLATE_CODE_SYMBOLS;
+    tree_ll->maxbitlen = 9;
+    tree_d->numcodes = NUM_DISTANCE_SYMBOLS;
+    tree_d->maxbitlen = 5;
+
+    CERROR_TRY_RETURN(HuffmanTree_makeFromLengths2(tree_ll));
+
+    return HuffmanTree_makeFromLengths2(tree_d);
+}
+
+/*Deflate for a block of type "fixed". lz77_encoded is the token buffer shared by all blocks.*/
+static unsigned deflateFixed(LodePNGBitWriter* writer, Hash* hash, uivector* lz77_encoded,
+                             const HuffmanTree* tree_ll, const HuffmanTree* tree_d,
+                             const unsigned char* data, size_t datapos, size_t dataend,
+                             const LodePNGCompressSettings* settings, unsigned final)
+{
+    unsigned error;
+
+    lz77_encoded->size = 0;
+
+    writeBits(writer, final, 1);
+    writeBits(writer, 1, 2); /*BTYPE "fixed"*/
+
+    error = encodeLZ77(lz77_encoded, hash, data, datapos, dataend, settings->windowsize,
+                       settings->minmatch, settings->nicematch, settings->lazymatching, settings->matchinsert,
+                       settings->maxchain);
+    if(error)
+        return error;
+
+    writeLZ77data(writer, lz77_encoded, tree_ll, tree_d);
+    writeBits(writer, tree_ll->codes[256], tree_ll->lengths[256]);
+
+    return 0;
+}
+
+static unsigned hash_init(Hash* hash, unsigned windowsize, unsigned hashsize)
+{
+    unsigned i;
+
+    hash->mask = hashsize - 1;
+    hash->head = (unsigned short*)malloc(sizeof(unsigned short) * hashsize);
     hash->val = (int*)malloc(sizeof(int) * windowsize);
     hash->chain = (unsigned short*)malloc(sizeof(unsigned short) * windowsize);
 
@@ -1708,8 +1795,7 @@ static unsigned hash_init(Hash* hash, unsigned windowsize)
     }
 
     /*initialize hash table*/
-    for(i = 0; i != HASH_NUM_VALUES; ++i)
-        hash->head[i] = -1;
+    memset(hash->head, 0xFF, sizeof(unsigned short) * hashsize); /*HASH_NONE*/
 
     for(i = 0; i != windowsize; ++i)
         hash->val[i] = -1;
@@ -1765,54 +1851,6 @@ static unsigned adler32(const unsigned char* data, unsigned len)
 /* / Zlib                                                                   / */
 /* ////////////////////////////////////////////////////////////////////////// */
 
-unsigned lodepng_zlib_compress(unsigned char** out, size_t* outsize, const unsigned char* in,
-                               size_t insize, const LodePNGCompressSettings* settings)
-{
-    size_t i;
-    unsigned error;
-    unsigned char* deflatedata = 0;
-    size_t deflatesize = 0;
-
-    error = lodepng_deflate(&deflatedata, &deflatesize, in, insize, settings);
-
-    *out = NULL;
-    *outsize = 0;
-
-    if(!error)
-    {
-        *outsize = deflatesize + 6;
-        *out = (unsigned char*) malloc(*outsize);
-
-        if(!*out)
-            error = 83; /*alloc fail*/
-    }
-
-    if(!error)
-    {
-        unsigned ADLER32 = adler32(in, (unsigned)insize);
-        /*zlib data: 1 byte CMF (CM+CINFO), 1 byte FLG, deflate data, 4 byte ADLER32 checksum of the Decompressed data*/
-        unsigned CMF = 120; /*0b01111000: CM 8, CINFO 7. With CINFO 7, any window size up to 32768 can be used.*/
-        unsigned FLEVEL = 0;
-        unsigned FDICT = 0;
-        unsigned CMFFLG = 256 * CMF + FDICT * 32 + FLEVEL * 64;
-        unsigned FCHECK = 31 - CMFFLG % 31;
-
-        CMFFLG += FCHECK;
-
-        (*out)[0] = (unsigned char)(CMFFLG >> 8);
-        (*out)[1] = (unsigned char)(CMFFLG & 255);
-
-        for(i = 0; i != deflatesize; ++i)
-            (*out)[i + 2] = deflatedata[i];
-
-        lodepng_set32bitInt(&(*out)[*outsize - 4], ADLER32);
-    }
-
-    free(deflatedata);
-
-    return error;
-}
-
 static void hash_cleanup(Hash* hash)
 {
     free(hash->head);
@@ -1831,24 +1869,52 @@ static unsigned lodepng_deflatev(ucvector* out, const unsigned char* in, size_t 
     size_t i, blocksize, numdeflateblocks;
     Hash hash;
     LodePNGBitWriter writer;
+    HuffmanTree fixed_ll, fixed_d; /*the predefined trees, for btype 1*/
+    uivector lz77_encoded; /*the tokens of one block of btype 1, reused by all blocks*/
+
+    if(settings->btype != 1 && settings->btype != 2)
+        return 61; /*error: only "fixed" and "dynamic" blocks are supported*/
+
+    if(settings->hashsize == 0 || settings->hashsize > HASH_NUM_VALUES
+       || (settings->hashsize & (settings->hashsize - 1)) != 0)
+        return 90; /*error: hashsize must be a power of two <= 65536*/
 
     LodePNGBitWriter_init(&writer, out);
+    HuffmanTree_init(&fixed_ll);
+    HuffmanTree_init(&fixed_d);
+    uivector_init(&lz77_encoded);
 
-    /*on PNGs, deflate blocks of 65-262k seem to give most dense encoding*/
-    blocksize = insize / 8u + 8;
+    blocksize = settings->blocksize;
 
-    if(blocksize < 65536)
-        blocksize = 65536;
+    if(blocksize == 0)
+    {
+        /*on PNGs, deflate blocks of 65-262k seem to give most dense encoding*/
+        blocksize = insize / 8u + 8;
 
-    if(blocksize > 262144)
-        blocksize = 262144;
+        if(blocksize < 65536)
+            blocksize = 65536;
+
+        if(blocksize > 262144)
+            blocksize = 262144;
+    }
 
     numdeflateblocks = (insize + blocksize - 1) / blocksize;
 
     if(numdeflateblocks == 0)
         numdeflateblocks = 1;
 
-    error = hash_init(&hash, settings->windowsize);
+    error = hash_init(&hash, settings->windowsize, settings->hashsize);
+
+    if(!error && settings->btype == 1)
+    {
+        size_t most = blocksize < insize ? blocksize : insize; /*bytes of the largest block*/
+
+        error = HuffmanTree_makeFixed(&fixed_ll, &fixed_d);
+
+        /*a block gives at most 4 values per 3 bytes: a match of 3 bytes*/
+        if(!error && !uivector_resize(&lz77_encoded, most + most / 3 + 2))
+            error = 83; /*alloc fail*/
+    }
 
     if(!error)
     {
@@ -1861,48 +1927,83 @@ static unsigned lodepng_deflatev(ucvector* out, const unsigned char* in, size_t 
             if(end > insize)
                 end = insize;
 
-            error = deflateDynamic(&writer, &hash, in, start, end, settings, final);
+            if(settings->btype == 1)
+                error = deflateFixed(&writer, &hash, &lz77_encoded, &fixed_ll, &fixed_d,
+                                     in, start, end, settings, final);
+            else
+                error = deflateDynamic(&writer, &hash, in, start, end, settings, final);
+
+            if(!error)
+                error = writer.error;
 
             if(settings->block_done)
                 settings->block_done();
         }
     }
 
+    if(!error)
+    {
+        writeBitsFlush(&writer);
+        error = writer.error;
+    }
+
+    uivector_cleanup(&lz77_encoded);
+    HuffmanTree_cleanup(&fixed_ll);
+    HuffmanTree_cleanup(&fixed_d);
     hash_cleanup(&hash);
 
     return error;
 }
 
-unsigned lodepng_deflate(unsigned char** out, size_t* outsize,
-                         const unsigned char* in, size_t insize,
-                         const LodePNGCompressSettings* settings)
+static unsigned lodepng_zlib_compress(ucvector* out, const unsigned char* in, size_t insize,
+                                      const LodePNGCompressSettings* settings)
 {
-    ucvector v = ucvector_init(*out, *outsize);
-    unsigned error = lodepng_deflatev(&v, in, insize, settings);
+    /*zlib data: 1 byte CMF (CM+CINFO), 1 byte FLG, deflate data, 4 byte ADLER32 checksum of the Decompressed data*/
+    unsigned CMF = 120; /*0b01111000: CM 8, CINFO 7. With CINFO 7, any window size up to 32768 can be used.*/
+    unsigned FLEVEL = 0;
+    unsigned FDICT = 0;
+    unsigned CMFFLG = 256 * CMF + FDICT * 32 + FLEVEL * 64;
+    unsigned FCHECK = 31 - CMFFLG % 31;
+    size_t pos = out->size;
 
-    *out = v.data;
-    *outsize = v.size;
+    CMFFLG += FCHECK;
 
-    return error;
+    if(!ucvector_resize(out, pos + 2))
+        return 83; /*alloc fail*/
+
+    out->data[pos + 0] = (unsigned char)(CMFFLG >> 8);
+    out->data[pos + 1] = (unsigned char)(CMFFLG & 255);
+
+    CERROR_TRY_RETURN(lodepng_deflatev(out, in, insize, settings));
+
+    if(!ucvector_resize(out, out->size + 4))
+        return 83; /*alloc fail*/
+
+    lodepng_set32bitInt(&out->data[out->size - 4], adler32(in, (unsigned)insize));
+
+    return 0;
 }
 
+/*The chunk is written into out, so out may move while it is compressed: it is addressed by offset.*/
 static unsigned addChunk_IDAT(ucvector* out, const unsigned char* data, size_t datasize,
                               LodePNGCompressSettings* zlibsettings)
 {
-    unsigned error = 0;
-    unsigned char* zlib = 0;
-    size_t zlibsize = 0;
+    size_t start = out->size;
+    unsigned char* chunk;
 
-    error = lodepng_zlib_compress(&zlib, &zlibsize, data, datasize, zlibsettings);
+    CERROR_TRY_RETURN(lodepng_chunk_init(&chunk, out, 0, "IDAT"));
 
-    if(!error)
-    {
-        error = lodepng_chunk_createv(out, zlibsize, "IDAT", zlib);
-    }
+    out->size -= 4; /*step back over the CRC, which follows the data*/
 
-    free(zlib);
+    CERROR_TRY_RETURN(lodepng_zlib_compress(out, data, datasize, zlibsettings));
 
-    return error;
+    if(!ucvector_resize(out, out->size + 4))
+        return 83; /*alloc fail*/
+
+    lodepng_set32bitInt(out->data + start, (unsigned)(out->size - start - 12));
+    lodepng_chunk_generate_crc(out->data + start);
+
+    return 0;
 }
 
 void lodepng_compress_settings_init(LodePNGCompressSettings* settings)
@@ -1912,10 +2013,15 @@ void lodepng_compress_settings_init(LodePNGCompressSettings* settings)
     settings->minmatch = 3;
     settings->nicematch = 128;
     settings->lazymatching = 1;
+    settings->btype = 2;
+    settings->hashsize = HASH_NUM_VALUES;
+    settings->blocksize = 0;
+    settings->matchinsert = 0;
+    settings->maxchain = 0;
     settings->block_done = 0;
 }
 
-const LodePNGCompressSettings lodepng_default_compress_settings = {DEFAULT_WINDOWSIZE, 3, 128, 1, 0};
+const LodePNGCompressSettings lodepng_default_compress_settings = {DEFAULT_WINDOWSIZE, 3, 128, 1, 2, 65536, 0, 0, 0, 0};
 
 void lodepng_encoder_settings_init(LodePNGEncoderSettings* settings)
 {
@@ -2053,8 +2159,13 @@ unsigned lodepng_encode_mps(unsigned char** out, size_t* outsize,
     *outsize = 0;
     state->error = 0;
 
+    /*A fixed block has at most 9 bits per byte, so that the output never moves.*/
+    if(state->encoder.zlibsettings.btype == 1 && !ucvector_reserve(&outv, datasize + datasize / 8 + 1024))
+        state->error = 83; /*alloc fail*/
+
     /*write signature and chunks*/
-    state->error = writeSignature(&outv);
+    if(!state->error)
+        state->error = writeSignature(&outv);
 
     if(state->error)
         goto cleanup;
