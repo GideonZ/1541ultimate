@@ -516,7 +516,7 @@ wifi-streamer:
 	mkdir -p $(OUTPUT_DIR)
 	$(CXX) -Iwifi_streamer_host -I../../printer $(CXXFLAGS) -fsanitize=address,undefined wifi_streamer_test.cpp ../wifi_streamer.cc \
 	    ../../printer/mps_png.cc \
-	    ../../usb/tests/host_test_main.cpp -lpthread -o $(WIFI_STREAMER_TEST)
+	    ../../usb/tests/host_test_main.cpp -lpthread -Wl,--wrap=malloc,--wrap=realloc,--wrap=free -o $(WIFI_STREAMER_TEST)
 	env -u LD_PRELOAD $(WIFI_STREAMER_TEST)
 
 STREAM_SETUP_TEST := $(OUTPUT_DIR)/streamSetupTest

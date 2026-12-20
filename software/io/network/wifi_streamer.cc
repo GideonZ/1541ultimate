@@ -228,13 +228,17 @@ bool WifiStreamer::write_png(byte_sink_t sink, void *context, const uint8_t *fra
     if (!image) {
         return false;
     }
-    // The frame has the left pixel of each byte in the low nibble, PNG in the high one.
+    // The frame has the left pixel of each byte in the low nibble, PNG in the high one. It is in uncached
+    // memory, where every byte read is a bus access, so it is read as words from a word aligned buffer.
+    const uint32_t *src = (const uint32_t *)frame;
     uint8_t *dst = image;
     for (int y = 0; y < lines; y++) {
         *dst++ = 0;
-        for (int x = 0; x < WSTR_LINE_BYTES; x++) {
-            const uint8_t b = *frame++;
-            *dst++ = (uint8_t)((b << 4) | (b >> 4));
+        for (int x = 0; x < WSTR_LINE_BYTES / 4; x++) {
+            const uint32_t w = *src++;
+            const uint32_t swapped = ((w << 4) & 0xF0F0F0F0u) | ((w >> 4) & 0x0F0F0F0Fu);
+            memcpy(dst, &swapped, 4); // a line is 193 bytes, so dst is not aligned
+            dst += 4;
         }
     }
 
@@ -242,10 +246,15 @@ bool WifiStreamer::write_png(byte_sink_t sink, void *context, const uint8_t *fra
     lodepng_state_init(&state);
     state.info_png.color.colortype = LCT_PALETTE;
     state.info_png.color.bitdepth = 4;
-    // A window of two lines finds the repeats of a C64 picture. A larger one costs the CPU
-    // up to three times as long for files that are a few percent smaller.
+    // Encode time and memory matter more here than a few KB of file size: predefined Huffman codes in small
+    // blocks, a small hash table and a short search. The window of 512 bytes spans two lines of the picture.
+    state.encoder.zlibsettings.btype = 1;
+    state.encoder.zlibsettings.blocksize = 1024;
+    state.encoder.zlibsettings.hashsize = 4096;
+    state.encoder.zlibsettings.matchinsert = 4;
+    state.encoder.zlibsettings.maxchain = 8;
     state.encoder.zlibsettings.windowsize = 512;
-    state.encoder.zlibsettings.nicematch = 64;
+    state.encoder.zlibsettings.nicematch = 32;
     state.encoder.zlibsettings.lazymatching = 0;
     unsigned error = 0;
     for (int i = 0; (i < 16) && !error; i++) {
@@ -256,11 +265,12 @@ bool WifiStreamer::write_png(byte_sink_t sink, void *context, const uint8_t *fra
     if (!error) {
         error = lodepng_encode_mps(&png, &size, image, WSTR_LINE_BYTES * 2, lines, &state);
     }
+    // The response is allocated by the sink: release the image first.
+    free(image);
+    lodepng_state_cleanup(&state);
     if (!error) {
         sink(context, png, (int)size);
     }
     free(png);
-    lodepng_state_cleanup(&state);
-    free(image);
     return !error;
 }

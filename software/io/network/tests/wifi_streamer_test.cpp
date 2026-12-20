@@ -5,6 +5,7 @@
 #include "wifi_streamer.h"
 #include "task.h"
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <map>
@@ -619,7 +620,91 @@ static uint32_t be32(const uint8_t *p)
     return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
 }
 
-// A reader of deflate blocks with dynamic Huffman codes (RFC 1951), the only ones the encoder writes.
+// Allocation hooks: the link wraps malloc, realloc and free (see the Makefile), so that the allocations of
+// write_png and of the encoder pass through here. A realloc allocates, copies and frees, as the firmware's
+// does, so the old and the new block are live together. While armed, the hooks fail the allocation call
+// number fail_at (once, or from then on when fail_on) and track the live and largest blocks.
+extern "C" {
+void *__real_malloc(size_t size);
+void *__real_realloc(void *block, size_t size);
+void __real_free(void *block);
+}
+
+struct AllocWatch {
+    bool armed = false;
+    int calls = 0;          // malloc and realloc calls since arm()
+    int fail_at = 0;        // number of the first call to fail, 0 for none
+    bool fail_on = false;   // whether every call after fail_at fails as well
+    int failed = 0;         // calls that were failed
+    int moves = 0;          // reallocs of an existing block
+    size_t live = 0, peak = 0, largest = 0;
+    std::map<void *, size_t> blocks;
+
+    void arm(int at = 0, bool on = false)
+    {
+        calls = failed = moves = 0;
+        live = peak = largest = 0;
+        fail_at = at;
+        fail_on = on;
+        blocks.clear();
+        armed = true;
+    }
+    void disarm() { armed = false; }
+    bool inject() { return armed && ++calls && (fail_at > 0) && ((calls == fail_at) || (fail_on && calls > fail_at)) && ++failed; }
+    void *add(size_t size)
+    {
+        void *p = __real_malloc(size);
+        if (p) {
+            blocks[p] = size;
+            live += size;
+            peak = std::max(peak, live);
+            largest = std::max(largest, size);
+        }
+        return p;
+    }
+    void drop(void *p)
+    {
+        live -= blocks[p];
+        blocks.erase(p);
+        __real_free(p);
+    }
+};
+static AllocWatch watch;
+
+struct Armed { // disarms on leaving the scope, also when an assertion throws
+    ~Armed() { watch.disarm(); }
+};
+
+extern "C" void *__wrap_malloc(size_t size)
+{
+    return !watch.armed ? __real_malloc(size) : watch.inject() ? NULL : watch.add(size);
+}
+extern "C" void __wrap_free(void *block)
+{
+    if (watch.armed && block && watch.blocks.count(block)) {
+        watch.drop(block);
+    } else {
+        __real_free(block);
+    }
+}
+extern "C" void *__wrap_realloc(void *block, size_t size)
+{
+    if (!watch.armed || (block && !watch.blocks.count(block))) {
+        return __real_realloc(block, size);
+    }
+    if (watch.inject()) {
+        return NULL;
+    }
+    void *p = watch.add(size);
+    if (p && block) {
+        memcpy(p, block, std::min(size, watch.blocks[block]));
+        watch.drop(block);
+        watch.moves++;
+    }
+    return p;
+}
+
+// A reader of deflate blocks with fixed or dynamic Huffman codes (RFC 1951), the ones the encoder writes.
 struct Inflate {
     const std::vector<uint8_t> &in;
     std::vector<uint8_t> out;
@@ -667,7 +752,14 @@ struct Inflate {
     {
         static const int order[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
         *last = bits(1);
-        if (bits(2) != 2) {
+        const int type = bits(2);
+        if (type == 1) {
+            std::vector<int> lengths(288, 8);
+            std::fill(lengths.begin() + 144, lengths.begin() + 256, 9);
+            std::fill(lengths.begin() + 256, lengths.begin() + 280, 7);
+            return symbols(code(lengths), code(std::vector<int>(32, 5)));
+        }
+        if (type != 2) {
             return false;
         }
         const int literals = bits(5) + 257, distances = bits(5) + 1, used = bits(4) + 4;
@@ -685,8 +777,12 @@ struct Inflate {
             const int repeat = (s < 16) ? 1 : (s == 18) ? bits(7) + 11 : (s == 17) ? bits(3) + 3 : bits(2) + 3;
             all.insert(all.end(), repeat, value);
         }
-        const Code lit = code(std::vector<int>(all.begin(), all.begin() + literals));
-        const Code dist = code(std::vector<int>(all.begin() + literals, all.end()));
+        return symbols(code(std::vector<int>(all.begin(), all.begin() + literals)),
+                       code(std::vector<int>(all.begin() + literals, all.end())));
+    }
+    // The compressed data of a block, up to its end code.
+    bool symbols(const Code &lit, const Code &dist)
+    {
         for (;;) {
             const int s = symbol(lit);
             if ((s < 0) || (pos / 8 > in.size())) {
@@ -725,17 +821,21 @@ struct Inflate {
     }
 };
 
-static void check_png(const std::vector<uint8_t> &frame)
+static void test_palette(uint8_t rgb[16][3])
 {
-    const int lines = (int)(frame.size() / WSTR_LINE_BYTES);
-    uint8_t rgb[16][3];
     for (int i = 0; i < 16; i++) {
         rgb[i][0] = (uint8_t)(0x10 * i + 1); // red
         rgb[i][1] = (uint8_t)(0x10 * i + 2); // green
         rgb[i][2] = (uint8_t)(0x10 * i + 3); // blue
     }
-    std::vector<uint8_t> png;
-    ASSERT_TRUE(WifiStreamer::write_png(collect, &png, frame.data(), lines, rgb));
+}
+
+// A PNG that write_png made of the frame has the five chunks, the palette and exactly the pixels of the frame.
+static void verify_png(const std::vector<uint8_t> &png, const std::vector<uint8_t> &frame)
+{
+    const int lines = (int)(frame.size() / WSTR_LINE_BYTES);
+    uint8_t rgb[16][3];
+    test_palette(rgb);
     ASSERT_TRUE((png.size() > 8) && (memcmp(png.data(), "\x89PNG\r\n\x1a\n", 8) == 0));
 
     std::string names;
@@ -781,6 +881,15 @@ static void check_png(const std::vector<uint8_t> &frame)
     EXPECT_EQ(0, wrong);
 }
 
+static void check_png(const std::vector<uint8_t> &frame)
+{
+    uint8_t rgb[16][3];
+    test_palette(rgb);
+    std::vector<uint8_t> png;
+    ASSERT_TRUE(WifiStreamer::write_png(collect, &png, frame.data(), (int)(frame.size() / WSTR_LINE_BYTES), rgb));
+    verify_png(png, frame);
+}
+
 TEST(WifiStreamerPngTest, PalAndNtscFrames)
 {
     for (int lines : { WSTR_LINES_PAL, WSTR_LINES_NTSC }) {
@@ -802,4 +911,126 @@ TEST(WifiStreamerPngTest, OneColourAndNoise)
         frame[i] = (uint8_t)(state >> 24);
     }
     check_png(frame);
+}
+
+// Frames for the allocation tests: a screen with repeats, noise, and a frame of 9 bit literals only.
+static std::vector<uint8_t> screen_frame(int lines)
+{
+    std::vector<uint8_t> frame(lines * WSTR_LINE_BYTES);
+    uint32_t state = 7;
+    for (size_t i = 0; i < frame.size(); i++) {
+        state = state * 1664525u + 1013904223u;
+        const int y = (int)(i / WSTR_LINE_BYTES);
+        frame[i] = (y % 8 < 4) ? (uint8_t)(0x66 + (i % 7)) : (y % 8 < 6) ? (uint8_t)(state >> 24) : frame[i - WSTR_LINE_BYTES * 2];
+    }
+    return frame;
+}
+
+// After the nibble swap every byte is at least 0x90, which the fixed codes write as 9 bits. The bytes are
+// random, so that matches are short and rare and the output is as large as the encoder makes it.
+static std::vector<uint8_t> nine_bit_frame(int lines)
+{
+    std::vector<uint8_t> frame(lines * WSTR_LINE_BYTES);
+    uint32_t state = 1;
+    for (size_t i = 0; i < frame.size(); i++) {
+        state = state * 1664525u + 1013904223u;
+        frame[i] = (uint8_t)((state >> 24) & 0xF0) | (uint8_t)(9 + (state >> 16) % 7);
+    }
+    return frame;
+}
+
+// Words of three bytes from a dictionary of 24: the encoder finds matches of length 3 that are mostly not
+// longer, which is the most values per byte that it gives the token buffer, 4 per 3 bytes.
+static std::vector<uint8_t> words_frame(int lines)
+{
+    std::vector<uint8_t> frame(lines * WSTR_LINE_BYTES), words(24 * 3);
+    uint32_t state = 5;
+    for (size_t i = 0; i < words.size(); i++) {
+        state = state * 1664525u + 1013904223u;
+        words[i] = (uint8_t)(state >> 24);
+    }
+    for (size_t i = 0; i < frame.size(); i++) {
+        if (i % 3 == 0) {
+            state = state * 1664525u + 1013904223u;
+        }
+        frame[i] = words[(state >> 16) % 24 * 3 + i % 3];
+    }
+    return frame;
+}
+
+// A failed allocation, at any call, ends in false without the sink, or in a correct PNG. Nothing leaks.
+static void fail_every_allocation(bool from_then_on)
+{
+    const std::vector<uint8_t> frame = screen_frame(48);
+    uint8_t rgb[16][3];
+    test_palette(rgb);
+    for (int at = 1; at < 1000; at++) {
+        std::vector<uint8_t> png;
+        Armed armed;
+        watch.arm(at, from_then_on);
+        const bool ok = WifiStreamer::write_png(collect, &png, frame.data(), 48, rgb);
+        watch.disarm();
+        if (watch.failed == 0) {
+            ASSERT_TRUE(ok);   // the run made fewer than `at` allocations: all of them are covered
+            ASSERT_TRUE(at > 10);
+            verify_png(png, frame);
+            return;
+        }
+        EXPECT_EQ(0u, watch.live);
+        if (ok) {
+            verify_png(png, frame);
+        } else {
+            EXPECT_EQ((size_t)0, png.size());
+        }
+    }
+    ASSERT_TRUE(false);
+}
+
+TEST(WifiStreamerPngTest, AnyOneAllocationMayFail)
+{
+    fail_every_allocation(false);
+}
+
+TEST(WifiStreamerPngTest, AllAllocationsFromAnyOneMayFail)
+{
+    fail_every_allocation(true);
+}
+
+static size_t live_at_sink;
+static void collect_noting_live(void *context, const uint8_t *data, int length)
+{
+    live_at_sink = watch.live;
+    collect(context, data, length);
+}
+
+// The image of 272 lines is 52496 bytes. The encoder reserves its output once, with room for 9 bits per byte,
+// and its token buffer once, so that no realloc copies either. Peak is the image, that output, the hash
+// tables, the token buffer and the trees.
+TEST(WifiStreamerPngTest, MemoryStaysBounded)
+{
+    const size_t image = WSTR_LINES_PAL * (1 + WSTR_LINE_BYTES);
+    uint8_t rgb[16][3];
+    test_palette(rgb);
+    for (int kind = 0; kind < 3; kind++) {
+        std::vector<uint8_t> frame(WSTR_LINES_PAL * WSTR_LINE_BYTES), png;
+        if (kind == 0) {
+            uint32_t state = 1;
+            for (size_t i = 0; i < frame.size(); i++) {
+                state = state * 1664525u + 1013904223u;
+                frame[i] = (uint8_t)(state >> 24);
+            }
+        } else {
+            frame = (kind == 1) ? nine_bit_frame(WSTR_LINES_PAL) : words_frame(WSTR_LINES_PAL);
+        }
+        Armed armed;
+        watch.arm();
+        ASSERT_TRUE(WifiStreamer::write_png(collect_noting_live, &png, frame.data(), WSTR_LINES_PAL, rgb));
+        watch.disarm();
+        verify_png(png, frame);
+        EXPECT_EQ(0u, watch.live);
+        EXPECT_EQ(0, watch.moves);
+        EXPECT_TRUE(live_at_sink <= image + image / 8 + 2048);    // the sink allocates the response: only the PNG is left
+        EXPECT_TRUE(watch.largest <= image + image / 8 + 2048);   // the output: 9 bits per byte and the chunks
+        EXPECT_TRUE(watch.peak <= 150000);                        // a heap of a few hundred KB also holds the frame buffer
+    }
 }
