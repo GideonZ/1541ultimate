@@ -2763,9 +2763,10 @@ void IecCommandChannel::keep_status(void)
 // seen, and what is taken when the code does not have it. A LOAD starts whatever the
 // state of that channel: one with nothing to read ends the LOAD at once. A SAVE starts only
 // on a file open for writing. IDEDOS does not read the status of the OPEN before it, so
-// after a failed one (63 for a name that exists) the drive stays idle, as a 1581 whose
-// drive code found no file does: IDEDOS gets no acknowledge for its first byte and stops
-// with FILE DATA ERROR, and the error channel still has the 63 (keep_status).
+// after a failed one (63 for a name that exists) the drive refuses it, as a 1581 whose
+// drive code found no file does: it answers the start, as the host waits for that without a
+// timeout, and does not acknowledge the first byte, so IDEDOS stops with FILE DATA ERROR,
+// and the error channel still has the 63 (keep_status).
 int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
 {
     int channel = save ? 1 : 0;
@@ -2790,6 +2791,7 @@ int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
             if (drive->log_every_operation()) {
                 log_line("IDEDOS speeder save refused, the file is not open for writing", NULL, 0, NULL, NULL, 0);
             }
+            drive->request_fast_transfer(IEC_FAST_REFUSE, channel);
             return 0;
         }
     }

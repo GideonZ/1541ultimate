@@ -1573,9 +1573,10 @@ With the setting on:
   `LDX #$60+sa; STX $53`, where it has one.
 * That `M-R` and that `M-E` leave the error channel as it was. IDEDOS does not read the
   status of the `OPEN` before its SAVE. When that failed, with `63, FILE EXISTS` for a name
-  that exists, the drive does not start the SAVE, as a 1581 whose drive code finds no file
-  open does: IDEDOS gets no acknowledge for its first byte and stops with `?FILE DATA
-  ERROR`, and the `63` is still there for the host to read.
+  that exists, the drive refuses the SAVE, as a 1581 whose drive code finds no file open
+  does: it answers the speeder's start, which IDEDOS waits for without a timeout, but not
+  the first byte, so IDEDOS stops with `?FILE DATA ERROR`, and the `63` is still there for
+  the host to read.
 * Every other `M-E` answers `98` (SI-105).
 
 The mode is a setting, and off by default, because it breaks SI-111 on purpose: a program

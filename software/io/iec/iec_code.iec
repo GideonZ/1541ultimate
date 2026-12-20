@@ -57,6 +57,7 @@ ERROR_RX_TIMEOUT   = $E9
 ; $1D : Switch to MASTER mode to send ATN commands (from initial waiting state)
 ; $1E : Run the IDEDOS speeder's LOAD on the channel the software talks on (idle state)
 ; $1F : Run the IDEDOS speeder's SAVE to the channel the software listens on (idle state)
+; $19 : Start the IDEDOS speeder's SAVE and refuse its first byte (idle state)
 
 CMD_GO_WARP         = $57
 CMD_TX_END          = $10
@@ -66,6 +67,7 @@ CMD_MASTER_TX       = $1C
 CMD_MASTER_START    = $1D
 CMD_FAST_LOAD       = $1E
 CMD_FAST_SAVE       = $1F
+CMD_FAST_REFUSE     = $19
 
 start
             JUMP reset_vec   # Must be at address 0
@@ -565,6 +567,7 @@ reset_vec
             IF DATABYTE IS CMD_MASTER_START THEN MASTER_START
             IF DATABYTE IS CMD_FAST_LOAD THEN FAST_LOAD
             IF DATABYTE IS CMD_FAST_SAVE THEN FAST_SAVE
+            IF DATABYTE IS CMD_FAST_REFUSE THEN FAST_REFUSE
             JUMP reset_vec
 
 # The IDEDOS speeder (doc/softiec_ide64_mode.md), which IDEDOS starts with M-E after the
@@ -603,6 +606,16 @@ _fast_save_byte
             WAIT FOR 16 us
             WAIT UNTIL DATA=1
             JUMP _fast_save_byte
+
+# A SAVE whose file did not open (63 for a name that exists): the start, then CLK high for a
+# byte that is never acknowledged, so the host stops with ST=$80, FILE DATA ERROR, as with a
+# 1581. Leaving CLK high instead would hang the host, which waits for it without a timeout.
+FAST_REFUSE
+            SET CLK=0
+            WAIT UNTIL DATA=0           # the host's answer
+            WAIT UNTIL DATA=1
+            SET CLK=1                   # ready for a byte that is not taken
+            JUMP reset_vec
 
 MASTER_START
             SET IRQ_EN=0

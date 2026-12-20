@@ -62,6 +62,7 @@ typedef void *QueueHandle_t;
 // The IDEDOS speeder's LOAD and SAVE (doc/softiec_ide64_mode.md), from the idle state.
 #define IEC_CMD_FAST_LOAD   0x1E
 #define IEC_CMD_FAST_SAVE   0x1F
+#define IEC_CMD_FAST_REFUSE 0x19
 
 #define CTRL_ATN_BEGIN     0x41
 #define CTRL_ATN_END       0x42
@@ -110,6 +111,7 @@ enum t_channel_retval {
 #define IEC_FAST_NONE   0
 #define IEC_FAST_LOAD   1
 #define IEC_FAST_SAVE   2
+#define IEC_FAST_REFUSE 3 // a SAVE to a file that did not open: start it, take no byte
 
 class IecSlave
 {

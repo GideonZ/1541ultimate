@@ -393,6 +393,11 @@ void IecInterface :: start_fast_transfer(void)
         if ((kind == IEC_FAST_NONE) || addressed_slave) {
             continue;
         }
+        if (kind == IEC_FAST_REFUSE) { // no channel takes part: the host gets no acknowledge
+            HW_IEC_TX_CTRL = IEC_CMD_FAST_REFUSE;
+            DBGIECV(".FAST REFUSE.");
+            continue;
+        }
         addressed_slave = slaves[i];
         addressed_slave->push_ctrl(SLAVE_CMD_ATN);
         addressed_slave->push_ctrl(0x60 | (channel & 15));

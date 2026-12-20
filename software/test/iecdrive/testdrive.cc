@@ -2831,7 +2831,7 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     close_file(dr, 2);
 
     // A SAVE to a name that exists: IDEDOS ignores the 63 of its OPEN and starts the
-    // speeder anyway. The drive does not start it, so IDEDOS stops with FILE DATA ERROR,
+    // speeder anyway. The drive refuses its first byte, so IDEDOS stops with FILE DATA ERROR,
     // and the M-R, the "#" and the M-E leave the 63 for the host to read. The file is as
     // it was.
     open_file(dr, 1, "SAVED,P,W");
@@ -2839,6 +2839,7 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     expect_status_prefix(testname, "open SAVED again", "63,");
     open_file(dr, 1, "SAVED,P,W");
     s11_ide64_start(testname, dr, true, 1, 0x31, "63,FILE EXISTS,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_REFUSE);
     REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
     close_file(dr, 1);
     open_file(dr, 2, "SAVED,P,R");
