@@ -210,7 +210,7 @@ wstr_result_t WifiStreamer::screenshot(frame_consumer_t consumer, void *context)
         // A grab that ended early reports fewer lines than the frame has.
         const int lines = hw->read(WSTR_SHOT_LINES) | (hw->read(WSTR_SHOT_LINES + 1) << 8);
         const int full = frame_lines((hw->read(WSTR_STATUS) & WSTR_STAT_NTSC) != 0);
-        if ((lines >= full) && (lines <= WSTR_LINES_PAL)) {
+        if (lines == full) {
             consumer(context, hw->uncached(buffer), lines);
             result = WSTR_OK;
             break;

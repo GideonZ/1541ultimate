@@ -13,14 +13,13 @@ One file, one `--case` per requirement of the Wi-Fi streaming work:
   concurrent  Wi-Fi and Ethernet streams together, video and audio
   wired       the wired streams are as the master firmware sends them, alone and while
               Wi-Fi streams run
-  options     the API: refusals, defaults, stopping on one interface or both, a change of
+  options     the API: refusals, defaults, stopping one stream of two, a change of
               video standard
 
 Each case runs in PAL and in NTSC when the device can switch (`--standard` limits it) and
 puts the System Mode setting back afterwards. A device without Wi-Fi streaming, which
-answers the first `interface=wifi` start with 501 (no Wi-Fi stream block), 503 (Wi-Fi link
-down) or a 4xx that names an unknown parameter, or sends the wired format for it, makes the suite
-skip with the reason; it never passes. The `wired` case still runs its wired checks on such a device.
+answers the first `start_wifi` with 501 (no Wi-Fi stream block), 503 (Wi-Fi link down) or a
+404 without an error text (no such call), makes the suite skip with the reason; it never passes. The `wired` case still runs its wired checks on such a device.
 
 The receiver is this host. A Wi-Fi stream goes to it unicast and the device has to reach it
 from its Wi-Fi interface; `--receiver` names the address when the route is not this host's
@@ -85,8 +84,8 @@ AUDIO_VARIANTS = (
     # label, start options, half rate, mu-law
     ("24 kHz 16 bit (default)", {}, True, False),
     ("24 kHz mu-law", {"encoding": "mulaw"}, True, True),
-    ("48 kHz 16 bit", {"rate": 48000}, False, False),
-    ("48 kHz mu-law", {"rate": 48000, "encoding": "mulaw"}, False, True),
+    ("48 kHz 16 bit", {"sample_rate": 48000}, False, False),
+    ("48 kHz mu-law", {"sample_rate": 48000, "encoding": "mulaw"}, False, True),
 )
 
 
@@ -232,7 +231,7 @@ def case_video(ctx: Context) -> None:
     variants = (
         ("coded", {}, {sr.ENCODING_PACKBITS}, BARS_FPS, 1),
         ("uncoded", {"encoding": "raw"}, {sr.ENCODING_RAW}, MIN_FPS_LINK_BOUND, 1),
-        ("every 4th frame", {"interval": 4}, {sr.ENCODING_PACKBITS}, BARS_FPS / 2, 4),
+        ("every 4th frame", {"frame_interval": 4}, {sr.ENCODING_PACKBITS}, BARS_FPS / 2, 4),
     )
     for label, options, encodings, min_fps, interval in variants:
         with check(f"{ctx.standard}: video only, bars picture, {label}"), \
@@ -298,7 +297,7 @@ def case_rate(ctx: Context) -> None:
     )
     for label, show in pictures:
         show()
-        for sound, options in (("24 kHz", {}), ("48 kHz 16 bit", {"rate": 48000})):
+        for sound, options in (("24 kHz", {}), ("48 kHz 16 bit", {"sample_rate": 48000})):
             with check(f"{ctx.standard}: {label}, audio at {sound}: the frame rate of the wired stream"), \
                     ws.Run(ctx.api, ctx.address) as run:
                 wired = run.video(wifi=False)
@@ -377,18 +376,6 @@ def case_concurrent(ctx: Context) -> None:
                f"the wired streams came from {sorted(wired_hosts)}, the Wi-Fi streams from "
                f"{sorted(wifi_hosts)}: two interfaces are two addresses")
         expect(wired_vs.sequence.missing <= ctx.max_loss * wired_vs.datagrams, "wired video loss")
-    with check(f"{ctx.standard}: stopping a stream stops it on both interfaces"):
-        with ws.Run(ctx.api, ctx.address) as run:
-            wired_video, _, wifi_video, _ = start_both(ctx, run)
-            collect(SETTLE_SECONDS)
-            ws.stop_stream(ctx.api, "video")
-            ws.stop_stream(ctx.api, "audio")
-            collect(0.5)
-            before = wired_video.snapshot().datagrams, wifi_video.snapshot().datagrams
-            collect(1.0)
-            after = wired_video.snapshot().datagrams, wifi_video.snapshot().datagrams
-            expect(after == before, f"video kept arriving after the stop: wired +{after[0] - before[0]}, "
-                                    f"Wi-Fi +{after[1] - before[1]}")
 
 
 # --------------------------------------------------------------- compatibility --
@@ -406,12 +393,10 @@ def wired_fingerprint(ctx: Context, video: sr.VideoReceiver, audio: sr.AudioRece
     }
 
 
-def wired_only(ctx: Context, label: str, options: dict | None = None,
-               with_wifi: bool = False) -> dict:
-    """Master's calls: wired video and audio, started with `ip` only (plus `options`)."""
-    options = options or {}
+def wired_only(ctx: Context, label: str, with_wifi: bool = False) -> dict:
+    """Wired video and audio, started with `ip` only."""
     with ws.Run(ctx.api, ctx.address) as run:
-        wired_video = run.video(wifi=False, **options)
+        wired_video = run.video(wifi=False)
         wired_audio = run.audio(wifi=False)
         trackers = wired_trackers(run.receivers)
         if with_wifi:
@@ -442,11 +427,6 @@ def case_wired(ctx: Context, wifi_skip: str) -> None:
                and alone["audio source ports"] == [ws.AUDIO_SOURCE_PORT],
                f"source ports {alone['video source ports']}, {alone['audio source ports']}")
         expect(alone["fps"] >= 0.8 * ws.VIC_HZ[ctx.standard], f"wired video at {alone['fps']:.1f} fps")
-    with check(f"{ctx.standard}: wired streams with interface=ethernet are the same"):
-        explicit = wired_only(ctx, "interface=ethernet", {"interface": "ethernet"})
-        expect({k: v for k, v in explicit.items() if k != "fps"}
-               == {k: v for k, v in alone.items() if k != "fps"},
-               f"interface=ethernet changed the wired streams: {explicit} against {alone}")
     if wifi_skip:
         check_start(f"{ctx.standard}: wired streams while Wi-Fi streams run")
         check_skip(wifi_skip)
@@ -475,11 +455,11 @@ def case_wired(ctx: Context, wifi_skip: str) -> None:
             sock_sink.tap = tracker.note_packet
             udp = sr.UdpReceiver(sock_sink, group=run.group, name="debug").start()
             try:
-                code, text = ws.start_stream(ctx.api, "debug", f"{run.group}:{udp.port}")
+                code, text = ws.call_stream(ctx.api, "debug", "start", ip=f"{run.group}:{udp.port}")
                 expect(code == 200, f"debug:start answered HTTP {code}: {text[:120]}")
                 collect(1.5)
             finally:
-                teardown_step("stop debug", lambda: ws.stop_stream(ctx.api, "debug"))
+                teardown_step("stop debug", lambda: ws.stop_stream(ctx.api, "debug", wifi=False))
                 udp.stop()
             snap = tracker.snapshot()
             expect(snap.packets_received > 0 and not (snap.size_errors or snap.header_errors
@@ -490,14 +470,13 @@ def case_wired(ctx: Context, wifi_skip: str) -> None:
 # ------------------------------------------------------------------ options --
 
 
-def refused(ctx: Context, stream: str, address: str, **params: object) -> None:
-    """The start has to answer a 4xx; a start that works is stopped again."""
-    code, text = ws.start_stream(ctx.api, stream, address, **params)
-    try:
-        detail(f"{stream}:start {params} -> HTTP {code} {' '.join(text.split())[:80]}")
-        expect(400 <= code < 500, f"{stream}:start {params} answered HTTP {code}, expected a 4xx")
-    finally:
-        teardown_step(f"stop {stream}", lambda: ws.stop_stream(ctx.api, stream))
+def refused(ctx: Context, stream: str, command: str, address: str, **params: object) -> None:
+    """The start has to answer 400; a start that works is stopped again."""
+    code, text = ws.call_stream(ctx.api, stream, command, ip=address, **params)
+    detail(f"{stream}:{command} {params} -> HTTP {code} {' '.join(text.split())[:80]}")
+    if code == 200:
+        teardown_step(f"stop {stream}", lambda: ws.stop_stream(ctx.api, stream, command == "start_wifi"))
+    expect(code == 400, f"{stream}:{command} {params} answered HTTP {code}, expected 400")
 
 
 def arrivals(receivers: dict[str, object], seconds: float) -> dict[str, int]:
@@ -508,7 +487,7 @@ def arrivals(receivers: dict[str, object], seconds: float) -> dict[str, int]:
 
 
 def case_selective_stop(ctx: Context) -> None:
-    """`:stop?interface=` stops one interface of a stream and leaves the other running."""
+    """`stop` and `stop_wifi` each stop their own stream and leave the other running."""
     for stream in ("video", "audio"):
         for first, second in (("wifi", "ethernet"), ("ethernet", "wifi")):
             with check(f"stopping {stream} on {first} leaves {stream} on {second} running"), \
@@ -522,48 +501,34 @@ def case_selective_stop(ctx: Context) -> None:
                 collect(SETTLE_SECONDS)
                 running = arrivals(every, 0.5)
                 expect(all(running.values()), f"before the stop, packets arrived as {running}")
-                code, text = ws.stop_interface(ctx.api, stream, first)
-                expect(code == 200, f"{stream}:stop?interface={first} answered HTTP {code}: {text[:100]}")
+                ws.stop_stream(ctx.api, stream, first == "wifi")
                 collect(0.5)
                 after = arrivals(every, 1.0)
                 expect(after[f"{stream} {first}"] == 0,
                        f"{stream} on {first} kept arriving after its stop: {after}")
                 expect(all(count > 0 for name, count in after.items() if name != f"{stream} {first}"),
                        f"another stream stopped with {stream} on {first}: {after}")
-                code, text = ws.stop_interface(ctx.api, stream, second)
-                expect(code == 200, f"{stream}:stop?interface={second} answered HTTP {code}: {text[:100]}")
+                ws.stop_stream(ctx.api, stream, second == "wifi")
                 collect(0.5)
                 last = arrivals(this, 1.0)
                 expect(not any(last.values()), f"{stream} kept arriving after both stops: {last}")
-    with check("an unknown interface on stop is refused and stops nothing"), \
-            ws.Run(ctx.api, ctx.address) as run:
-        wired_video, wired_audio, wifi_video, wifi_audio = start_both(ctx, run)
-        every = {"wired video": wired_video, "wired audio": wired_audio,
-                 "Wi-Fi video": wifi_video, "Wi-Fi audio": wifi_audio}
-        collect(SETTLE_SECONDS)
-        for stream in ("video", "audio"):
-            code, text = ws.stop_interface(ctx.api, stream, "bluetooth")
-            detail(f"{stream}:stop?interface=bluetooth -> HTTP {code} {' '.join(text.split())[:80]}")
-            expect(code == 400, f"{stream}:stop?interface=bluetooth answered HTTP {code}, expected 400")
-        running = arrivals(every, 1.0)
-        expect(all(running.values()), f"a refused stop stopped a stream: {running}")
 
 
 def case_options(ctx: Context) -> None:
     case_selective_stop(ctx)
     with check("a Wi-Fi stream refuses a multicast group"):
-        refused(ctx, "video", f"{ctx.api.target.video_group}:11000", interface="wifi")
-    with check("an unknown interface is refused"):
-        refused(ctx, "audio", f"{ctx.address}:11001", interface="bluetooth")
-    with check("the debug stream has no Wi-Fi interface"):
-        refused(ctx, "debug", f"{ctx.address}:11002", interface="wifi")
+        refused(ctx, "video", "start_wifi", f"{ctx.api.target.video_group}:11000")
+    with check("the debug stream has no Wi-Fi calls"):
+        refused(ctx, "debug", "start_wifi", f"{ctx.address}:11002")
+        code, text = ws.call_stream(ctx.api, "debug", "stop_wifi")
+        expect(code == 400, f"debug:stop_wifi answered HTTP {code}, expected 400: {text[:100]}")
     with check("an option of the other stream, or of Wi-Fi on the wire, is refused"):
         video, audio = f"{ctx.address}:11000", f"{ctx.address}:11001"
-        refused(ctx, "video", video, interface="wifi", encoding="mulaw")
-        refused(ctx, "video", video, interface="wifi", rate=24000)
-        refused(ctx, "audio", audio, interface="wifi", encoding="raw")
-        refused(ctx, "audio", audio, interface="wifi", interval=2)
-        refused(ctx, "video", video, encoding="packbits")
+        refused(ctx, "video", "start_wifi", video, encoding="mulaw")
+        refused(ctx, "video", "start_wifi", video, sample_rate=24000)
+        refused(ctx, "audio", "start_wifi", audio, encoding="raw")
+        refused(ctx, "audio", "start_wifi", audio, frame_interval=2)
+        refused(ctx, "video", "start", video, encoding="packbits")
     with check("a Wi-Fi stream is retargeted by a second start and stops on request"), \
             ws.Run(ctx.api, ctx.address) as run:
         first = run.audio(name="first")

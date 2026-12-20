@@ -9,10 +9,13 @@
 #define STREAM_MODE_RAW             0x0400  // Wi-Fi video: packets of the wired stream instead of PackBits
 #define STREAM_MODE_FULL_RATE       0x0800  // Wi-Fi audio: 48 kHz instead of 24 kHz
 #define STREAM_MODE_MULAW           0x1000  // Wi-Fi audio: G.711 mu-law instead of 16 bit
-#define STREAM_MODE_ALL_INTERFACES  0x2000  // stop: the stream on the wire and on Wi-Fi
 #define STREAM_MODE_INTERVAL_SHIFT  16      // Wi-Fi video: at most one frame in N, N in bits 16 to 23
-#define STREAM_MODE_INTERVAL(mode)  ((((mode) >> STREAM_MODE_INTERVAL_SHIFT) & 0xFF) ? \
-                                     (((mode) >> STREAM_MODE_INTERVAL_SHIFT) & 0xFF) : 1)
+
+static inline int stream_mode_interval(int mode)
+{
+    const int interval = (mode >> STREAM_MODE_INTERVAL_SHIFT) & 0xFF;
+    return interval ? interval : 1;
+}
 
 #define STREAM_ID_VIDEO 0
 #define STREAM_ID_AUDIO 1
@@ -20,14 +23,16 @@
 
 // Checks the query options of a stream start and folds them into a mode. An option that
 // was not given is NULL. Returns NULL when the options are valid, otherwise the error text.
-const char *stream_start_mode(int streamID, const char *interface, const char *palette, const char *encoding,
-                              const char *interval, const char *rate, int *mode);
-
-// The same for a stop. Without an interface, the stream stops on every interface.
-const char *stream_stop_mode(int streamID, const char *interface, int *mode);
+const char *stream_start_mode(int streamID, const char *palette, int *mode);
+const char *stream_start_wifi_mode(int streamID, const char *palette, const char *encoding,
+                                   const char *frame_interval, const char *sample_rate, int *mode);
 
 // The ARP target, or zero if the destination needs a gateway and none is configured.
 uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3]);
+
+// False for a multicast group, and for the broadcast address of all networks or of the
+// subnet in `ip`, which holds the address, the netmask and the gateway.
+bool stream_single_host(uint32_t dest_ip, const uint32_t ip[3]);
 
 // The 42 byte Ethernet, IP and UDP header of stream `id`, with a payload length of 0. The
 // hardware adds the length of each packet to both length fields and to the IP checksum.

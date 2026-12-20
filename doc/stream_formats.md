@@ -1,7 +1,7 @@
 # Stream formats
 
 The packets of the video and audio streams of the Ultimate 64, the Elite II and the C64 Ultimate. The REST API
-(`PUT /v1/streams/{stream}:start`) starts and stops them.
+starts and stops them, with `start` and `stop` over Ethernet and with `start_wifi` and `stop_wifi` over WiFi.
 
 Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first. The packet number counts
 up by one and wraps after 65535. A gap means that packets were lost. They are not sent again. A WiFi stream starts at
@@ -10,7 +10,7 @@ packet number 0, also when a change between PAL and NTSC restarts it.
 | Stream | Default port | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
 | Video | 11000 | not encoded | PackBits, or not encoded with `encoding=raw` |
-| Audio | 11001 | 48 kHz, stereo, 16 bit | 24 or 48 kHz (`rate`), mono, 16 bit, or mu-law with `encoding=mulaw` |
+| Audio | 11001 | 48 kHz, stereo, 16 bit | 24 or 48 kHz (`sample_rate`), mono, 16 bit, or mu-law with `encoding=mulaw` |
 
 ## Video
 
@@ -22,7 +22,7 @@ The same header is used over Ethernet and WiFi.
 | 2-3 | Frame number. A step of more than one means that frames were skipped. |
 | 4-5 | Bits 0-14: number of the first line in this packet, from 0. Bit 15: last packet of the frame. |
 | 6-7 | Pixels per line: 384 |
-| 8 | Lines in this packet: 4 when not encoded, 1 to 255 with PackBits. 0 is possible in the last packet of a frame. |
+| 8 | Lines in this packet: 4 when not encoded, 1 to 255 with PackBits. 0 in a last packet that only ends the frame. |
 | 9 | Bits per pixel: 4 |
 | 10-11 | Encoding: 0 for none, 1 for PackBits |
 | from 12 | The lines from top to bottom |
@@ -32,6 +32,10 @@ one in the low nibble. A pixel is a VIC colour number from 0 to 15.
 
 A packet holds whole lines and can be decoded without any other packet. When a packet is lost, a receiver can keep the
 old content of its lines. When the last packet of a frame is lost, the next frame number shows that the frame has ended.
+
+A WiFi frame can end early, when the device could not store all of its lines in time. The last packet then comes before
+line 271 in PAL or 239 in NTSC, with the last lines that were stored or with 0 lines. A receiver keeps the old content
+of the lines that are missing.
 
 ### PackBits
 

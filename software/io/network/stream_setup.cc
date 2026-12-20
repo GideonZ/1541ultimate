@@ -1,18 +1,5 @@
 #include "stream_setup.h"
 #include <string.h>
-#include <strings.h>
-
-// Returns 1 for "ethernet", 2 for "wifi", 0 for anything else; NULL is ethernet.
-static int parse_interface(const char *interface)
-{
-    if (!interface || (strcasecmp(interface, "ethernet") == 0)) {
-        return 1;
-    }
-    if (strcasecmp(interface, "wifi") == 0) {
-        return 2;
-    }
-    return 0;
-}
 
 static bool parse_interval(const char *text, int *value)
 {
@@ -33,87 +20,78 @@ static bool parse_interval(const char *text, int *value)
     return true;
 }
 
-const char *stream_start_mode(int streamID, const char *interface, const char *palette, const char *encoding,
-                              const char *interval, const char *rate, int *mode)
+const char *stream_start_mode(int streamID, const char *palette, int *mode)
 {
-    int m = streamID;
-
-    const bool paletteRequested = palette && (strcmp(palette, "1") == 0);
-    if (palette && ((streamID != STREAM_ID_VIDEO) || ((strcmp(palette, "0") != 0) && !paletteRequested))) {
+    *mode = streamID;
+    if (!palette) {
+        return NULL;
+    }
+    const bool requested = (strcmp(palette, "1") == 0);
+    if ((streamID != STREAM_ID_VIDEO) || (!requested && (strcmp(palette, "0") != 0))) {
         return "Palette must be 0 or 1 and is only valid for the video stream";
     }
-    if (paletteRequested) {
-        m |= STREAM_MODE_PALETTE;
+    if (requested) {
+        *mode |= STREAM_MODE_PALETTE;
     }
-
-    const int intf = parse_interface(interface);
-    if (!intf) {
-        return "Interface must be ethernet or wifi";
-    }
-    const bool wifi = (intf == 2);
-    if (wifi && (streamID == STREAM_ID_DEBUG)) {
-        return "The debug stream is sent over Ethernet only";
-    }
-    if (wifi) {
-        m |= STREAM_MODE_WIFI;
-    }
-
-    if ((encoding || interval || rate) && !wifi) {
-        return "Encoding, interval and rate are only valid with interface=wifi";
-    }
-    const bool video = (streamID == STREAM_ID_VIDEO);
-    if (encoding) {
-        if (strcasecmp(encoding, video ? "raw" : "mulaw") == 0) {
-            m |= video ? STREAM_MODE_RAW : STREAM_MODE_MULAW;
-        } else if (strcasecmp(encoding, video ? "packbits" : "pcm") != 0) {
-            return video ? "Encoding must be packbits or raw for video" : "Encoding must be pcm or mulaw for audio";
-        }
-    }
-    if (interval) {
-        int n;
-        if (!video) {
-            return "Interval is only valid for the video stream";
-        }
-        if (!parse_interval(interval, &n)) {
-            return "Interval must be a whole number from 1 to 255";
-        }
-        m |= (n << STREAM_MODE_INTERVAL_SHIFT);
-    }
-    if (rate) {
-        if (video) {
-            return "Rate is only valid for the audio stream";
-        }
-        if (strcmp(rate, "48000") == 0) {
-            m |= STREAM_MODE_FULL_RATE;
-        } else if (strcmp(rate, "24000") != 0) {
-            return "Rate must be 24000 or 48000";
-        }
-    }
-
-    *mode = m;
     return NULL;
 }
 
-const char *stream_stop_mode(int streamID, const char *interface, int *mode)
+const char *stream_start_wifi_mode(int streamID, const char *palette, const char *encoding,
+                                   const char *frame_interval, const char *sample_rate, int *mode)
 {
-    if (!interface) {
-        *mode = streamID | STREAM_MODE_ALL_INTERFACES;
-        return NULL;
-    }
-    const int intf = parse_interface(interface);
-    if (!intf) {
-        return "Interface must be ethernet or wifi";
-    }
-    if ((intf == 2) && (streamID == STREAM_ID_DEBUG)) {
+    if (streamID == STREAM_ID_DEBUG) {
         return "The debug stream is sent over Ethernet only";
     }
-    *mode = streamID | ((intf == 2) ? STREAM_MODE_WIFI : 0);
+    const char *error = stream_start_mode(streamID, palette, mode);
+    if (error) {
+        return error;
+    }
+    const bool video = (streamID == STREAM_ID_VIDEO);
+    int m = *mode | STREAM_MODE_WIFI;
+    if (encoding) {
+        if (strcmp(encoding, video ? "raw" : "mulaw") == 0) {
+            m |= video ? STREAM_MODE_RAW : STREAM_MODE_MULAW;
+        } else if (strcmp(encoding, video ? "packbits" : "pcm") != 0) {
+            return video ? "Encoding must be packbits or raw for video" : "Encoding must be pcm or mulaw for audio";
+        }
+    }
+    if (frame_interval) {
+        int n;
+        if (!video) {
+            return "Frame_interval is only valid for the video stream";
+        }
+        if (!parse_interval(frame_interval, &n)) {
+            return "Frame_interval must be a whole number from 1 to 255";
+        }
+        m |= (n << STREAM_MODE_INTERVAL_SHIFT);
+    }
+    if (sample_rate) {
+        if (video) {
+            return "Sample_rate is only valid for the audio stream";
+        }
+        if (strcmp(sample_rate, "48000") == 0) {
+            m |= STREAM_MODE_FULL_RATE;
+        } else if (strcmp(sample_rate, "24000") != 0) {
+            return "Sample_rate must be 24000 or 48000";
+        }
+    }
+    *mode = m;
     return NULL;
 }
 
 uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3])
 {
     return ((dest_ip & ip[1]) == (ip[0] & ip[1])) ? dest_ip : ip[2];
+}
+
+bool stream_single_host(uint32_t dest_ip, const uint32_t ip[3])
+{
+    if (((dest_ip & 0x000000F0) == 0x000000E0) || (dest_ip == 0xFFFFFFFF)) {
+        return false;
+    }
+    const uint32_t host_bits = ~ip[1];
+    // A subnet with one host bit or none has no broadcast address.
+    return !(host_bits & (host_bits - 1)) || ((dest_ip ^ ip[0]) & ip[1]) || ((dest_ip & host_bits) != host_bits);
 }
 
 void stream_udp_header(uint8_t header[42], int id, const uint8_t src_mac[6], uint32_t src_ip,

@@ -85,6 +85,10 @@ WIFI_AUDIO_PACKET_SIZES = (WIFI_AUDIO_HEADER_BYTES + WIFI_AUDIO_PCM_BYTES,
 COUNTER_MODULUS = 0x10000
 COUNTER_HALF = 0x8000
 
+# After a pause the packets that the sender still held arrive first, then the first number after the
+# lost ones. A loss counted later than this after a pause has another cause.
+LOSS_AFTER_PAUSE_S = 1.0
+
 # Frames that may be part-assembled at once. A frame whose last packet was lost
 # never completes, so older ones are retired as partial when this is exceeded.
 FRAMES_IN_FLIGHT = 4
@@ -633,6 +637,8 @@ class AudioStats:
     peak: int = 0
     max_interarrival_s: float = 0.0
     late_packets: int = 0          # arrivals later than `late_after_s` after the one before
+    paused_s: float = 0.0          # sum of those waits
+    unexplained_missing: int = 0   # missing packets that did not follow such a wait
     formats: Counter = field(default_factory=Counter)
     packet_sizes: Counter = field(default_factory=Counter)
     senders: set = field(default_factory=set)
@@ -671,6 +677,7 @@ class AudioReceiver:
         self._lock = threading.Lock()
         self._stats = AudioStats()
         self._last_at: float | None = None
+        self._resumed_at: float | None = None  # when the last pause ended
         self._measurement_start: float | None = None
         self._window_gap = 0.0
         self._keep = keep_samples
@@ -699,7 +706,7 @@ class AudioReceiver:
                 if len(stats.errors) < MAX_ERROR_TEXTS:
                     stats.errors.append(str(exc))
                 return
-            stats.sequence.note(packet.number)
+            skipped = stats.sequence.note(packet.number)
             stats.formats[packet.format] += 1
             self.rate_hz = packet.rate_hz
             self.mulaw = packet.mulaw
@@ -709,6 +716,10 @@ class AudioReceiver:
                 self._window_gap = max(self._window_gap, gap)
                 if gap > self.late_after_s:
                     stats.late_packets += 1
+                    stats.paused_s += gap
+                    self._resumed_at = now
+            if skipped and (self._resumed_at is None or now - self._resumed_at > LOSS_AFTER_PAUSE_S):
+                stats.unexplained_missing += skipped
             self._last_at = now
             stats.samples += len(packet.samples)
             stats.sum_squares += float(sum(value * value for value in packet.samples))
@@ -719,7 +730,7 @@ class AudioReceiver:
     def begin_measurement(self) -> float:
         with self._lock:
             self._stats = AudioStats()
-            self._last_at = None
+            self._last_at = self._resumed_at = None
             self._window_gap = 0.0
             self._measurement_start = time.monotonic()
             return self._measurement_start

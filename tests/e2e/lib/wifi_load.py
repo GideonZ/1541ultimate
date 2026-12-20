@@ -116,7 +116,9 @@ class Window:
     seconds: float
     fps: float = 0.0
     audio_missing: int = 0
+    audio_unexplained: int = 0
     audio_packets: int = 0
+    paused_s: float = 0.0
     longest_audio_wait_s: float = 0.0
     longest_frame_gap_s: float = 0.0
 
@@ -124,6 +126,11 @@ class Window:
     def stall_s(self) -> float:
         """Longest pause of the reception. Audio has the shorter packet interval, so it decides when it runs."""
         return self.longest_audio_wait_s if self.audio_packets else self.longest_frame_gap_s
+
+    @property
+    def running_fps(self) -> float:
+        """The frame rate of the time without pauses."""
+        return self.fps * self.seconds / max(self.seconds - self.paused_s, 0.1)
 
 
 @dataclass
@@ -136,16 +143,14 @@ class Timeline:
     windows: list[Window] = field(default_factory=list)
     _mark: float = field(default_factory=time.monotonic)
     _frames: int = 0
-    _missing: int = 0
-    _packets: int = 0
+    _audio: sr.AudioStats = field(default_factory=sr.AudioStats)
 
     def __post_init__(self) -> None:
         if self.video:
             self._frames = self.video.snapshot().frames_complete
             self.video.pop_window_gap()
         if self.audio:
-            stats = self.audio.snapshot()
-            self._missing, self._packets = stats.sequence.missing, stats.datagrams
+            self._audio = self.audio.snapshot()
             self.audio.pop_window_gap()
 
     def tick(self, now: float | None = None) -> Window | None:
@@ -159,28 +164,26 @@ class Timeline:
             window.longest_frame_gap_s = self.video.pop_window_gap()
             self._frames = frames
         if self.audio:
-            stats = self.audio.snapshot()
-            window.audio_missing = stats.sequence.missing - self._missing
-            window.audio_packets = stats.datagrams - self._packets
+            stats, last = self.audio.snapshot(), self._audio
+            window.audio_missing = stats.sequence.missing - last.sequence.missing
+            window.audio_unexplained = stats.unexplained_missing - last.unexplained_missing
+            window.audio_packets = stats.datagrams - last.datagrams
+            window.paused_s = stats.paused_s - last.paused_s
             window.longest_audio_wait_s = self.audio.pop_window_gap()
-            self._missing, self._packets = stats.sequence.missing, stats.datagrams
+            self._audio = stats
         self._mark = now
         self.windows.append(window)
         return window
 
     def worst(self) -> dict:
-        """The worst figures of all windows, and of the calm ones: no radio stall in them or beside them.
-
-        The packets that the module still holds arrive before the gap, so a loss can be counted one window later.
-        """
+        """The worst figures of all windows."""
         windows = self.windows
-        stalled = {i for i, w in enumerate(windows) if w.stall_s > RADIO_STALL_S}
-        calm = [w for i, w in enumerate(windows) if not stalled & {i - 1, i, i + 1}]
         return {"windows": len(windows),
-                "stalled_windows": len(stalled),
+                "stalled_windows": sum(w.stall_s > RADIO_STALL_S for w in windows),
                 "longest_stall_s": max((w.stall_s for w in windows), default=0.0),
-                "calm_min_fps": min((w.fps for w in calm), default=0.0),
-                "calm_audio_missing": sum(w.audio_missing for w in calm),
+                "min_running_fps": min((w.running_fps for w in windows), default=0.0),
+                "audio_missing": sum(w.audio_missing for w in windows),
+                "unexplained_audio_missing": sum(w.audio_unexplained for w in windows),
                 "min_fps": min((w.fps for w in windows), default=0.0),
                 "max_audio_missing": max((w.audio_missing for w in windows), default=0),
                 "longest_audio_wait_s": max((w.longest_audio_wait_s for w in windows), default=0.0),
@@ -189,8 +192,9 @@ class Timeline:
 
 def stall_fault(timeline: dict) -> str | None:
     """What is wrong with a run apart from short radio stalls: lost audio without a stall, or too many or too long stalls."""
-    if timeline["calm_audio_missing"]:
-        return f"{timeline['calm_audio_missing']} audio packets missing without a radio stall"
+    if timeline["unexplained_audio_missing"]:
+        return (f"{timeline['unexplained_audio_missing']} of {timeline['audio_missing']} missing audio packets "
+                f"did not follow a radio stall")
     if timeline["longest_stall_s"] > MAX_STALL_S:
         return f"no packet for {timeline['longest_stall_s'] * 1000:.0f} ms"
     if timeline["stalled_windows"] > MAX_STALLED_SHARE * timeline["windows"]:

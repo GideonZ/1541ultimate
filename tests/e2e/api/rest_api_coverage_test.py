@@ -123,6 +123,10 @@ EXCLUDED: dict[Key, str] = {
 # Operations whose happy path belongs to another suite, named so that "no happy
 # case here" is a decision rather than an omission.
 HAPPY_ELSEWHERE: dict[Key, str] = {
+    ("GET", "/v1/machine:screenshot"): "screenshot",
+    ("PUT", "/v1/streams/video:start_wifi"): "wifi-stream-options",
+    ("PUT", "/v1/streams/audio:start_wifi"): "wifi-stream-options",
+    ("PUT", "/v1/streams/{stream}:stop_wifi"): "wifi-stream-options",
     ("PUT", "/v1/files/{path}:create_d64"): "create-disk-image",
     ("PUT", "/v1/files/{path}:create_d71"): "create-disk-image",
     ("PUT", "/v1/files/{path}:create_d81"): "create-disk-image",
@@ -180,6 +184,8 @@ for _action in ("mount", "load_rom"):
     HANDLER_PATHS[("POST", "drives", _action)] = [f"/v1/drives/{{drive}}:{_action}"]
 for _action in ("start", "stop"):
     HANDLER_PATHS[("PUT", "streams", _action)] = [f"/v1/streams/{{stream}}:{_action}"]
+HANDLER_PATHS[("PUT", "streams", "start_wifi")] = ["/v1/streams/video:start_wifi", "/v1/streams/audio:start_wifi"]
+HANDLER_PATHS[("PUT", "streams", "stop_wifi")] = ["/v1/streams/{stream}:stop_wifi"]
 
 
 class Skip(Exception):
@@ -904,6 +910,16 @@ def _streams_cases() -> list[Case]:
                     lambda: ctx.api.streams.stop("no-such-stream"))
     case(("PUT", "/v1/streams/{stream}:stop"), "refuses an unknown stream",
          "negative", _stream_stop_unknown)
+
+    def refusal(method: str, template: str, name: str, path: str, **params: object) -> None:
+        case((method, template), name, "negative",
+             lambda ctx: ctx.refuse_status(method, path, params=params or None, allow=(400, 404, 501)))
+
+    for stream in ("video", "audio"):
+        path = f"/v1/streams/{stream}:start_wifi"
+        refusal("PUT", path, "refuses an unknown encoding", path, ip="127.0.0.1", encoding="no-such-encoding")
+    refusal("PUT", "/v1/streams/{stream}:stop_wifi", "refuses an unknown stream", "/v1/streams/no-such-stream:stop_wifi")
+    refusal("GET", "/v1/machine:screenshot", "refuses an unknown format", "/v1/machine:screenshot", format="no-such-format")
 
     return c
 

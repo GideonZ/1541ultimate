@@ -536,8 +536,8 @@ SUITES: Sequence[Suite] = (
     # Needs no device: the Wi-Fi and wired stream receivers (PackBits, mu-law, palette packets, loss
     # counting, screenshot decoding) against synthetic packets, each property also against a defective variant.
     Suite("e2e", "stream-receiver", "tests/lib/stream_receiver_test.py", "", profile=profiles.SMOKE),
-    # The wifi-stream-* and screenshot* suites skip, never pass, on a device whose firmware refuses
-    # interface=wifi or answers it with wired-format packets. Each runs on PAL and NTSC where the device switches.
+    # The wifi-stream-* and screenshot* suites skip, never pass, on a device without Wi-Fi streams or screenshots.
+    # Each runs on PAL and NTSC where the device switches.
     # Wi-Fi audio alone at 24 and 48 kHz, 16 bit and mu-law: no packet missing, the tone ladder at the right pitch.
     Suite("e2e", "wifi-stream-audio", "tests/e2e/av/wifi_stream_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --case audio"),

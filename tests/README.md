@@ -463,16 +463,16 @@ with the reason printed, when any of that is missing.
 
 ## Wi-Fi streams and screenshots
 
-`wifi-stream-*` and `screenshot*` start the video and audio streams with `interface=wifi` and
+`wifi-stream-*` and `screenshot*` start the video and audio streams with `start_wifi` and
 receive them on this host over UDP, so the device has to reach this host over Wi-Fi. `--receiver
 ADDRESS` names this host as the device sees it; without it the address of the interface that
 routes to the device is used. Each case runs the pictures from `tests/e2e/av/wifi_fixture.asm`
 (colour bars, a picture that is one colour per frame, and random pixels) on PAL and
 on NTSC where `System Mode` can be switched, and puts the setting back.
 
-A suite skips, and never passes, when the first `interface=wifi` start is answered with 501 (the
-gateware has no Wi-Fi stream block), 503 (the Wi-Fi link is down or has no address) or a 4xx that names an unknown parameter,
-or when the packets arrive in the wired format. The skip names the reason. A 501 or 503 later in
+A suite skips, and never passes, when the first `start_wifi` is answered with 501 (the
+gateware has no Wi-Fi stream block), 503 (the Wi-Fi link is down or has no address) or a 404 without an error text (the
+firmware has no such call). The skip names the reason. A 501 or 503 later in
 a run is a failure. `wifi-stream-wired` runs its wired checks on such a device and skips only the
 check that needs Wi-Fi streams; the screenshot suites skip when `machine:screenshot` answers 501.
 A frame that the device ended early is counted apart from malformed
@@ -480,8 +480,8 @@ packets and is reported by the acceptance and soak runs. `stream-receiver` runs 
 `tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants.
 
 Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of
-more than 100 ms a radio stall. Lost audio without a stall fails the run, and so do a stall of more than 1 s and stalls in more
-than 10% of the 10 s windows. The soak run limits the total loss and fails on a pause of more than 1 s.
+more than 100 ms a radio stall. Audio lost at any other time than the second after a stall fails the run, and so do a stall
+of more than 1 s and stalls in more than 10% of the 10 s windows. The soak run limits the total loss and fails on a pause of more than 1 s.
 
 The acceptance and soak suites are manual and write a JSON summary of the measured figures, to
 `--summary` or to a file in the temporary directory:

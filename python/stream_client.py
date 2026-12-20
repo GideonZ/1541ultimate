@@ -5,6 +5,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import os
 from pathlib import Path
 import select
 import signal
@@ -156,6 +157,7 @@ class Client:
     def reset(self, interface):
         self.interface, self.video = interface, Video()
         self.stats = {kind: Stats() for kind in ("video", "audio")}
+        self.senders = {}
         self.frame, self.audio = None, deque(maxlen=40)
         self.report, self.frames = b"", 0
         self.since = self.last_packet = time.monotonic()
@@ -163,13 +165,7 @@ class Client:
     def stop(self):
         for kind, interface in list(self.started):
             try:
-                try:
-                    api(self.args, "streams/" + kind + ":stop", "PUT", interface=interface)
-                except HTTPError as exc:
-                    # Firmware without Wi-Fi streams does not know the option.
-                    if exc.code != 400 or interface == "wifi":
-                        raise
-                    api(self.args, "streams/" + kind + ":stop", "PUT")
+                api(self.args, "streams/" + kind + (":stop_wifi" if interface == "wifi" else ":stop"), "PUT")
                 self.started.remove((kind, interface))
             except (OSError, http.client.HTTPException) as exc:
                 print("Stop failed:", exc)
@@ -191,14 +187,14 @@ class Client:
                 for sock, kind in self.sockets.items():
                     options = {"palette": 1} if kind == "video" else {}
                     if interface == "wifi":
-                        options["interface"] = interface
-                        for name in ("interval", "video_encoding") if kind == "video" else ("rate", "audio_encoding"):
-                            if getattr(self.args, name) is not None:
-                                options[name.split("_")[-1]] = getattr(self.args, name)
+                        for name in ("frame_interval",) if kind == "video" else ("sample_rate",):
+                            options[name] = getattr(self.args, name)
+                        options["encoding"] = getattr(self.args, kind + "_encoding")
+                        options = {name: value for name, value in options.items() if value is not None}
                     # Recorded before the request so a lost reply still gets a stop.
                     self.started.add((kind, interface))
                     try:
-                        api(self.args, "streams/" + kind + ":start", "PUT",
+                        api(self.args, "streams/" + kind + (":start_wifi" if interface == "wifi" else ":start"), "PUT",
                             ip="{}:{}".format(self.ip, sock.getsockname()[1]), **options)
                     except HTTPError:
                         self.started.discard((kind, interface))
@@ -211,8 +207,12 @@ class Client:
         with self.lock:
             for sock in ready:
                 try:
-                    data = sock.recv(65535)
+                    data, (sender, _) = sock.recvfrom(65535)
                     kind = self.sockets[sock]
+                    # The device sends from the address of the interface, which can differ from `host`,
+                    # so a stream belongs to the first host that sent it.
+                    if self.senders.setdefault(kind, sender) != sender:
+                        continue
                     if kind == "video":
                         name, frame = self.video.feed(data)
                         if name == "palette":
@@ -362,14 +362,15 @@ def main():
     p.add_argument("--interface", choices=("ethernet", "wifi"), default="ethernet")
     p.add_argument("--video-encoding", choices=("packbits", "raw"))
     p.add_argument("--audio-encoding", choices=("pcm", "mulaw"))
-    p.add_argument("--interval", type=int, choices=range(1, 256), metavar="N")
-    p.add_argument("--rate", type=int, choices=(24000, 48000))
+    p.add_argument("--frame-interval", type=int, choices=range(1, 256), metavar="N")
+    p.add_argument("--sample-rate", type=int, choices=(24000, 48000))
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
         p.add_argument("--" + kind + "-port", type=int, default=port)
     for flag in ("no-audio", "no-browser"):
         p.add_argument("--" + flag, action="store_true")
-    for flag in ("local-ip", "password", "screenshot"):
+    for flag in ("local-ip", "screenshot"):
         p.add_argument("--" + flag)
+    p.add_argument("--password", default=os.environ.get("U64_PASS"), help="default: the environment variable U64_PASS")
     args = p.parse_args()
     for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):

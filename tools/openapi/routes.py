@@ -19,6 +19,8 @@ DIRECTIVE_ARITY = {
     "PATH_PARAM_ENUM": 2,
     "PARAM": 5,
     "PARAM_ENUM": 2,
+    "PARAM_FOR": 6,
+    "PARAM_ENUM_FOR": 3,
     "BODY": 3,
     "RESPONSE": 5,
     "RESPONSE_EXAMPLE": 4,

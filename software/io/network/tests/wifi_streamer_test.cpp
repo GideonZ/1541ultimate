@@ -510,6 +510,15 @@ TEST(WifiStreamerTest, NtscFrameHasItsOwnLineCount)
     EXPECT_EQ(1, b.block.shot_requests);
     EXPECT_EQ((size_t)(WSTR_LINES_NTSC * WSTR_LINE_BYTES), shot.bytes.size());
 
+    // More than 240 lines from an NTSC machine are not its frame.
+    Bench d;
+    d.block.ntsc = true;
+    d.block.shot_lines = { WSTR_LINES_NTSC + 1, WSTR_LINES_PAL };
+    Shot tall;
+    ASSERT_EQ(WSTR_OK, d.streamer.screenshot(keep_shot, &tall));
+    EXPECT_EQ(3, d.block.shot_requests);
+    EXPECT_EQ(WSTR_LINES_NTSC, tall.lines);
+
     // 240 lines from a PAL machine are a short grab.
     Bench c;
     c.block.shot_lines = { WSTR_LINES_NTSC };

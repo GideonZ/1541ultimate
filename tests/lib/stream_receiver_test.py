@@ -10,6 +10,7 @@ that both versions pass measures nothing.
 """
 
 import contextlib
+import json
 import math
 import random
 import socket
@@ -620,10 +621,11 @@ def case_wifi_probe_errors():
         (503, "WiFi link is down or has no IP address", True),
         (503, "The WiFi stream hardware has not released its buffer yet", False),
         (404, "Network Host Resolve Error", False),
-        (400, "Function start does not have parameter interface", True),
+        (404, "", True),
         (400, "Invalid parameter", False),
     ):
-        with patched(ws, "start_stream", lambda *args, **kwargs: (code, reason)):
+        text = json.dumps({"errors": [reason]}) if reason else "<h1>Not Found</h1>"
+        with patched(ws, "call_stream", lambda *args, **kwargs: (code, text)):
             try:
                 ws.start_wifi(None, "audio", "192.0.2.1", probe=True)
             except ws.Unsupported:
@@ -882,28 +884,51 @@ def case_address_probe_is_not_a_packet():
 
 
 def case_radio_stalls() -> None:
-    def fault(*windows: tuple[float, int, float], count: int = 60) -> str | None:
-        """The verdict on `count` windows of 50 fps; each (longest wait in s, missing audio, fps) replaces one, from the tenth on."""
+    def losses(*events: tuple[str, float]) -> tuple[int, int]:
+        """Missing and unexplained packets of a stream of one packet every 8 ms with these events.
+
+        ("pause", s) holds the next packet back, ("lose", n) skips n numbers and ("run", s) sends for s seconds.
+        """
+        audio, now, number = sr.AudioReceiver("wifi"), 0.0, 0
+        for kind, value in (("run", 2.0), *events, ("run", 2.0)):
+            if kind == "pause":
+                now += value
+            elif kind == "lose":
+                number += int(value)
+            else:
+                for _ in range(round(value / 0.008)):
+                    audio.feed(struct.pack("<HBB", number, 4, 0) + bytes(384), now)
+                    now, number = now + 0.008, number + 1
+        stats = audio.snapshot()
+        return stats.sequence.missing, stats.unexplained_missing
+
+    expect(losses() == (0, 0), "a stream without loss")
+    expect(losses(("pause", 0.295), ("lose", 29)) == (29, 0), "a loss with the end of a stall is explained")
+    expect(losses(("pause", 0.295), ("run", 0.5), ("lose", 29)) == (29, 0),
+           "a loss after the packets that the module held is explained")
+    expect(losses(("pause", 0.295), ("run", 1.5), ("lose", 1)) == (1, 1), "a loss 1.5 s after a stall is not")
+    expect(losses(("lose", 1), ("run", 0.5), ("pause", 0.295)) == (1, 1), "a loss before a stall is not")
+    expect(losses(("pause", 0.08), ("lose", 1)) == (1, 1), "a loss with a short pause is not")
+
+    def fault(*windows: tuple[float, int, int, float], count: int = 60) -> str | None:
+        """The verdict on `count` windows; each (pause in s, missing, unexplained, fps) replaces one of 50 fps."""
         timeline = wl.Timeline(None, None)
-        made = [*windows, *[(0.05, 0, 50.0)] * (count - 10 - len(windows))]
-        for wait, missing, fps in [(0.05, 0, 50.0)] * 10 + made:
-            timeline.windows.append(wl.Window(0.0, 10.0, fps, missing, 1250, wait))
+        for wait, missing, unexplained, fps in [*windows, *[(0.05, 0, 0, 50.0)] * (count - len(windows))]:
+            timeline.windows.append(wl.Window(0.0, 10.0, fps, missing, unexplained, 1250,
+                                              wait if wait > wl.RADIO_STALL_S else 0.0, wait))
         worst = timeline.worst()
-        if worst["calm_min_fps"] < 49.0:
+        if worst["min_running_fps"] < 49.0:
             return "frame rate"
         return wl.stall_fault(worst)
 
-    calm = (0.05, 0, 50.0)
     expect(fault() is None, "a run without loss and stalls passes")
-    expect(fault((0.295, 29, 49.0)) is None, "a loss in a stall passes")
-    expect(fault((0.295, 0, 50.0), (0.05, 29, 49.0)) is None, "a loss counted in the window after the stall passes")
-    expect("without a radio stall" in (fault((0.09, 1, 50.0)) or ""), "one lost packet without a stall fails")
-    expect("without a radio stall" in (fault((0.295, 29, 49.0), calm, (0.05, 1, 50.0)) or ""),
-           "a loss two windows after a stall fails")
-    expect(fault((0.05, 0, 48.0)) == "frame rate", "a low frame rate without a stall fails")
-    expect("no packet for" in (fault((1.2, 150, 44.0)) or ""), "a stall of more than a second fails")
-    expect(fault(*[(0.2, 5, 49.5)] * 6) is None, "stalls in 10% of the windows pass")
-    expect("7 of 60" in (fault(*[(0.2, 5, 49.5)] * 7) or ""), "stalls in more than 10% of the windows fail")
+    expect(fault((0.295, 29, 0, 48.0)) is None, "a loss in a stall passes")
+    expect("1 of 30" in (fault((0.295, 30, 1, 48.0)) or ""), "an unexplained loss in a window with a stall fails")
+    expect(fault((0.05, 0, 0, 48.0)) == "frame rate", "a low frame rate without a stall fails")
+    expect(fault((0.295, 0, 0, 45.0)) == "frame rate", "a lower frame rate than the stall explains fails")
+    expect("no packet for" in (fault((1.2, 150, 0, 44.0)) or ""), "a stall of more than a second fails")
+    expect(fault(*[(0.2, 5, 0, 49.5)] * 6) is None, "stalls in 10% of the windows pass")
+    expect("7 of 60" in (fault(*[(0.2, 5, 0, 49.5)] * 7) or ""), "stalls in more than 10% of the windows fail")
 
 
 CASES = (

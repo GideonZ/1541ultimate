@@ -71,6 +71,9 @@ public:
                             : (code == 400) ? "Bad Request"
                             : (code == 403) ? "Forbidden"
                             : (code == 404) ? "Not Found"
+                            : (code == 500) ? "Internal Server Error"
+                            : (code == 501) ? "Not Implemented"
+                            : (code == 503) ? "Service Unavailable"
                                             : "Unknown";
         return reply;
     }
@@ -116,6 +119,7 @@ public:
         if (attachment) {
             hdr->format("HTTP/1.1 200 OK\r\n");
             hdr->format("Content-Type: %s\r\n", content_type);
+            hdr->format("Cache-Control: no-store\r\n"); // the next request reads the machine again
             const char *disposition = show ? "inline" : "attachment";
             const char *fn = attachment->getFileName();
             if (fn) {

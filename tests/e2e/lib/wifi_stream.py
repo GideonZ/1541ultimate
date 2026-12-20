@@ -7,12 +7,14 @@ pictures and tones that come back.
 
 The calls, as the firmware's REST API describes them:
 
-    PUT /v1/streams/video:start?ip=<host:port>&interface=wifi[&encoding=raw][&interval=N][&palette=1]
-    PUT /v1/streams/audio:start?ip=<host:port>&interface=wifi[&rate=48000][&encoding=mulaw]
-    PUT /v1/streams/<name>:stop[?interface=wifi|ethernet]
+    PUT /v1/streams/<name>:start?ip=<host:port>[&palette=1]
+    PUT /v1/streams/<name>:stop
+    PUT /v1/streams/video:start_wifi?ip=<host:port>[&encoding=raw][&frame_interval=N][&palette=1]
+    PUT /v1/streams/audio:start_wifi?ip=<host:port>[&sample_rate=48000][&encoding=mulaw]
+    PUT /v1/streams/<name>:stop_wifi
     GET /v1/machine:screenshot[?format=raw]
 
-`interface` defaults to ethernet. A Wi-Fi stream goes to one host, so these
+`start` and `stop` are the wired stream. A Wi-Fi stream goes to one host, so these
 suites send it unicast to this machine; a wired stream goes to a multicast group
 on a port of its own, as the other stream suites do.
 """
@@ -99,11 +101,9 @@ def receiver_address(api: UltimateApi, override: str | None = None) -> str:
 # ------------------------------------------------------------- start / stop --
 
 
-def start_stream(api: UltimateApi, stream: str, address: str,
-                 **params: object) -> tuple[int, str]:
-    """PUT streams:start without raising on an HTTP error: the answer and its text."""
-    code, _, body = api.rest.request("PUT", f"/v1/streams/{stream}:start",
-                                     params={"ip": address, **params},
+def call_stream(api: UltimateApi, stream: str, command: str, **params: object) -> tuple[int, str]:
+    """PUT streams:<command> without raising on an HTTP error: the answer and its text."""
+    code, _, body = api.rest.request("PUT", f"/v1/streams/{stream}:{command}", params=params or None,
                                      timeout=STREAM_TIMEOUT_SECONDS)
     return code, body.decode("utf-8", "replace")
 
@@ -114,33 +114,29 @@ def start_wifi(api: UltimateApi, stream: str, address: str, probe: bool = False,
 
     The first start of a run is the `probe`. Its answer says whether Wi-Fi streaming can be
     tested here: 501 is a device without the Wi-Fi block of the gateware, 503 a Wi-Fi link
-    that is down or has no address, and 4xx for a parameter the firmware does not have.
+    that is down or has no address, and 404 without an error text firmware without the call.
     Each is Unsupported, with the reason. The same answers to a later start are failures,
     because the probe has shown that the device can do it.
     """
-    code, text = start_stream(api, stream, address, interface="wifi", **params)
+    code, text = call_stream(api, stream, "start_wifi", ip=address, **params)
     reason = ' '.join(text.split())
     if probe and code == 501:
         raise Unsupported(f"the device has no Wi-Fi stream block (HTTP 501: {reason[:80]})")
     if probe and code == 503 and "wifi link is down or has no ip address" in reason.lower():
         raise Unsupported(f"the Wi-Fi link is down or has no address (HTTP 503: {reason[:80]}), "
                           f"so no Wi-Fi stream can be tested")
-    if probe and 400 <= code < 500 and "does not have parameter" in reason.lower():
-        raise Unsupported(f"{stream}:start with interface=wifi answered HTTP {code}: {reason[:120]}")
+    if probe and code == 404 and '"errors"' not in text:
+        raise Unsupported(f"the firmware has no {stream}:start_wifi (HTTP 404)")
     if code != 200:
-        raise Failure(f"{stream}:start with interface=wifi answered HTTP {code}: "
+        raise Failure(f"{stream}:start_wifi answered HTTP {code}: "
                       f"{' '.join(text.split())[:160]}")
 
 
-def stop_stream(api: UltimateApi, stream: str) -> None:
-    api.streams.stop(stream)
-
-
-def stop_interface(api: UltimateApi, stream: str, interface: str) -> tuple[int, str]:
-    """PUT streams:stop for one interface, without raising on an HTTP error: the answer and its text."""
-    code, _, body = api.rest.request("PUT", f"/v1/streams/{stream}:stop",
-                                     params={"interface": interface}, timeout=STREAM_TIMEOUT_SECONDS)
-    return code, body.decode("utf-8", "replace")
+def stop_stream(api: UltimateApi, stream: str, wifi: bool = True) -> None:
+    command = "stop_wifi" if wifi else "stop"
+    code, text = call_stream(api, stream, command)
+    if code != 200:
+        raise Failure(f"{stream}:{command} answered HTTP {code}: {' '.join(text.split())[:160]}")
 
 
 class Run:
@@ -155,7 +151,7 @@ class Run:
         self.api = api
         self.address = address
         self.group = group or api.target.video_group
-        self._started: list[str] = []
+        self._started: list[tuple[str, bool]] = []
         self._sockets: list[sr.UdpReceiver] = []
         self.receivers: dict[str, object] = {}
 
@@ -187,11 +183,11 @@ class Run:
         if wifi:
             start_wifi(self.api, stream, address, **options)
         else:
-            code, text = start_stream(self.api, stream, address, **options)
+            code, text = call_stream(self.api, stream, "start", ip=address, **options)
             if code != 200:
                 raise Failure(f"{stream}:start answered HTTP {code}: {' '.join(text.split())[:160]}")
-        if stream not in self._started:
-            self._started.append(stream)
+        if (stream, wifi) not in self._started:
+            self._started.append((stream, wifi))
 
     def restart_video(self, wifi: bool, **options: object) -> None:
         """Start the video stream again to the receiver it already has."""
@@ -200,12 +196,11 @@ class Run:
         self._start("video", f"{self.address if wifi else self.group}:{port}", wifi, options)
 
     def close(self) -> None:
-        for stream in ("audio", "video"):
-            if stream in self._started:
-                try:
-                    stop_stream(self.api, stream)
-                except Failure as exc:
-                    detail(f"stopping {stream}: {format_exception(exc)}")
+        for stream, wifi in sorted(self._started):  # audio first
+            try:
+                stop_stream(self.api, stream, wifi)
+            except Failure as exc:
+                detail(f"stopping {stream}: {format_exception(exc)}")
         self._started.clear()
         for udp in self._sockets:
             udp.stop()
@@ -233,12 +228,9 @@ _SUPPORT: dict[str, str] = {}
 def require_wifi(api: UltimateApi, address: str) -> None:
     """Raise Unsupported unless the device sends Wi-Fi audio packets.
 
-    A 501, a link-down 503 or a 4xx for an unknown parameter to the first `interface=wifi` start is a device that
-    cannot be tested for Wi-Fi streaming, and the reason is given. A 200 that
-    is followed by wired-format packets is a device that ignores the option, and
-    is reported the same way, so a build without the feature is never read as one
-    that passes. A 200 with no packets at all is a failure: the option exists and
-    the link or the block does not work.
+    A 501, a link-down 503 or a 404 without an error text to the first `start_wifi` is a device that
+    cannot be tested for Wi-Fi streaming, and the reason is given. A 200 with no packets
+    at all is a failure: the call exists and the link or the block does not work.
     """
     key = api.host
     if key in _SUPPORT:
@@ -256,7 +248,7 @@ def require_wifi(api: UltimateApi, address: str) -> None:
             wait_until(lambda: sink.snapshot().datagrams > 0, 4.0, "a first Wi-Fi audio packet")
         except Failure:
             stop_stream(api, "audio")
-            raise Failure("interface=wifi was accepted and no packet arrived: is the Wi-Fi link "
+            raise Failure("start_wifi was accepted and no packet arrived: is the Wi-Fi link "
                           "up and the receiver address reachable from the device?") from None
         finally:
             try:
@@ -264,9 +256,6 @@ def require_wifi(api: UltimateApi, address: str) -> None:
             except Failure as exc:
                 detail(f"stopping the probe stream: {format_exception(exc)}")
     sizes = set(sink.snapshot().packet_sizes)
-    if sizes == {sr.WIRED_AUDIO_PACKET_BYTES}:
-        _SUPPORT[key] = "interface=wifi is accepted but the stream leaves in the wired format"
-        raise Unsupported(_SUPPORT[key])
     if not sizes <= set(sr.WIFI_AUDIO_PACKET_SIZES):
         raise Failure(f"the Wi-Fi probe stream sent packets of {sorted(sizes)} bytes")
     _SUPPORT[key] = ""

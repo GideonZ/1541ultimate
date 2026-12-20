@@ -8,6 +8,8 @@
 #if U64
 #include "keyboard_usb.h"
 #include "joystick_output.h"
+#include "wifi_streamer.h"
+#include "u64_config.h"
 extern "C" void route_input_note_menu_button(void);
 extern "C" void route_input_release_rest_mouse(void);
 extern "C" bool push_active_menu_button(void) __attribute__((weak));
@@ -497,9 +499,6 @@ API_CALL(PUT, machine, debugreg, NULL, ARRAY( { { "value", P_REQUIRED } }))
     resp->json->add("value", buf);
     resp->json_response(HTTP_OK);
 }
-
-#include "wifi_streamer.h"
-#include "u64_config.h"
 
 typedef struct {
     StreamRamFile *file;

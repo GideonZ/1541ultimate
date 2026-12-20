@@ -100,7 +100,7 @@ DataStreamer :: DataStreamer()
             puts("WiFi stream block still holds a buffer; it is freed at the next start");
         }
         wifi_lock = xSemaphoreCreateMutex();
-        if (xTaskCreate(DataStreamer :: S_wifi_task, "WiFi Streams", configMINIMAL_STACK_SIZE,
+        if (!wifi_lock || xTaskCreate(DataStreamer :: S_wifi_task, "WiFi Streams", configMINIMAL_STACK_SIZE,
                         this, PRIO_NETSERVICE, &wifi_task_handle) != pdPASS) {
             wifi_task_handle = NULL;
             puts("Could not create WiFi stream task");
@@ -345,8 +345,7 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
         return SSRET_INVALID_PARAMETER;
     }
 
-    const bool group = ((next.dest_ip & 0x000000F0) == 0x000000E0) || (next.dest_ip == 0xFFFFFFFF);
-    if (singleHost && group) {
+    if (singleHost && !stream_single_host(next.dest_ip, ip)) {
         return SSRET_WIFI_SINGLE_HOST;
     }
 
@@ -397,8 +396,11 @@ static SubsysResultCode_e wifi_stream_result(wstr_result_t result)
 
 SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int streamID)
 {
-    if (!wifiStreamer || !wifi_lock) {
+    if (!wifiStreamer) {
         return SSRET_NOT_IMPLEMENTED;
+    }
+    if (!wifi_task_handle) { // without the task, nothing stops the stream when the link goes down
+        return SSRET_OUT_OF_MEMORY;
     }
     if ((streamID != STREAM_ID_VIDEO) && (streamID != STREAM_ID_AUDIO)) {
         return SSRET_INVALID_PARAMETER;
@@ -412,7 +414,8 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
         return SSRET_NO_WIFI_LINK;
     }
 
-    stream_config_t next = wifi_streams[streamID].dest;
+    stream_config_t next;
+    memset(&next, 0, sizeof(next));
     SubsysResultCode_e resolved = resolveDestination(cmd, streamID, intf, ip, true, next);
     if (resolved != SSRET_OK) {
         return resolved;
@@ -429,7 +432,7 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
     wstr_result_t result = stopWifiStream(streamID);
     if (result == WSTR_OK) {
         if (streamID == STREAM_ID_VIDEO) {
-            result = wifiStreamer->start_video(header, STREAM_MODE_INTERVAL(cmd->mode), !(cmd->mode & STREAM_MODE_RAW));
+            result = wifiStreamer->start_video(header, stream_mode_interval(cmd->mode), !(cmd->mode & STREAM_MODE_RAW));
         } else {
             result = wifiStreamer->start_audio(header, !(cmd->mode & STREAM_MODE_FULL_RATE), (cmd->mode & STREAM_MODE_MULAW) != 0);
         }
@@ -499,7 +502,7 @@ void DataStreamer :: wifiTask()
             const wifi_stream_t *video = &wifi_streams[STREAM_ID_VIDEO];
             wstr_result_t result = wifiStreamer->stop_video();
             if (result == WSTR_OK) {
-                result = wifiStreamer->start_video(video->header, STREAM_MODE_INTERVAL(video->mode),
+                result = wifiStreamer->start_video(video->header, stream_mode_interval(video->mode),
                                                    !(video->mode & STREAM_MODE_RAW));
             }
             if (result != WSTR_OK) {
@@ -517,9 +520,8 @@ SubsysResultCode_e DataStreamer :: stopStream(SubsysCommand *cmd)
     if ((streamID < 0) || (streamID > 3)) {
         return SSRET_INVALID_PARAMETER;
     }
-    const bool all = (cmd->mode & STREAM_MODE_ALL_INTERFACES) != 0;
-    const bool wifi = all || (cmd->mode & STREAM_MODE_WIFI);
-    if (all || !wifi) {
+    const bool wifi = (cmd->mode & STREAM_MODE_WIFI) != 0;
+    if (!wifi) {
         stream_config_t *stream = &streams[streamID];
         stream->enable = 0;
         if (streamID == 0) {

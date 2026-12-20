@@ -112,7 +112,8 @@ def case_screenshot(api: UltimateApi, address: str, standard: str) -> None:
             _, headers, _ = api.rest.request("GET", ws.SCREENSHOT_PATH, params=params)
             got = {name.lower(): value for name, value in headers.items()}
             expect(got.get("content-type") == content_type
-                   and got.get("content-disposition", "").startswith(disposition), f"{params}: {got}")
+                   and got.get("content-disposition", "").startswith(disposition)
+                   and got.get("cache-control") == "no-store", f"{params}: {got}")
     with check(f"{standard}: the PNG palette is the palette of the wired stream"):
         packet = wired_palette(api, address)
         expect(bitmap.palette == packet.colours,
@@ -123,7 +124,7 @@ def case_screenshot(api: UltimateApi, address: str, standard: str) -> None:
             expect(same, f"screenshot {index} differs")
     with check(f"{standard}: a screenshot does not start a stream"), ws.Run(api, address) as run:
         video = run.video(wifi=False)
-        ws.stop_stream(api, "video")
+        ws.stop_stream(api, "video", wifi=False)
         time.sleep(0.5)
         before = video.snapshot().datagrams
         fetch(api, raw=True)

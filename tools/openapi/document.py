@@ -132,9 +132,31 @@ def _declared_once(doc, directive):
     return out
 
 
-def _parameters(call, doc, template):
+def _scoped_query(doc, operation_id):
+    """The PARAM_FOR directives of one operation with their enums, keyed by name."""
+    enums = {}
+    for scope, name, values in doc.values("PARAM_ENUM_FOR"):
+        if (scope, name) in enums:
+            raise OpenApiError("%s: two PARAM_ENUM_FOR directives for %r of %r" % (doc.where, name, scope))
+        enums[(scope, name)] = [value.strip() for value in values.split(",")]
+    out = {}
+    seen = set()
+    for scope, name, *rest in doc.values("PARAM_FOR"):
+        if (scope, name) in seen:
+            raise OpenApiError("%s: two PARAM_FOR directives for %r of %r" % (doc.where, name, scope))
+        seen.add((scope, name))
+        if scope == operation_id:
+            out[name] = (*rest, enums.get((scope, name)))
+    unknown = sorted(set(enums) - seen)
+    if unknown:
+        raise OpenApiError("%s: PARAM_ENUM_FOR for %r of %r has no PARAM_FOR" % (doc.where, unknown[0][1], unknown[0][0]))
+    return out
+
+
+def _parameters(call, doc, template, operation_id):
     declared_path = _declared_once(doc, "PATH_PARAM")
     declared_query = _declared_once(doc, "PARAM")
+    scoped_query = _scoped_query(doc, operation_id)
 
     out = []
     for name in _PLACEHOLDER.findall(template):
@@ -147,10 +169,15 @@ def _parameters(call, doc, template):
             out.append(_parameter("path", name, type_name, description, example,
                                   _enum(doc, "PATH_PARAM_ENUM", name), True))
     for name, required in call.parameters:
-        type_name, description, default, example = declared_query[name]
+        if name in scoped_query:
+            type_name, description, default, example, enum = scoped_query[name]
+        elif name in declared_query:
+            type_name, description, default, example = declared_query[name]
+            enum = _enum(doc, "PARAM_ENUM", name)
+        else:
+            continue  # a parameter of another path of this call
         with _blaming(doc, name):
-            out.append(_parameter("query", name, type_name, description, example,
-                                  _enum(doc, "PARAM_ENUM", name), required, default))
+            out.append(_parameter("query", name, type_name, description, example, enum, required, default))
     return out
 
 
@@ -277,7 +304,7 @@ def _operation(call, doc, template, operation_id, summary):
         operation["description"] += "\n\n**Caution (%s):** %s" % (
             ", ".join(caution["hints"]), caution["note"])
         operation[schemas.CAUTION_FIELD] = caution
-    parameters = _parameters(call, doc, template)
+    parameters = _parameters(call, doc, template, operation_id)
     if parameters:
         operation["parameters"] = parameters
     body = _request_body(doc)
@@ -288,7 +315,11 @@ def _operation(call, doc, template, operation_id, summary):
 
 
 def _verify_consistency(call, doc):
-    declared = {name for name, *_ in doc.values("PARAM")}
+    shared = {name for name, *_ in doc.values("PARAM")}
+    scoped = {name for _, name, *_ in doc.values("PARAM_FOR")}
+    if shared & scoped:
+        raise OpenApiError("%s: %s declared by both PARAM and PARAM_FOR" % (doc.where, sorted(shared & scoped)))
+    declared = shared | scoped
     if declared != call.parameter_names:
         raise OpenApiError(
             "%s: documents parameters %s but %s registers %s"
@@ -314,6 +345,11 @@ def _verify_consistency(call, doc):
                     "%s: %s is scoped to %r, which is not an operationId of this call"
                     % (doc.where, directive, values[-1])
                 )
+    for scope, name, *_ in doc.values("PARAM_FOR"):
+        if scope not in operation_ids:
+            raise OpenApiError(
+                "%s: PARAM_FOR %r is scoped to %r, which is not an operationId of this call" % (doc.where, name, scope)
+            )
     for template, _, _ in templates:
         problem = _template_problem(call, template)
         if problem:

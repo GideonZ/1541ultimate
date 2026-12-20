@@ -25,7 +25,8 @@ info:
     Unless a call returns a binary attachment, the response is
     `Content-Type: application/json` and carries an `errors` array. The array is
     empty when the call succeeded. A call that returns an attachment answers with
-    `Content-Type: application/octet-stream` and a `Content-Disposition` header.
+    the content type of its data, `application/octet-stream` unless the call names
+    another one, with a `Content-Disposition` header and with `Cache-Control: no-store`.
 
     When such a call has nothing to return, the firmware answers with the status
     line `203 No Content`. That is the firmware's own status, not standard HTTP:
@@ -3434,93 +3435,48 @@ paths:
                   value:
                     errors:
                       - SID File Memory Rollover
-  '/v1/streams/{stream}:start':
+  '/v1/streams/audio:start_wifi':
     put:
       tags:
         - Streams
-      summary: Start a data stream
+      summary: Start the audio stream over WiFi
       description: |2-
-        Sends the named stream to a listening host over UDP. `video` carries the VIC output, `audio` the sound, and `debug` a trace of the cartridge bus.
+        Sends video or audio to a listening host over UDP, through the WiFi interface. The stream can run beside the wired one of the same kind. Starting it again applies the new options.
 
-        `ip` may be an address or a host name, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video, 11001 for audio and 11002 for debug. A multicast group from 232.0.0.0 to 239.255.255.255 is accepted in place of a single host, in which case every listener that joined the group receives the stream.
+        `ip` may be an address or a host name of a single host, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video and 11001 for audio. When name resolution or the lookup of the host's hardware address fails, the call fails with 404.
 
-        To send to a single host the device looks up that host's hardware address on the wired port, or the gateway's when the host is on another subnet. When name resolution or the hardware-address lookup fails, the call fails with 404.
+        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. The audio is mono.
 
-        Video and debug share hardware and cannot both run on the wire, so starting video on the wire stops debug first.
-
-        By default the streams leave through the wired Ethernet port, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected.
-
-        `interface=wifi` sends video or audio over WiFi, to a single host. It can run beside the wired stream of the same kind. Starting it again applies the new options.
-
-        The frame rate of WiFi video drops when the link cannot carry every frame. A WiFi stream stops when the WiFi link goes down or its address changes, and has to be started again.
-
-        WiFi audio is mono, wired audio is stereo at 48 kHz. The packets of all streams are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
-      operationId: startStream
+        The packets are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
+      operationId: startAudioWifi
       parameters:
-        - name: stream
-          in: path
-          required: true
-          description: Which stream to act on.
-          schema:
-            type: string
-            enum:
-              - video
-              - audio
-              - debug
-          example: video
         - name: ip
           in: query
           required: true
-          description: Where to send the stream. An address, optionally followed by a port.
+          description: Where to send the stream. An address or host name, optionally followed by a port.
           schema:
             type: string
-          example: '192.168.1.10:11000'
-        - name: palette
-          in: query
-          required: false
-          description: 'For video: 1 also sends the VIC palette, in packets of its own. The most recent start on an interface sets this for every receiver there.'
-          schema:
-            type: integer
-          example: 0
-        - name: interface
-          in: query
-          required: false
-          description: The interface the stream leaves through.
-          schema:
-            type: string
-            enum:
-              - ethernet
-              - wifi
-            default: ethernet
-          example: wifi
+          example: '192.168.1.10'
         - name: encoding
           in: query
           required: false
-          description: 'Only with `interface=wifi`. For video: `packbits`, the default, or `raw` for the packets of the wired stream. For audio: `pcm`, the default, for 16 bit samples, or `mulaw` for G.711 mu-law bytes.'
+          description: '`pcm` for 16 bit samples, `mulaw` for G.711 mu-law bytes.'
           schema:
             type: string
             enum:
-              - packbits
-              - raw
               - pcm
               - mulaw
-        - name: interval
+            default: pcm
+        - name: sample_rate
           in: query
           required: false
-          description: 'Only for video with `interface=wifi`: send at most one frame in this many. The default is 1.'
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 255
-        - name: rate
-          in: query
-          required: false
-          description: 'Only for audio with `interface=wifi`: the sample rate in Hz. The default is 24000.'
+          description: The sample rate in Hz.
           schema:
             type: integer
             enum:
               - 24000
               - 48000
+            default: 24000
       responses:
         '200':
           description: The stream is running.
@@ -3535,50 +3491,18 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                Palette must be 0 or 1 and is only valid for the video stream:
-                  value:
-                    errors:
-                      - Palette must be 0 or 1 and is only valid for the video stream
-                Interface must be ethernet or wifi:
-                  value:
-                    errors:
-                      - Interface must be ethernet or wifi
-                The debug stream is sent over Ethernet only:
-                  value:
-                    errors:
-                      - The debug stream is sent over Ethernet only
-                Encoding, interval and rate are only valid with interface=wifi:
-                  value:
-                    errors:
-                      - Encoding, interval and rate are only valid with interface=wifi
-                Encoding must be packbits or raw for video:
-                  value:
-                    errors:
-                      - Encoding must be packbits or raw for video
-                Encoding must be pcm or mulaw for audio:
-                  value:
-                    errors:
-                      - Encoding must be pcm or mulaw for audio
-                Interval is only valid for the video stream:
-                  value:
-                    errors:
-                      - Interval is only valid for the video stream
-                Interval must be a whole number from 1 to 255:
-                  value:
-                    errors:
-                      - Interval must be a whole number from 1 to 255
-                Rate is only valid for the audio stream:
-                  value:
-                    errors:
-                      - Rate is only valid for the audio stream
-                Rate must be 24000 or 48000:
-                  value:
-                    errors:
-                      - Rate must be 24000 or 48000
                 A WiFi stream needs a single host, not a multicast group or broadcast:
                   value:
                     errors:
                       - A WiFi stream needs a single host, not a multicast group or broadcast
+                Encoding must be pcm or mulaw for audio:
+                  value:
+                    errors:
+                      - Encoding must be pcm or mulaw for audio
+                Sample_rate must be 24000 or 48000:
+                  value:
+                    errors:
+                      - Sample_rate must be 24000 or 48000
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -3588,10 +3512,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                'Unrecognized stream name ''screen''':
-                  value:
-                    errors:
-                      - 'Unrecognized stream name ''screen'''
                 Network Host Resolve Error:
                   value:
                     errors:
@@ -3625,10 +3545,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                Wired Ethernet link is down or has no IP address:
-                  value:
-                    errors:
-                      - Wired Ethernet link is down or has no IP address
                 WiFi link is down or has no IP address:
                   value:
                     errors:
@@ -3637,15 +3553,236 @@ paths:
                   value:
                     errors:
                       - The WiFi stream hardware has not released its buffer yet
+  '/v1/streams/video:start_wifi':
+    put:
+      tags:
+        - Streams
+      summary: Start the video stream over WiFi
+      description: |2-
+        Sends video or audio to a listening host over UDP, through the WiFi interface. The stream can run beside the wired one of the same kind. Starting it again applies the new options.
+
+        `ip` may be an address or a host name of a single host, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video and 11001 for audio. When name resolution or the lookup of the host's hardware address fails, the call fails with 404.
+
+        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. The audio is mono.
+
+        The packets are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
+      operationId: startVideoWifi
+      parameters:
+        - name: ip
+          in: query
+          required: true
+          description: Where to send the stream. An address or host name, optionally followed by a port.
+          schema:
+            type: string
+          example: '192.168.1.10'
+        - name: palette
+          in: query
+          required: false
+          description: '1 also sends the VIC palette, in packets of its own.'
+          schema:
+            type: integer
+            enum:
+              - 0
+              - 1
+            default: 0
+        - name: encoding
+          in: query
+          required: false
+          description: '`packbits` for compressed packets, `raw` for the packets of the wired stream.'
+          schema:
+            type: string
+            enum:
+              - packbits
+              - raw
+            default: packbits
+        - name: frame_interval
+          in: query
+          required: false
+          description: Send at most one frame in this many.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 255
+            default: 1
+      responses:
+        '200':
+          description: The stream is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                A WiFi stream needs a single host, not a multicast group or broadcast:
+                  value:
+                    errors:
+                      - A WiFi stream needs a single host, not a multicast group or broadcast
+                Palette must be 0 or 1 and is only valid for the video stream:
+                  value:
+                    errors:
+                      - Palette must be 0 or 1 and is only valid for the video stream
+                Encoding must be packbits or raw for video:
+                  value:
+                    errors:
+                      - Encoding must be packbits or raw for video
+                Frame_interval must be a whole number from 1 to 255:
+                  value:
+                    errors:
+                      - Frame_interval must be a whole number from 1 to 255
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Network Host Resolve Error:
+                  value:
+                    errors:
+                      - Network Host Resolve Error
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Out of memory:
+                  value:
+                    errors:
+                      - Out of memory
+        '501':
+          description: Not implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The FPGA has no WiFi stream block:
+                  value:
+                    errors:
+                      - The FPGA has no WiFi stream block
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                WiFi link is down or has no IP address:
+                  value:
+                    errors:
+                      - WiFi link is down or has no IP address
+                The WiFi stream hardware has not released its buffer yet:
+                  value:
+                    errors:
+                      - The WiFi stream hardware has not released its buffer yet
+  '/v1/streams/{stream}:start':
+    put:
+      tags:
+        - Streams
+      summary: Start a data stream
+      description: |2-
+        Sends the named stream to a listening host over UDP. `video` carries the VIC output, `audio` the sound, and `debug` a trace of the cartridge bus.
+
+        `ip` may be an address or a host name, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video, 11001 for audio and 11002 for debug. A multicast group from 232.0.0.0 to 239.255.255.255 is accepted in place of a single host, in which case every listener that joined the group receives the stream.
+
+        To send to a single host the device looks up that host's hardware address on the wired port, or the gateway's when the host is on another subnet. When name resolution or the hardware-address lookup fails, the call fails with 404.
+
+        Video and debug share hardware and cannot both run on the wire, so starting video on the wire stops debug first.
+
+        The stream leaves through the wired Ethernet port, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected. `start_wifi` sends video and audio over WiFi.
+
+        The packets are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
+      operationId: startStream
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          description: Which stream to act on.
+          schema:
+            type: string
+            enum:
+              - video
+              - audio
+              - debug
+          example: video
+        - name: ip
+          in: query
+          required: true
+          description: Where to send the stream. An address, optionally followed by a port.
+          schema:
+            type: string
+          example: '192.168.1.10:11000'
+        - name: palette
+          in: query
+          required: false
+          description: 'For video: 1 also sends the VIC palette, in packets of its own. The most recent wired start sets this for every receiver.'
+          schema:
+            type: integer
+            enum:
+              - 0
+              - 1
+          example: 0
+      responses:
+        '200':
+          description: The stream is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Palette must be 0 or 1 and is only valid for the video stream:
+                  value:
+                    errors:
+                      - Palette must be 0 or 1 and is only valid for the video stream
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                'Unrecognized stream name ''screen''':
+                  value:
+                    errors:
+                      - 'Unrecognized stream name ''screen'''
+                Network Host Resolve Error:
+                  value:
+                    errors:
+                      - Network Host Resolve Error
+        '503':
+          description: Service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Wired Ethernet link is down or has no IP address:
+                  value:
+                    errors:
+                      - Wired Ethernet link is down or has no IP address
   '/v1/streams/{stream}:stop':
     put:
       tags:
         - Streams
       summary: Stop a data stream
-      description: |2-
-        Stops the named stream. Stopping a stream that is not running is not an error, so this is safe to call unconditionally when a client shuts down.
-
-        Without `interface`, the stream stops on Ethernet and on WiFi. A WiFi video stream completes its frame first, so the call can take up to half a second.
+      description: 'Stops the named stream on the wired Ethernet port. Stopping a stream that is not running is not an error, so this is safe to call unconditionally when a client shuts down. A stream started with `start_wifi` keeps running until `stop_wifi`.'
       operationId: stopStream
       parameters:
         - name: stream
@@ -3659,16 +3796,44 @@ paths:
               - audio
               - debug
           example: video
-        - name: interface
-          in: query
-          required: false
-          description: Stop the stream on this interface only.
+      responses:
+        '200':
+          description: The stream is stopped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                'Unrecognized stream name ''screen''':
+                  value:
+                    errors:
+                      - 'Unrecognized stream name ''screen'''
+  '/v1/streams/{stream}:stop_wifi':
+    put:
+      tags:
+        - Streams
+      summary: Stop a data stream over WiFi
+      description: 'Stops the named stream on the WiFi interface. Stopping a stream that is not running is not an error. A stream started with `start` keeps running until `stop`. Video completes its frame first, so the call can take up to half a second.'
+      operationId: stopStreamWifi
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          description: Which stream to act on.
           schema:
             type: string
             enum:
-              - ethernet
-              - wifi
-          example: wifi
+              - video
+              - audio
+          example: video
       responses:
         '200':
           description: The stream is stopped.
@@ -3683,10 +3848,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
-                Interface must be ethernet or wifi:
-                  value:
-                    errors:
-                      - Interface must be ethernet or wifi
                 The debug stream is sent over Ethernet only:
                   value:
                     errors:

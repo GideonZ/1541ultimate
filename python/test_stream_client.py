@@ -1,15 +1,17 @@
 """Synthetic packet and localhost tests for the demo viewer."""
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import socket
 import struct
+import sys
 import threading
 import time
 from types import SimpleNamespace
 import unittest
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-from stream_client import Client, Handler, Stats, Video, audio_packet, mulaw, packbits
+from stream_client import MULAW, Client, Handler, Stats, Video, audio_packet, mulaw, packbits
 
 
 def packet(seq, frame, line, count, data, encoding=0):
@@ -65,6 +67,17 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(audio_packet(bytes(770), False), struct.pack("<IB", 48000, 2) + bytes(768))
         with self.assertRaises(ValueError):
             audio_packet(bytes(2), True)
+
+
+    def test_decoders_agree_with_the_receiver_library_of_the_device_tests(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests" / "lib"))
+        self.addCleanup(sys.path.pop, 0)
+        import stream_receiver as sr
+        self.assertEqual(b"".join(MULAW), struct.pack("<256h", *sr.mulaw_decode(bytes(range(256)))))
+        for coded in (b"\x00\x11", b"\x7f" + bytes(range(128)), b"\x81\x22", b"\xff\x33",
+                      b"\x02\x01\x02\x03\xfe\x44\x00\x55"):
+            plain = sr.packbits_decode(coded)
+            self.assertEqual(packbits(coded, len(plain)), plain)
 
 
 def allowed(host, port, site=None):
@@ -126,16 +139,30 @@ class LocalTests(unittest.TestCase):
             threading.Thread(target=rest.serve_forever, daemon=True).start()
             self.addCleanup(rest.shutdown)
             client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
-                                            interface="wifi", no_audio=False, video_port=0, audio_port=0, interval=2,
-                                            video_encoding="raw", rate=None, audio_encoding="mulaw"))
+                                            interface="wifi", no_audio=False, video_port=0, audio_port=0, frame_interval=2,
+                                            video_encoding="raw", sample_rate=None, audio_encoding="mulaw"))
             for sock in client.sockets:
                 self.addCleanup(sock.close)
             client.switch("wifi")
             client.stop()
-        starts = {path: {k: v for k, v in query.items() if k != "ip"} for path, query in calls if path.endswith(":start")}
+        starts = {path: {k: v for k, v in query.items() if k != "ip"} for path, query in calls if ":start" in path}
         self.assertEqual(starts, {
-            "/v1/streams/video:start": {"interface": "wifi", "palette": "1", "interval": "2", "encoding": "raw"},
-            "/v1/streams/audio:start": {"interface": "wifi", "encoding": "mulaw"}})
+            "/v1/streams/video:start_wifi": {"palette": "1", "frame_interval": "2", "encoding": "raw"},
+            "/v1/streams/audio:start_wifi": {"encoding": "mulaw"}})
+        self.assertEqual({path for path, _ in calls if ":stop" in path},
+                         {"/v1/streams/video:stop_wifi", "/v1/streams/audio:stop_wifi"})
+
+    def test_a_second_sender_is_ignored(self):
+        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="ethernet",
+                                        no_audio=True, video_port=0, audio_port=0))
+        sock, = client.sockets
+        self.addCleanup(sock.close)
+        for number, source in ((1, "127.0.0.1"), (2, "127.0.0.2"), (3, "127.0.0.1")):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.bind((source, 0))
+                sender.sendto(packet(number, 1, 0, 4, bytes(768)), sock.getsockname())
+            client.receive()
+        self.assertEqual((client.stats["video"].last, client.stats["video"].lost), (3, 1))
 
     def test_stream(self):
         calls = []
@@ -192,7 +219,7 @@ class LocalTests(unittest.TestCase):
                     web.shutdown()
                     rest.shutdown()
             self.assertEqual(len(calls), 4)
-            self.assertTrue(all(":stop?interface=ethernet" in path for path, _ in calls[2:]))
+            self.assertTrue(all(path.split("?")[0].endswith(":stop") for path, _ in calls[2:]))
 
 
 if __name__ == "__main__":
