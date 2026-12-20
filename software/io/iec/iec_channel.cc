@@ -2760,10 +2760,12 @@ void IecCommandChannel::keep_status(void)
 // IDEDOS put in the buffer is not run; the IEC processor does what it does, once the
 // UNLISTEN after this command is over. The code names the channel of the file as the
 // operand of LDX #$60+sa; STX $53, which is 0 for a LOAD and 1 for a SAVE in every IDEDOS
-// seen, and what is taken when the code does not have it. The transfer starts whatever
-// the state of that channel, because IDEDOS waits for it without a timeout: a channel
-// with nothing to read ends the LOAD at once, and a SAVE to one not open for writing
-// loses its bytes, which the error channel then says.
+// seen, and what is taken when the code does not have it. A LOAD starts whatever the
+// state of that channel: one with nothing to read ends the LOAD at once. A SAVE starts only
+// on a file open for writing. IDEDOS does not read the status of the OPEN before it, so
+// after a failed one (63 for a name that exists) the drive stays idle, as a 1581 whose
+// drive code found no file does: IDEDOS gets no acknowledge for its first byte and stops
+// with FILE DATA ERROR, and the error channel still has the 63 (keep_status).
 int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
 {
     int channel = save ? 1 : 0;
@@ -2779,6 +2781,16 @@ int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
                     break;
                 }
             }
+        }
+    }
+    if (save) {
+        IecChannel *target = drive->get_data_channel(channel);
+        if ((target->state != e_file) || !target->f ||
+            ((target->name_to_open.access != e_write) && (target->name_to_open.access != e_append))) {
+            if (drive->log_every_operation()) {
+                log_line("IDEDOS speeder save refused, the file is not open for writing", NULL, 0, NULL, NULL, 0);
+            }
+            return 0;
         }
     }
     drive->request_fast_transfer(save ? IEC_FAST_SAVE : IEC_FAST_LOAD, channel);

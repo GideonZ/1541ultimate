@@ -2831,20 +2831,15 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     close_file(dr, 2);
 
     // A SAVE to a name that exists: IDEDOS ignores the 63 of its OPEN and starts the
-    // speeder anyway. The M-R, the "#" and the M-E leave the 63 for the host to read, the
-    // bytes go nowhere and the file is as it was.
+    // speeder anyway. The drive does not start it, so IDEDOS stops with FILE DATA ERROR,
+    // and the M-R, the "#" and the M-E leave the 63 for the host to read. The file is as
+    // it was.
     open_file(dr, 1, "SAVED,P,W");
     get_status(dr);
     expect_status_prefix(testname, "open SAVED again", "63,");
     open_file(dr, 1, "SAVED,P,W");
     s11_ide64_start(testname, dr, true, 1, 0x31, "63,FILE EXISTS,00,00\r");
-    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
-    REQUIRE(channel == 1);
-    dr->push_ctrl(SLAVE_CMD_ATN);
-    dr->push_ctrl(0x61);
-    for (int i = 0; i < 10; i++) {
-        dr->push_data('X');
-    }
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
     close_file(dr, 1);
     open_file(dr, 2, "SAVED,P,R");
     got = read_file(dr, 2, reply, sizeof(reply));
@@ -2853,7 +2848,11 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     close_file(dr, 2);
 
     // The channel the drive code names is the one taken, and without one, 0 for a LOAD
-    // and 1 for a SAVE. Reopening the "#" buffer that IDEDOS never closes is fine.
+    // and 1 for a SAVE. Reopening the "#" buffer that IDEDOS never closes is fine. A SAVE
+    // starts only on a file open for writing, which channel 1 has here.
+    open_file(dr, 1, "CHANNELS,P,W");
+    get_status(dr);
+    expect_status_ok(testname, "open CHANNELS");
     s11_ide64_start(testname, dr, false, 3);
     REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
     REQUIRE(channel == 3);
@@ -2870,6 +2869,7 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     s11_ide64_start(testname, dr, true, -1);
     REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
     REQUIRE(channel == 1);
+    close_file(dr, 1);
 
     // A drive reset forgets a start that did not happen.
     s11_ide64_start(testname, dr, false, 0);
