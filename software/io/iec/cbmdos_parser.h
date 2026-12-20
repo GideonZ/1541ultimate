@@ -133,6 +133,9 @@ public:
     // channel code_channel. save tells its SAVE from its LOAD.
     virtual bool ide64_mode(void) { return false; }
     virtual int do_ide64_speeder(bool save, int code_channel) { return 0; }
+    // The command leaves the error channel as the command before left it, so an error
+    // IDEDOS ignored (63 on the OPEN of a SAVE) is still there when it reads the status.
+    virtual void keep_status(void) { }
 };
 
 class IecParser

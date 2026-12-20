@@ -439,6 +439,8 @@ class IecCommandChannel: public IecChannel, public IecCommandExecuter {
     int do_rename_partition(const char *newname, const char *oldname);
     bool ide64_mode(void);
     int do_ide64_speeder(bool save, int code_channel);
+    void keep_status(void);
+    bool status_kept; // the command running asked for keep_status()
 public:
     IecCommandChannel(IecDrive *dr, int ch);
     virtual ~IecCommandChannel();

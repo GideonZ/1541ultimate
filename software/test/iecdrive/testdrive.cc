@@ -2693,7 +2693,8 @@ static int s11_ide64_speeder_command(uint8_t *cmd, bool save, uint8_t sa)
 // a "#" buffer on channel 14 with the drive code, whose LDX #$60+sa; STX $53 names the
 // file's channel (file_sa < 0 leaves it out) at offset at, and the M-E, which must answer
 // OK. The code is as long as IDEDOS's: 218 bytes for a LOAD, 149 for a SAVE.
-static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int file_sa, int at = 0x31)
+static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int file_sa, int at = 0x31,
+                            const char *status = "00, OK,00,00\r")
 {
     uint8_t reply[16];
     const uint8_t mr[7] = { 'M', '-', 'R', 0xFC, 0xFF, 0x02, 0x0D };
@@ -2704,7 +2705,11 @@ static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int f
     REQUIRE(got == 3);
     REQUIRE((reply[0] == 0x24) && (reply[1] == 0xAF) && (reply[2] == 0x0D));
 
-    open_buffer_channel(testname, dr, 14);
+    if (strcmp(status, "00, OK,00,00\r") == 0) {
+        open_buffer_channel(testname, dr, 14);
+    } else {
+        open_file(dr, 14, "#"); // reading the status here would take the error it keeps
+    }
     uint8_t code[218];
     int code_len = save ? 149 : 218;
     for (int i = 0; i < (int)sizeof(code); i++) {
@@ -2727,7 +2732,7 @@ static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int f
 
     uint8_t me[40];
     int len = s11_ide64_speeder_command(me, save, 14);
-    expect_command_data_response(testname, dr, me, len, "00, OK,00,00\r");
+    expect_command_data_response(testname, dr, me, len, status);
 }
 
 // SI-116: IDE64 mode. With the setting on, the drive answers IDEDOS's identification as a
@@ -2821,6 +2826,28 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     expect_status_ok(testname, "open SAVED to read");
     got = read_file(dr, 2, reply, sizeof(reply));
     printf("%s: the speeder SAVE wrote %d bytes\n", testname, got);
+    REQUIRE(got == 300);
+    REQUIRE(memcmp(reply, payload, 300) == 0);
+    close_file(dr, 2);
+
+    // A SAVE to a name that exists: IDEDOS ignores the 63 of its OPEN and starts the
+    // speeder anyway. The M-R, the "#" and the M-E leave the 63 for the host to read, the
+    // bytes go nowhere and the file is as it was.
+    open_file(dr, 1, "SAVED,P,W");
+    get_status(dr);
+    expect_status_prefix(testname, "open SAVED again", "63,");
+    open_file(dr, 1, "SAVED,P,W");
+    s11_ide64_start(testname, dr, true, 1, 0x31, "63,FILE EXISTS,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
+    REQUIRE(channel == 1);
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0x61);
+    for (int i = 0; i < 10; i++) {
+        dr->push_data('X');
+    }
+    close_file(dr, 1);
+    open_file(dr, 2, "SAVED,P,R");
+    got = read_file(dr, 2, reply, sizeof(reply));
     REQUIRE(got == 300);
     REQUIRE(memcmp(reply, payload, 300) == 0);
     close_file(dr, 2);

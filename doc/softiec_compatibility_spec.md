@@ -1566,11 +1566,15 @@ With the setting on:
   $10 $03 $4C $75 $D5 $4C $CE $94`, answers as `UI` does (SI-114).
 * The `M-E` that starts IDEDOS's speeder, `M-E` `$05 $02 $A9` sa `$20 $29 $90 $20 $11 $9F
   $69 $03 $48 $98 $48 $60 $00` followed by the speeder's LOAD or SAVE nibble table,
-  answers `00, OK`. The drive code IDEDOS put in the buffer on channel sa is not run. Once
+  is accepted. The drive code IDEDOS put in the buffer on channel sa is not run. Once
   the UNLISTEN after the command is over, the drive sends the rest of the file open on
   channel 0 with the speeder's LOAD, or writes what the speeder's SAVE sends to the file
   open on channel 1. The channel is the one the drive code names in its
   `LDX #$60+sa; STX $53`, where it has one.
+* That `M-R` and that `M-E` leave the error channel as it was. IDEDOS does not read the
+  status of the `OPEN` before its SAVE: when that failed, with `63, FILE EXISTS` for a name
+  that exists, the speeder's bytes are dropped and the `63` is still there for the host,
+  rather than an `00, OK` that says the SAVE worked.
 * Every other `M-E` answers `98` (SI-105).
 
 The mode is a setting, and off by default, because it breaks SI-111 on purpose: a program

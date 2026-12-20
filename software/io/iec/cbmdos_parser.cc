@@ -886,6 +886,7 @@ int IecParser :: memory_command(const uint8_t *buffer, int len)
         if (exec->ide64_mode()) {
             int n = ide64_memory_read(buffer[3] | (buffer[4] << 8), count, zeros);
             if (n) {
+                exec->keep_status();
                 return exec->do_cmd_response(zeros, n);
             }
         }
@@ -901,9 +902,11 @@ int IecParser :: memory_command(const uint8_t *buffer, int len)
                         n - IDE64_SPEEDER_SA - 1) == 0)) {
                 int sa = code[IDE64_SPEEDER_SA];
                 if (memcmp(code + n, c_ide64_load_table, 16) == 0) {
+                    exec->keep_status();
                     return exec->do_ide64_speeder(false, sa);
                 }
                 if (memcmp(code + n, c_ide64_save_table, 16) == 0) {
+                    exec->keep_status();
                     return exec->do_ide64_speeder(true, sa);
                 }
             }

@@ -69,6 +69,8 @@ public:
     bool ide64 = false; // the setting "IDE64 Mode"
     bool ide64_mode(void) { return ide64; }
     int do_ide64_speeder(bool save, int code_channel);
+    bool status_kept = false; // set by keep_status(), cleared by the test
+    void keep_status(void) { status_kept = true; }
 };
 
 

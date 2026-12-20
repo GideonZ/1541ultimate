@@ -660,6 +660,31 @@ static void test_ide64_mode(void)
     test_dispatch((const char *)identify, sizeof(identify), 73, "initialize");
     test_dispatch((const char *)identify, sizeof(identify) - 1, ERR_UNKNOWN_DRIVECODE, NULL);
     test_dispatch("M-E\x00\x05", 5, ERR_UNKNOWN_DRIVECODE, NULL);
+
+    // The M-R of the vector and the speeder M-E keep the error IDEDOS ignored on the OPEN
+    // of its SAVE (63 for a name that exists); other commands, and the mode off, do not.
+    struct { const char *label; bool ide64; int which; bool kept; } keeps[] = {
+        { "SI-116: M-R $FFFC keeps the status", true, 0, true },
+        { "SI-116: speeder SAVE M-E keeps the status", true, 1, true },
+        { "SI-116: M-R $FEA4 does not keep the status", true, 2, false },
+        { "SI-116 off: M-R $FFFC does not keep the status", false, 0, false },
+    };
+    for (unsigned i = 0; i < sizeof(keeps) / sizeof(keeps[0]); i++) {
+        exec.ide64 = keeps[i].ide64;
+        exec.status_kept = false;
+        if (keeps[i].which == 1) {
+            len = ide64_speeder_command(cmd, true, 14);
+            parser.execute_command(cmd, len);
+        } else {
+            parser.execute_command((const uint8_t *)(keeps[i].which ? "M-R\xA4\xFE\x02" : "M-R\xFC\xFF\x02"), 6);
+        }
+        if (exec.status_kept == keeps[i].kept) {
+            printf("Status '%s' => OK!\n", keeps[i].label);
+        } else {
+            printf("Status '%s' FAILED\n", keeps[i].label);
+            failures++;
+        }
+    }
     exec.ide64 = false;
 }
 

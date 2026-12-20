@@ -1932,6 +1932,7 @@ IecCommandChannel::IecCommandChannel(IecDrive *dr, int ch) :
 {
     parser = new IecParser(this);
     wr_pointer = 0;
+    status_kept = false;
 }
 
 IecCommandChannel::~IecCommandChannel()
@@ -2749,6 +2750,12 @@ bool IecCommandChannel::ide64_mode(void)
     return drive->ide64_mode();
 }
 
+// push_command() puts back the error the command before left, once this command is done.
+void IecCommandChannel::keep_status(void)
+{
+    status_kept = true;
+}
+
 // IDEDOS's speeder M-E in IDE64 mode (SI-116, doc/softiec_ide64_mode.md). The drive code
 // IDEDOS put in the buffer is not run; the IEC processor does what it does, once the
 // UNLISTEN after this command is over. The code names the channel of the file as the
@@ -3306,8 +3313,12 @@ t_channel_retval IecCommandChannel::push_command(uint8_t b)
     case 0x00: // end of data, command received in buffer
         wr_buffer[wr_pointer] = 0;
         if (wr_pointer) {
+            int kept_code = drive->last_error_code;
+            int kept_track = drive->last_error_track;
+            int kept_sector = drive->last_error_sector;
             drive->set_error(0, 0, 0);
             state = e_idle; // a reply nobody read belongs to the command before this one
+            status_kept = false;
             err = parser->execute_command(wr_buffer, wr_pointer);
             if (err) set_error(err);
             if (drive_failed()) {
@@ -3316,6 +3327,9 @@ t_channel_retval IecCommandChannel::push_command(uint8_t b)
                 // A command that answers with data, such as M-R or G-P, has it in the buffer.
                 bool reply = (state == e_status) && (last_byte >= 0) && (last_byte < 256);
                 log_line("command", wr_buffer, wr_pointer, reply ? "reply" : NULL, buffer, reply ? (last_byte + 1) : 0);
+            }
+            if (!err && status_kept) {
+                drive->set_error(kept_code, kept_track, kept_sector);
             }
         }
         wr_pointer = 0;
