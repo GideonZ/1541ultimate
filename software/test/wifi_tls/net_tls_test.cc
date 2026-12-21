@@ -1054,6 +1054,42 @@ static void test_abort_during_read_step(void)
           (int)got.size(), last.c_str());
     check(stepped_in() == (int)rec.size(), "read abort: the ciphertext is fed once (%d of %d B)", stepped_in(), (int)rec.size());
 
+    // A refused chunk is held back (the module is busy with a record's plaintext). A step that offers none of it,
+    // answered 0 with plaintext when the abort is noted, takes none of it either: the next record is not lost.
+    fresh();
+    h = open_ok();
+    world_module.refuse_while_pt = true;
+    server_push(h, EV_DATA, record('D', 6000, 5));
+    server_push(h, EV_DATA, record('D', 3000, 6));
+    bytes all = bytes();
+    std::string last2;
+    for (int i = 0; i < 40; i++) {
+        r = read_cmd(h, 1472);
+        if (header(r) != 0xFFFF && header(r) != 0) {
+            bytes b = body(r);
+            all.insert(all.end(), b.begin(), b.end());
+        }
+        const RpcCall &lc = last_call();
+        if ((lc.cmd == 0x31) && lc.refused) {
+            break; // the held chunk was refused: the next steps offer none of it
+        }
+    }
+    f = Forced();
+    f.delay_ms = 100;
+    world_module.forced.push_back(f);
+    world_abort_at = world_tick + 100 * 200 / 1000;
+    world_abort_hook = [] { if (net.cancel) { *net.cancel = true; } };
+    r = read_cmd(h, 1472);
+    world_abort_hook = [] { net.abort(0); };
+    world_abort_at = 0xFFFFFFFF;
+    bytes rest = read_all(h, 1472, &last2, NULL, 60);
+    all.insert(all.end(), rest.begin(), rest.end());
+    bytes want = expected(5, 6000);
+    bytes want6 = expected(6, 3000);
+    want.insert(want.end(), want6.begin(), want6.end());
+    check(all == want, "read abort: a step that offered none of the held ciphertext leaves it held (%d of %d B)",
+          (int)all.size(), (int)want.size());
+
     // A step that was never sent (UNSENT) changes nothing: the session goes on
     fresh();
     h = open_ok();
