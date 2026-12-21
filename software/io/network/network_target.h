@@ -130,6 +130,7 @@ struct TlsSocket {
     uint8_t quiet;           // ct_in_len-0 drain steps in a row that changed nothing, across READs
     uint16_t rx_off, rx_len; // plaintext received, not yet read by the C64
     uint16_t held_len;       // ciphertext received, not yet taken by the module
+    bool ct_hold;            // the module refused held: READ steps offer none while their replies hand out plaintext
     // What OPEN answered with, for TLS_INFO.
     uint16_t version, suite, group;
     uint8_t trust, bits;
