@@ -485,7 +485,7 @@ int DataStreamer :: runningStreams(stream_info_t list[STREAM_INFO_MAX])
         if (wired->enable) {
             const bool palette = (id == STREAM_ID_VIDEO) && palette_stream_requested;
             int left = 0;
-            if (xTimerIsTimerActive(timers[id])) {
+            if (timers[id] && xTimerIsTimerActive(timers[id])) {
                 left = (int)(xTimerGetExpiryTime(timers[id]) - now) * portTICK_PERIOD_MS;
                 if (left < 1) { // due, and the timer task has not run yet
                     left = 1;
@@ -829,7 +829,7 @@ void DataStreamer :: calculate_udp_headers(int id)
         uint8_t mode = cfg->get_value(CFG_STREAM_BUSMODE);
         U64_ETHSTREAM_ENA &= 0x0F;
         U64_ETHSTREAM_ENA |= (modeBytes[mode & 7] << 4);
-        debug_bus_mode = modes[mode];
+        debug_bus_mode = (mode < 7) ? modes[mode] : modes[0];
     }
     // enable
     U64_ETHSTREAM_ENA |= (1 << id);
