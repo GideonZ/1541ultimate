@@ -19,6 +19,8 @@
 #endif
 
 #define PP_HTONS(x) ((uint16_t)((((x) & 0xff) << 8) | (((x) & 0xff00) >> 8)))
+#define PP_NTOHS(x) PP_HTONS(x)
+#define PP_HTONL(x) ((uint32_t)((((x) & 0xffUL) << 24) | (((x) & 0xff00UL) << 8) | (((x) & 0xff0000UL) >> 8) | (((x) & 0xff000000UL) >> 24)))
 
 int lwip_socket(int domain, int type, int protocol);
 int lwip_connect(int s, const struct sockaddr *name, socklen_t namelen);
@@ -26,6 +28,7 @@ int lwip_ioctl(int s, long cmd, void *argp);
 int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen);
 int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen);
 ssize_t lwip_send(int s, const void *dataptr, size_t size, int flags);
+ssize_t lwip_sendto(int s, const void *dataptr, size_t size, int flags, const struct sockaddr *to, socklen_t tolen);
 ssize_t lwip_recv(int s, void *mem, size_t len, int flags);
 ssize_t lwip_recvmsg(int s, struct msghdr *message, int flags);
 int lwip_select(int maxfdp1, fd_set *readset, fd_set *writeset, fd_set *exceptset, struct timeval *timeout);

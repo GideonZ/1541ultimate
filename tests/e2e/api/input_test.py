@@ -1636,6 +1636,28 @@ def run_contract_tests(session: RestInputSession) -> None:
         assert_input_state(session, [], ["fire"], [])
         session.post_events([{"kind": "release_all"}])
 
+    label = "JSON that is almost valid is rejected without mutation"
+    if not session.input_machine.skip_without_fix(machine_lib.STRICT_REST_JSON, label):
+        with check(label):
+            session.post_events([{"kind": "joystick", "port": 1, "inputs": ["fire"], "transition": "press"}])
+            tap = '{"events":[{"kind":"joystick","port":%s,"transition":"tap","inputs":["up"]}%s]}'
+            for port, after in (("1", ","), ("1abc", ""), ("01", ""), ("0x1", ""),
+                                ("1.5", ""), ("1e1", ""), ("null", "")):
+                body = session.post_raw_expect_error((tap % (port, after)).encode("ascii"), "application/json")
+                assert_error_body_only(body)
+                assert_input_state(session, [], ["fire"], [])
+            session.post_events([{"kind": "release_all"}])
+
+    label = "an integer may be written as 1.0 or 1e0"
+    if not session.input_machine.skip_without_fix(machine_lib.STRICT_REST_JSON, label):
+        with check(label):
+            press = '{"events":[{"kind":"joystick","port":%s,"transition":"press","inputs":["fire"]}]}'
+            for port in ("1.0", "1e0"):
+                session.request("POST", "/v1/machine:input", body=(press % port).encode("ascii"),
+                                content_type="application/json")
+                assert_input_state(session, [], ["fire"], [])
+                session.post_events([{"kind": "release_all"}])
+
     with check("unknown root field is rejected without mutation"):
         session.post_events([{"kind": "keyboard", "inputs": ["commodore"], "transition": "press"}])
         body = session.post_payload_expect_error({"events": [{"kind": "release_all"}], "extra": True})

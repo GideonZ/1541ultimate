@@ -35,6 +35,31 @@ class JSON
     static JSON_Object *Obj();
 };
 
+// Writes `s` as a JSON string, with the quotes, to an mstring or a StreamRamFile.
+static inline void json_put(mstring &out, char c) { out += c; }
+static inline void json_put(StreamRamFile &out, char c) { out.charout(c); }
+
+template <class T> void json_quote(T &out, const char *s)
+{
+    json_put(out, '"');
+    for (; *s; s++) {
+        uint8_t c = (uint8_t)*s;
+        if (c < 0x20) {
+            const char *hex = "0123456789ABCDEF";
+            const char text[] = { '\\', 'u', '0', '0', hex[c >> 4], hex[c & 15] };
+            for (int i = 0; i < 6; i++) {
+                json_put(out, text[i]);
+            }
+            continue;
+        }
+        if ((c == '"') || (c == '\\')) {
+            json_put(out, '\\');
+        }
+        json_put(out, *s);
+    }
+    json_put(out, '"');
+}
+
 class JSON_String : public JSON
 {
     mstring str;
@@ -47,15 +72,14 @@ public:
     const char *get_string() { return str.c_str(); }
     void set_string(const char *val) { str = val; }
     const char *render() {
-        renderspace = "\"";
-        renderspace += str;
-        renderspace += "\"";
+        renderspace = "";
+        json_quote(renderspace, str.c_str());
         return renderspace.c_str();
     }
     const char *render_compact() {
         return str.c_str();
     }
-    void render(StreamRamFile *s) { s->format("\"%s\"", str.c_str()); }
+    void render(StreamRamFile *s) { json_quote(*s, str.c_str()); }
 };
 
 class JSON_Integer : public JSON
@@ -188,9 +212,9 @@ public:
     const char *render() {
         renderspace = "{ \n";
         for (int i=0;i<keys.get_elements();i++) {
-            renderspace += "  \"";
-            renderspace += keys[i];
-            renderspace += "\" : ";
+            renderspace += "  ";
+            json_quote(renderspace, keys[i]);
+            renderspace += " : ";
             renderspace += values[i]->render();
             if (i != keys.get_elements()-1) {
                 renderspace += ",";
@@ -218,7 +242,9 @@ public:
     void render(StreamRamFile *s) {
         s->format("{ \n");
         for (int i=0;i<keys.get_elements();i++) {
-            s->format("  \"%s\" : ", keys[i]);
+            s->format("  ");
+            json_quote(*s, keys[i]);
+            s->format(" : ");
             values[i]->render(s);
             if (i != keys.get_elements()-1) {
                 s->charout(',');
@@ -373,9 +399,17 @@ public:
     }
 };
 
-// Returns the number of JSON values, or one of these, or another jsmn error.
-#define JSON_TOO_MANY_VALUES (-1)       // JSMN_ERROR_NOMEM: more than max_tokens
-#define JSON_ALLOC_FAILED (-10)         // the token array could not be allocated
-int convert_text_to_json_objects(char *text, size_t text_size, size_t max_tokens, JSON **out);
+// Returns the number of JSON values, names included, or one of these errors. They are
+// part of the replies of the REST API. The text is overwritten.
+#define JSON_TOO_MANY_VALUES (-1)       // more than max_values
+#define JSON_INVALID (-2)
+#define JSON_INCOMPLETE (-3)            // the text ends too early
+#define JSON_ILLEGAL (-4)               // there is no text, or its values do not form a whole
+#define JSON_ALLOC_FAILED (-10)
+int convert_text_to_json_objects(char *text, size_t text_size, size_t max_values, JSON **out, int flags = 0);
+
+#define JSON_VALID_ONLY     1   // refuse a text that is not valid JSON
+#define JSON_EXACT_INTEGERS 2   // with the above: a null, or a number that is not a 32 bit integer, has the type eBase
+#define JSON_RAW_STRINGS    4   // do not decode the escapes in strings
 
 #endif

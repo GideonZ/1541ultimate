@@ -151,6 +151,9 @@ int execute_api_v1(HTTPReqMessage *req, HTTPRespMessage *resp)
 }
 }
 
+// tools/openapi/schemas.py reads this as well.
+#define REST_API_VERSION "1.0"
+
 API_DOC(GET, version, none,
     TAG("About")
     SUMMARY("Version of the REST interface")
@@ -158,11 +161,10 @@ API_DOC(GET, version, none,
                 "version, which `GET /v1/info` reports.")
     PATH("/v1/version", "getVersion", "")
     RESPONSE("200", "application/json", "VersionResponse", "The interface version.", "")
-    RESPONSE_EXAMPLE("200", "Version", "{\n  \"version\" : \"0.1\",\n  \"errors\" : []\n}", "")
 )
 API_CALL(GET, version, none, NULL, ARRAY( { }))
 {
-    resp->json->add("version", "0.1");
+    resp->json->add("version", REST_API_VERSION);
     resp->json_response(HTTP_OK);
 }
 

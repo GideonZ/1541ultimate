@@ -41,16 +41,16 @@ loads jQuery from. Whatever is missing is reported as a skip.
 """
 
 import argparse
-import os
 import pathlib
 import shutil
 import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "lib"))
+sys.path.insert(0, str(next(p for p in pathlib.Path(__file__).resolve().parents
+                            if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
+import bootstrap  # noqa: E402,F401
+sys.path.insert(0, bootstrap.directory("e2e", "web"))
 
 import browser as browser_lib  # noqa: E402
 from device_stub import DeviceStub  # noqa: E402

@@ -105,6 +105,7 @@ void Rtc::set_time(int y, int M, int D, int wd, int h, int m, int s)
     timeinfo.tm_hour = h;
     timeinfo.tm_min = m;
     timeinfo.tm_sec = s;
+    timeinfo.tm_isdst = -1; // let mktime pick standard or daylight time from the zone rule
     time_t seconds = mktime(&timeinfo);
     RTC_TIMER_SECONDS = seconds;
 }

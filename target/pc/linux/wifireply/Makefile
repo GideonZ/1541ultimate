@@ -34,7 +34,8 @@ CONN_SRC = $(PATH_SW)/test/wifi_reply/wifi_connect_test.cc
 UART_SRC = $(PATH_SW)/test/wifi_reply/dma_uart_test.cc $(PATH_SW)/io/uart/dma_uart.cc
 UART_DEP = $(wildcard $(PATH_SW)/io/uart/*.h $(PATH_SW)/test/wifi_reply/uartstubs/*.h)
 UARTOPTIONS = -std=c++11 -g -O0 -w -DRISCV=1 -DRUNS_ON_PC -DCLOCK_FREQ=66666667 \
-              -I$(PATH_SW)/test/wifi_reply/uartstubs -I$(PATH_SW)/io/uart -I$(PATH_SW)/system
+              -I$(PATH_SW)/test/wifi_reply/uartstubs -I$(PATH_SW)/io/uart -I$(PATH_SW)/system \
+              -I$(PATH_SW)/network
 
 .PHONY: all test legacy clean
 

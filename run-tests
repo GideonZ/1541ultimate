@@ -83,6 +83,13 @@ class Suite:
     on-device UI through Telnet as well as REST/Freeze/Overlay, or only works
     one way, is a per-suite call documented next to its entry below.
 
+    @DEVICE@ and @COMPUTER@ are for a suite whose own CLI does not accept the
+    composite `device@computer` token @HOST@ carries and instead wants the two
+    machines as separate flags. @DEVICE@ is always the bare device host;
+    @COMPUTER@ is the bare computer host on a split target and an empty string
+    otherwise, so a flag templated as `--c64-host @COMPUTER@` can be included
+    unconditionally and still read as "not split" to the suite it configures.
+
     `manual` marks a suite that needs an operator decision, extra privileges, a
     long wall-clock wait, or a device setting it changes, so it runs only from
     the deep profile up, or when named with -s.
@@ -207,6 +214,11 @@ SUITES: Sequence[Suite] = (
     # told apart by watching a real device, which never produces them on
     # demand. Scripted bursts can.
     Suite("e2e", "telnet-drain", "tests/e2e/lib/telnet_drain_test.py", "", profile=profiles.QUICK),
+    # The debugger matrix has a substantial host-side contract as well as its
+    # device scenarios. Keep those deterministic checks before the hardware
+    # suites, so a bad vector or stale fixture names itself immediately.
+    Suite("e2e", "machine-code-monitor-harness",
+          "tests/e2e/monitor/monitor_harness_test.py", ""),
     # Also needs no device: the two pages the device serves decide their theme
     # in the browser, and both read sessionStorage above the code that installs
     # their handlers, so a browser set to block site data cost the whole page.
@@ -242,6 +254,7 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     # readmem and writemem back to back while machine:menu_button opens and closes the
     # menu; every answer must be the data, none the $FF a half-frozen bus gives (#1106).
+    # Opening the menu must also run no code on the 6510 (#1205).
     Suite("e2e", "menu-freeze-dma", "tests/e2e/api/menu_freeze_dma_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # machine:reset sent while the menu is opening must not crash the device.
@@ -419,6 +432,10 @@ SUITES: Sequence[Suite] = (
     # and the file system.
     Suite("e2e", "uci-targets", "tests/e2e/io/command_interface/uci_targets_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --test all"),
+    # #1169 needs a physical USB volume. It deliberately fails on firmware that
+    # acknowledges a whole-sector UCI write while storing different bytes.
+    Suite("e2e", "uci-usb-write", "tests/e2e/io/command_interface/uci_usb_write_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
     # The UCI network target's READ_SOCKET: what the requested length does, and
     # what happens to a datagram larger than it (#802). This host is the
     # device's network peer, so it binds two ports and needs the device to be
@@ -435,11 +452,53 @@ SUITES: Sequence[Suite] = (
     # registered: see tests/lib/registry_test.py NOT_SUITES.
     Suite("e2e", "uci-net-tls-selftest", "tests/e2e/io/command_interface/net_tls_selftest.py",
           "", profile=profiles.DEEP),
+    # DOS SET_TIME then GET_TIME must return the time that was set, in a zone with
+    # and without DST and in winter and summer. Changes the clock and the runtime
+    # TimeZone, then restores both (never saved to flash).
+    Suite("e2e", "uci-time-roundtrip", "tests/e2e/io/command_interface/uci_time_roundtrip_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.DEEP),
     # Two checks that are genuinely about the Telnet transport itself (a
     # concurrent poll-mode connection, per-keystroke output volume) only run
     # under --mode telnet.
     Suite("e2e", "machine-code-monitor", "tests/e2e/monitor/monitor_test.py",
           "--host @HOST@ --password @PASS@ --timeout @TIMEOUT@ --mode @MODE@", profile=profiles.DEEP),
+    Suite("e2e", "machine-code-monitor-debug",
+          "tests/e2e/monitor/monitor_debug_test.py",
+          "--host @HOST@ --password @PASS@ --timeout @TIMEOUT@ --mode @MODE@",
+          # Manual because of what it costs, not because of what it finds: 95
+          # checks and about 40 minutes per mode on an Ultimate 64, most of it
+          # spent running programs on the 6510 and waiting for them to stop.
+          manual=True),
+    # The debugger gate. It runs the places the firmware genuinely takes a
+    # different code path per UI transport, so one lane's result says nothing
+    # about another, plus the intersections that have actually failed before. It drives them through the two suites above
+    # rather than owning any test logic of its own. tests/e2e/doc/machine-code-monitor-regression.md records
+    # which lanes those are and the evidence for each; `--list-plan` prints the
+    # same thing without touching a device.
+    #
+    # Manual for the same reason machine-code-monitor-debug is: about an hour
+    # on an Ultimate 64. It is the suite to name before a merge, and it takes
+    # the two hosts as separate flags for the reason described on the matrix
+    # entry below.
+    Suite("e2e", "machine-code-monitor-regression",
+          "tests/e2e/monitor/monitor_debug_regression_test.py",
+          "--host @DEVICE@ --rest-host @DEVICE@ --c64-host @COMPUTER@ "
+          "--password @PASS@ --timeout @TIMEOUT@", manual=True),
+    # The exhaustive debugger matrix repeats every memory/UI lane and writes a
+    # diagnostic ledger. It is deliberately opt-in rather than a release-gate
+    # default, but it still shares the runner's host/password conventions.
+    #
+    # Unlike its sibling monitor suites, this script does not parse a
+    # composite `device@computer` token out of --host: it takes the two
+    # machines as separate flags, so @DEVICE@/@COMPUTER@ carry them rather
+    # than @HOST@. --timeout matters here beyond the per-request budget: its
+    # default (5s) is also the preflight's telnet-quiet-window timeout, too
+    # short for the 1.7KB screen a Step Out redraw sends, which made the
+    # preflight fail before any matrix cell ran.
+    Suite("e2e", "machine-code-monitor-matrix",
+          "tests/e2e/monitor/monitor_debug_matrix_test.py",
+          "--host @DEVICE@ --rest-host @DEVICE@ --c64-host @COMPUTER@ "
+          "--password @PASS@ --timeout @TIMEOUT@", manual=True),
     # Reproduces #783: service settings used to start listeners live but could
     # not stop them again until reboot. Ident is the smallest protocol probe.
     Suite("e2e", "ident-service-switch", "tests/e2e/network/ident_service_switch_test.py",
@@ -494,6 +553,9 @@ SUITES: Sequence[Suite] = (
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
     Suite("e2e", "assembly64", "tests/e2e/io/c64/assembly64_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@", profile=profiles.QUICK),
+    # Runs the Albert Jumpman Junior disk through Mount & Run and reopens a different PRG.
+    Suite("e2e", "assembly64-jumpman-reload", "tests/e2e/io/c64/assembly64_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@ --test jumpman-reload", manual=True),
     # Measures the keystroke injection every other suite depends on: a lost key
     # fails whichever check was typing at the time and names no rate, so this
     # names one. One batch of the largest size the input API accepts, which is
@@ -589,6 +651,21 @@ SUITES: Sequence[Suite] = (
     # of the C64 but phi2, and the last check waits out a 20-second tape.
     Suite("e2e", "tape-playback", "tests/e2e/io/c64/tape_playback_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Magic Desk Plus (#727) is a Magic Desk with a seventh bank bit and a non-
+    # volatile store: 128 banks of 8K at $DE00, and a 256 byte window at $DF00
+    # onto 128K of battery-backed SRAM or an 8K/32K EEPROM, with $DE01 choosing
+    # the page and $DE03 choosing the area. Murder on the Mississippi Remastered
+    # needs it. The suite builds a 128-bank type 87 CRT in code, with its store
+    # in .sram and .eeprom files beside it in /Temp, and reads back which bank
+    # every selection reached and which page of which area the window served,
+    # including with the ROM switched off. It then saves the cartridge through
+    # the task menu and checks the CRT and store files written. The mapper is cartridge logic in the FPGA image rather than
+    # firmware, so it is gated on machine.MAGIC_DESK_PLUS_MAPPER and reports
+    # SKIP until the table says a machine has it. It reboots the machine
+    # afterwards to remove the cartridge.
+    Suite("e2e", "magicdesk-plus-cartridge",
+          "tests/e2e/io/c64/magicdesk_plus_cartridge_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     # Guards GideonZ/commodore#1 (c66ef028): a Reset, a Reboot or a C=+R taken
     # from the menu has to run after the UI has torn down, so the C64 comes
     # back to a boot screen with none of the menu's characters on it. The
@@ -615,6 +692,12 @@ SUITES: Sequence[Suite] = (
     # It reads the streams without taking them, so it runs under --record too.
     Suite("e2e", "freezer-audio", "tests/e2e/io/c64/freezer_audio_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+    # A CPU write to $00 or $01 stores the byte the VIC-II fetched in the RAM
+    # underneath (#1168), which the copy protection in #1098 checks. The suite
+    # makes everything the VIC-II fetches one marker, and reads the two cells
+    # by DMA. The behaviour is the FPGA core's.
+    Suite("e2e", "cpu-port-ram-write", "tests/e2e/io/c64/cpu_port_ram_write_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # A SID tune that reaches the last page of memory has to play with its
     # memory intact. Its end is $10000 when its last byte is $FFFF, which the
     # 16-bit end address cannot hold. Three synthetic PSIDs, the first ending
@@ -793,6 +876,8 @@ def ui_state_ready(options: Options, label: str) -> str:
 
 def build_command(suite: Suite, options: Options, mode: str) -> list[str]:
     command = [sys.executable, os.path.join(ROOT, suite.path)]
+    target = targets_lib.resolve(options.host)
+    computer = target.computer if target.split else ""
     for token in suite.args.split():
         if token == "@PASS@":
             command.append(options.password)
@@ -802,6 +887,8 @@ def build_command(suite: Suite, options: Options, mode: str) -> list[str]:
             command += ["--command-interface"] if options.command_interface else []
             continue
         token = token.replace("@HOST@", options.host)
+        token = token.replace("@DEVICE@", target.device)
+        token = token.replace("@COMPUTER@", computer)
         token = token.replace("@TIMEOUT@", options.timeout)
         token = token.replace("@MODE@", mode)
         token = token.replace("@SOAKPROFILE@", options.soak_profile)
