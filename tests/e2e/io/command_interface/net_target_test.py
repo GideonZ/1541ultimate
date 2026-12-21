@@ -57,16 +57,17 @@ Elite owes them, once "WiFi Enabled" is set and it reports a wifi_mac in
 /v1/info. An Ultimate 64-II or C64 Ultimate (the Elite II and the C64 Ultimate) owes them as
 soon as its module reports a wifi_mac. Both owe them with the radio off too: the
 module then draws them from its SAR ADC entropy source. get-random-radio-off
-checks that on the products with the setting, by turning the radio off for the
-scenario and on again after it; the Ultimate 64-II has no setting the suite can
-switch (its menu's Enable and Disable are actions), so there it skips; it also
-skips where the suite reaches the device over WiFi. Any other product has to refuse.
+checks that on the products with the setting (all four, with a firmware that has
+"WiFi Enabled" on the Ultimate 64-II too), by turning the radio off for the
+scenario and on again after it; it skips on a firmware without the setting, and
+where the suite reaches the device over WiFi. Any other product has to refuse.
 
 Supported on any Ultimate whose FPGA provides the command interface. The suite
 enables the "Command Interface" setting and restores it on exit. On an Ultimate
-64 or Ultimate 64 Elite it also sets "WiFi Enabled" and restores the stored
-setting on exit; a change of the setting turns the module's radio on or off at
-once. An Ultimate 64-II is left as it is. The suite must reach the device over
+64, Ultimate 64 Elite, Elite II or C64 Ultimate it also sets "WiFi Enabled" and
+restores the stored setting on exit; a change of the setting turns the module's
+radio on or off at once. A firmware of an Elite II or C64 Ultimate that has no
+such setting is left as it is. The suite must reach the device over
 Ethernet: get-random-radio-off turns the WiFi radio off.
 """
 
@@ -226,9 +227,10 @@ RESET_CYCLES = 3
 # The /v1/info products that draw GET_RANDOM bytes on the ESP32 (U64 == 1 in
 # product.cc), matched exactly since "Ultimate 64-II" starts with "Ultimate 64".
 U64_MK1_PRODUCTS = ("Ultimate 64", "Ultimate 64 Elite")
-# U64 == 2, the Ultimate 64 Elite II and the C64 Ultimate. It draws them too, but
-# has no "WiFi Enabled" setting: its radio is on from boot and the menu's Enable
-# and Disable are actions. Two names, because the name is not the build's:
+# U64 == 2, the Ultimate 64 Elite II and the C64 Ultimate. It draws them too, and
+# since the stored "WiFi Enabled" (upstream #1042) it has the same setting as the
+# Ultimate 64 (network_esp32.cc); a firmware older than that has none, its radio is
+# on from boot and the menu's Enable and Disable are actions. Two names, because the name is not the build's:
 #  - "Ultimate 64-II" is the only one this source tree has (product_name[6],
 #    product.cc:18, chosen by getProductId() for U64 == 2 at product.cc:96-97). The
 #    Elite II reports it, and so does a C64 Ultimate running a build of this tree.
@@ -1575,10 +1577,11 @@ def require_random(result, length: int) -> bytes:
 def read_wifi_setting(device, info) -> object:
     """CFG_WIFI_ENABLED as the device reports it, or None where it has none.
 
-    Asked only of the products that can owe bytes: the others either have no
-    such store or, on an Ultimate 64-II, one whose Wi-Fi items are actions.
+    Asked only of the products that can owe bytes: the others have no such store.
+    An Ultimate 64-II of a firmware older than the stored "WiFi Enabled" (#1042)
+    has none either, and reads None here.
     """
-    if info.product not in U64_MK1_PRODUCTS:
+    if info.product not in GET_RANDOM_PRODUCTS:
         return None
     if CFG_WIFI_CATEGORY not in device.configs.category_names():
         return None
@@ -1602,9 +1605,10 @@ def wait_for_wifi_mac(device, info):
 def read_duty(device, wifi_original: dict[str, str]) -> "RandomDuty":
     """What GET_RANDOM owes on this device, from its report.
 
-    On an Ultimate 64 or Ultimate 64 Elite "WiFi Enabled" is set first, and its
-    stored value kept in `wifi_original` for the restore. An Ultimate 64-II has
-    no such setting and is taken as it is, radio on. A device that then cannot
+    Where the device has "WiFi Enabled" it is set first, and its
+    stored value kept in `wifi_original` for the restore. An Ultimate 64-II
+    does the same where its firmware has the setting; one that has none is taken
+    as it is, radio on. A device that then cannot
     owe bytes fails this check, and the Failure is passed on for the
     GET_RANDOM scenarios to fail with.
     """
@@ -2548,7 +2552,7 @@ def wait_for_wifi_address(net: Net, wifi_mac: str, gone: bool, seconds: float) -
 def run_get_random_radio_off(net: Net, duty: RandomDuty, device, device_host: str) -> bool | None:
     """GET_RANDOM hands out bytes with the WiFi radio off, from the SAR ADC source.
 
-    On an Ultimate 64 or Ultimate 64 Elite, "WiFi Enabled" goes to Disabled for the
+    On every product with a "WiFi Enabled" setting, "WiFi Enabled" goes to Disabled for the
     scenario, which turns the module's radio off at once, and back to Enabled after
     it. The off counts as done once the Ultimate's WiFi interface has lost its address,
     which it does on the module's EVENT_DISABLED; if it keeps it, the radio did not go
@@ -2557,8 +2561,8 @@ def run_get_random_radio_off(net: Net, duty: RandomDuty, device, device_host: st
     the module's SAR ADC entropy source; one that meets the radio change may answer
     88, which Net retries.
 
-    Skips where it cannot work: on the Ultimate 64-II, whose radio is switched only
-    from its menu; where the suite reaches the device over WiFi (turning it off would
+    Skips where it cannot work: on an Ultimate 64-II whose firmware has no such
+    setting (its radio is switched only from its menu); where the suite reaches the device over WiFi (turning it off would
     cut the suite off); and where the WiFi interface has no address before the
     scenario (with a static address, or no AP), so the off could not be seen.
     """
@@ -2566,11 +2570,11 @@ def run_get_random_radio_off(net: Net, duty: RandomDuty, device, device_host: st
     if not random_expected(net, duty):
         return None
     check_start("GET_RANDOM hands out bytes with the radio off")
-    if duty.product not in U64_MK1_PRODUCTS:
+    info = device.info()
+    if read_wifi_setting(device, info) is None:
         check_skip(f"this {duty.product} has no {CFG_WIFI_ENABLED!r} setting to switch its "
                    f"radio with; its menu's Disable is an action the suite cannot reach")
         return None
-    info = device.info()
     wifi_mac = info.extra.get("wifi_mac", "") if reports_wifi_mac(info) else ""
     address = wifi_interface_address(net, wifi_mac) if wifi_mac else None
     try:
