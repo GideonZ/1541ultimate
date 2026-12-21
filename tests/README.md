@@ -324,6 +324,7 @@ e2e:
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
+  hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
@@ -428,8 +429,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     95    127    127
-  suite runs                       16     38     95    254    381
+  suites                           16     38     95    128    128
+  suite runs                       16     38     95    256    384
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

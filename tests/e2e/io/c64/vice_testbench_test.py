@@ -41,6 +41,14 @@ directories: `cpu`, `cia`, `interrupts`, `vicii`, `sid`, `drive` (with `vdrive`)
 `memory` (REU and GeoRAM) and `general` (what is left, with the testbench's
 self-test).
 
+Block `hangman` is not VICE's: the Hangman Suite, the five tests of FPGA-Fixx0r
+V1.0 (https://csdb.dk/release/?id=266664) as one program each. Its source is
+`hangman_suite.asm` next to this file, which says what the tests check and
+where they come from, and the suite assembles it. Its list is in this file.
+The four tests that depend on the VIC-II run on a PAL and on an NTSC machine,
+the fifth with either kind of SID. The fifth is the weak one: its limit is
+the release's, and the source says what has been measured against it.
+
 Programs and list are fetched from VICE's repository at a fixed revision, each
 file once, and kept in a cache directory; a run that finds them there needs no
 network. `vice_testbench_sha256.txt` holds the SHA-256 of every file the suite
@@ -77,6 +85,7 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 
 import cli                                                          # noqa: E402
+from assembler import assemble                                      # noqa: E402
 from api import UltimateApi                                         # noqa: E402
 from report import (Failure, check, check_fail, check_ok,   # noqa: E402
                     check_skip, check_start, check_warn, detail, format_exception,
@@ -103,7 +112,27 @@ BLOCKS = {
     "drive": ("drive", "vdrive"),
     "memory": ("REU", "GEO-RAM", "memory-expansions"),
     "general": ("C64", "general", "testbench/selftest"),
+    "hangman": ("hangman",),
 }
+
+# The Hangman Suite: one source, one program per test, and its list in the
+# form of VICE's. The time allowed is about three times what a run takes.
+HANGMAN_SOURCE = Path(__file__).resolve().parent / "hangman_suite.asm"
+HANGMAN_TESTS = {"hangman/ram0000.prg": 1, "hangman/ram0001.prg": 2,
+                 "hangman/openbus-de00.prg": 3, "hangman/colourram.prg": 4,
+                 "hangman/sidbus.prg": 5}
+HANGMAN_LIST = """
+../hangman/,ram0000.prg,exitcode,40000000,vicii-pal
+../hangman/,ram0000.prg,exitcode,40000000,vicii-ntsc
+../hangman/,ram0001.prg,exitcode,40000000,vicii-pal
+../hangman/,ram0001.prg,exitcode,40000000,vicii-ntsc
+../hangman/,openbus-de00.prg,exitcode,40000000,vicii-pal
+../hangman/,openbus-de00.prg,exitcode,40000000,vicii-ntsc
+../hangman/,colourram.prg,exitcode,40000000,vicii-pal
+../hangman/,colourram.prg,exitcode,40000000,vicii-ntsc
+../hangman/,sidbus.prg,exitcode,30000000,sid-old
+../hangman/,sidbus.prg,exitcode,30000000,sid-new
+"""
 
 PASS = 0x00
 FAIL = 0xFF
@@ -194,6 +223,7 @@ class Program:
     cycles: int
     options: tuple[str, ...]
     label: str          # what the report and --filter call it
+    variant: str = ""   # the options that tell it from another entry for the same program
 
     @property
     def name(self) -> str:
@@ -213,7 +243,7 @@ class Program:
     def key(self) -> str:
         """What the list of known failures calls it: the path, and the image if any."""
         mounts = [option for option in self.options if option.partition(":")[0] in IMAGE_OPTIONS]
-        return ",".join([self.path, *mounts])
+        return ",".join([self.path, *mounts, *([self.variant] if self.variant else [])])
 
     @property
     def rerun(self) -> bool:
@@ -254,6 +284,13 @@ def parse_list(text: str, block: str) -> list[Program]:
             label += f" ({posixpath.basename(images[0])})"
         programs.append(Program(f"{directory}/{fields[1]}", int(fields[3]), options, label))
     labels = [program.label for program in programs]
+    # The same program for more than one kind of machine: the options name the kind.
+    programs = [program if labels.count(program.label) == 1 else
+                Program(program.path, program.cycles, program.options,
+                        f"{program.label} ({' '.join(program.options)})",
+                        ",".join(program.options))
+                for program in programs]
+    labels = [program.label for program in programs]
     twice = sorted({label for label in labels if labels.count(label) > 1})
     if twice:
         raise Failure(f"block {block}: more than one entry is called {', '.join(twice)}")
@@ -293,6 +330,8 @@ class Testprogs:
     sums: dict[str, str] | None     # path -> SHA-256; None: take what the repository has
 
     def has(self, path: str) -> bool:
+        if path in HANGMAN_TESTS:
+            return True
         if self.checkout is not None:
             return (self.checkout / path).is_file()
         return self.sums is None or path in self.sums
@@ -313,6 +352,8 @@ class Testprogs:
 
     def fetch(self, path: str) -> bytes:
         """One file below testprogs/. FileNotFoundError when VICE has no such file."""
+        if path in HANGMAN_TESTS:
+            return assemble(HANGMAN_SOURCE, {"TEST": HANGMAN_TESTS[path]})
         if self.checkout is not None:
             return (self.checkout / path).read_bytes()
         if not self.has(path):
@@ -342,7 +383,7 @@ def write_checksums(timeout: float) -> None:
     listing = testprogs.fetch(TEST_LIST).decode("latin-1")
     wanted = {TEST_LIST}
     for block in BLOCKS:
-        for program in parse_list(listing, block):
+        for program in parse_list(listing, block):      # none of the Hangman Suite's there
             wanted.add(program.path)
             if program.image:
                 wanted.add(program.image[1])
@@ -685,7 +726,8 @@ def run(args) -> None:
         return None
     testprogs = Testprogs(Path(args.testprogs) if args.testprogs else None, args.timeout,
                           parse_checksums(CHECKSUMS.read_text(encoding="utf-8")))
-    listing = testprogs.fetch(TEST_LIST).decode("latin-1")
+    listing = (HANGMAN_LIST if args.block == "hangman"
+               else testprogs.fetch(TEST_LIST).decode("latin-1"))
     programs = select(listing, args.block, args.filter)
     if args.list:
         for program in programs:
@@ -702,7 +744,8 @@ def run(args) -> None:
     wanted = sorted({program.path for program in programs}
                     | {program.image[1] for program in programs if program.image})
     files = {}
-    with check(f"{len(wanted)} files of VICE r{REVISION}, fetched where the cache lacks them"):
+    with check(f"{len(wanted)} programs assembled" if args.block == "hangman" else
+               f"{len(wanted)} files of VICE r{REVISION}, fetched where the cache lacks them"):
         for path in wanted:
             try:
                 files[path] = testprogs.fetch(path)

@@ -18,3 +18,20 @@ general/Lorenz-2.15/src/trap17.prg bit 3 of $01 reads 1 as an input
 # disk, is not there. An entry with a disk image carries the image after a comma.
 C64/autostart/defaults/test.prg needs LOAD"TEST",8; the suite starts a program from memory
 C64/autostart/defaults/test.prg,mountd64:test.d64 needs LOAD"TEST",8; the suite starts a program from memory
+
+# The Hangman Suite (block hangman, source in hangman_suite.asm). Each of these
+# four tests lets the CPU access an address where no chip drives all eight data
+# lines, in a chosen cycle of the raster line, and expects the byte the VIC-II
+# fetched in the first half of that cycle: a write to $0000 or $0001 puts it
+# into the RAM below the processor port, a read of $DE00 returns it, and a
+# read of the colour RAM returns it in the upper four bits. A real C64 passes
+# all four. Here the RAM below the port gets another byte, $DE00 reads $FF in
+# every cycle, and the colour RAM's upper four bits are not the VIC-II's.
+hangman/ram0000.prg,vicii-pal a write to $0000 does not store the byte the VIC-II fetched
+hangman/ram0000.prg,vicii-ntsc a write to $0000 does not store the byte the VIC-II fetched
+hangman/ram0001.prg,vicii-pal a write to $0001 does not store the byte the VIC-II fetched
+hangman/ram0001.prg,vicii-ntsc a write to $0001 does not store the byte the VIC-II fetched
+hangman/openbus-de00.prg,vicii-pal $DE00 reads $FF, not the byte the VIC-II fetched
+hangman/openbus-de00.prg,vicii-ntsc $DE00 reads $FF, not the byte the VIC-II fetched
+hangman/colourram.prg,vicii-pal the colour RAM's upper four bits are not the VIC-II's
+hangman/colourram.prg,vicii-ntsc the colour RAM's upper four bits are not the VIC-II's

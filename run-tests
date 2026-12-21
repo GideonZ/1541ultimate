@@ -747,6 +747,11 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block drive", manual=True),
     Suite("e2e", "vice-memory", "tests/e2e/io/c64/vice_testbench_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block memory", manual=True),
+    # The Hangman Suite: the five tests of FPGA-Fixx0r V1.0, one program each,
+    # assembled from hangman_suite.asm next to the suite. Same runner and same
+    # list of known failures as the blocks of VICE's testbench; nothing to fetch.
+    Suite("e2e", "hangman-suite", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block hangman", manual=True),
     # Manual: switches the machine off and wakes it with a packet, so it needs
     # the device on Wi-Fi and the harness in its broadcast domain. Actuators
     # and packet target may also come from U64_POWER_*_CMD and U64_WOL_*.
