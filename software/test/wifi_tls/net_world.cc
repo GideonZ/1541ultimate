@@ -906,6 +906,9 @@ int wifi_tls_step(uint8_t slot, uint16_t tag, wifi_tls_step_t *st, uint32_t time
         }
     }
     bool again = false;
+    // Models mbedTLS pulling no input while a record's plaintext is undrained: any ciphertext is refused then. That is
+    // stricter than the real engine, which refuses only an offer that exceeds its free input room, and never an
+    // empty one.
     if (m.refuse_while_pt && (st->ct_in_len > 0) && (s.state == WIFI_TLS_ESTABLISHED) && !s.pt.empty()) {
         again = true;
     } else if (m.again_next > 0) {

@@ -1426,6 +1426,7 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
                         if (result == 0) {
                             tls_held_taken(e, &st);
                         }
+                        tls_hold_book(e, &st, result);
                         e->module_more = (st.pt_out_len != 0) || (result == WIFI_TLS_AGAIN);
                         if (st.pt_out_len) {
                             memcpy(e->rx, tls_pt, st.pt_out_len);
