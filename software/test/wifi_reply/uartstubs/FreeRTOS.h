@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 typedef long BaseType_t;
+typedef unsigned long UBaseType_t;
 typedef unsigned long TickType_t;
 typedef void *QueueHandle_t;
 typedef void *SemaphoreHandle_t;

@@ -27,8 +27,9 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.27"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.28"
 #define IDENT_MAJOR   1
+// 1.28: merge of master (1.23, 1.24) into the TLS branch; the merged module differs from every earlier 1.27.
 // 1.27: CMD_GET_RANDOM no longer checks the random source a second time after the draw; the entropy gate
 //       it holds already keeps the radio from changing.
 // 1.26: the TLS root list (software/u64ctrl/ca) drops the roots NSS master has deleted, no longer trusts
@@ -41,6 +42,10 @@ void send_keepalive();
 //       software/u64ctrl/ca as the certificate bundle.
 // 1.21: CMD_GET_RANDOM, served with the radio off too, from the SAR ADC source.
 // 1.20: built with ESP-IDF 6.1.1.
+// 1.24: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
+// of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
+// 1.23: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame
+// instead of delivering a cut or glued frame to the dispatcher.
 // 1.18: the idle connector handles every queued command and event before it waits, so a
 // Disable behind an Enable is not left queued; the wait for its own disconnect is bounded
 // (3 s); events from before a radio stop are dropped; a CMD_WIFI_CONNECT must hold the
@@ -57,7 +62,7 @@ void send_keepalive();
 // Disconnected forever. The Ultimate's updater only reflashes the module
 // when this differs from what the module reports, so a module change that
 // does not bump it is silently never installed.
-#define IDENT_MINOR   27
+#define IDENT_MINOR   28
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072 // TLS runs on its own task, so this stays small
 

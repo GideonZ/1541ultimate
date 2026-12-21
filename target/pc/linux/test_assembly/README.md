@@ -1,4 +1,4 @@
-# Assembly64 response completion regression
+# Assembly64 host regression
 
 Run on Linux with GCC/G++, Make and POSIX sockets:
 
@@ -24,7 +24,7 @@ Coverage includes all three JSON callers and the binary download/cache path:
 - A complete retry returns the exact bytes; a subsequent cache hit needs no new
   HTTP request. Complete empty and chunked downloads remain usable.
 
-This is a host integration regression, not a hardware or FTP end-to-end test.
-The real filesystem entry point used by the download/cache path is exercised;
-the physical storage medium is substituted. Firmware networking, scheduling and
-storage faults require separate device validation.
+The browser reload case compiles the production Assembly64 wrapper and calls
+child invalidation through the browser's base type. A fixture supplies disk
+children and verifies that opening the refreshed listing reads the current
+entries. The Jumpman Junior menu sequence and disk mount require a device.

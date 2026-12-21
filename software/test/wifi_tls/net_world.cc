@@ -460,6 +460,13 @@ static void server_hears(int s)
     }
 }
 
+// The UDP commands are not exercised here: the target is linked with it, and a datagram goes nowhere
+ssize_t lwip_sendto(int s, const void *dataptr, size_t size, int flags, const struct sockaddr *to, socklen_t tolen)
+{
+    errno = EBADF;
+    return -1;
+}
+
 ssize_t lwip_send(int s, const void *dataptr, size_t size, int flags)
 {
     if (!valid(s)) {

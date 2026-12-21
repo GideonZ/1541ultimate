@@ -1493,7 +1493,7 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
             e->rx_off = 0;
         }
         read_header(&data_message, n);
-        start_read_reply(n, &c_status_ok, reply, status);
+        start_read_reply(n, 2, &c_status_ok, reply, status);
         return;
     }
     if (!e->rx_len && (e->failed || (e->end != TLS_END_NONE))) {

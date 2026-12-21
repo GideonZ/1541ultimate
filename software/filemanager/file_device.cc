@@ -20,9 +20,6 @@ FileDevice :: ~FileDevice()
 {
     //printf("Destructing FileDevice %p\n", this);
     detach_disk();
-	if(info.fs) {
-		delete info.fs;
-    }
 }
 
 void FileDevice :: attach_disk(int block_size)
@@ -41,6 +38,14 @@ void FileDevice :: detach_disk(void)
 {
     if(disk) {
         cleanup_children();
+        // Free the file system before the disk it uses, unless something is still open in it:
+        // FatFs calls in other tasks are not locked against a detach.
+        if (info.fs) {
+            if (info.fs->detach_handles()) {
+                delete info.fs;
+            }
+            info.fs = NULL;
+        }
         delete disk;
     }
     disk = NULL;

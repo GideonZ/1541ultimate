@@ -13,6 +13,10 @@ seconds at a time under steady traffic.
 Every read must return the pattern, every write must be in RAM 0.3 seconds
 later, and nothing may fail. The menu is closed at the end, without a reset
 while it is open, and the machine must be at the READY prompt.
+
+Opening the menu must also run no code on the 6510 (GideonZ/1541ultimate#1205).
+`menu_freeze_cpu.asm` masks every interrupt and fills the stack page. An NMI
+leaves its return address there, whatever its handler restores afterwards.
 """
 
 from __future__ import annotations
@@ -30,8 +34,10 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 from api import UltimateApi  # noqa: E402
+from assembler import assemble  # noqa: E402
 from report import (Failure, check, detail, format_exception,  # noqa: E402
                     suite_fail, suite_ok, warn)
+from wait import wait_until  # noqa: E402
 
 SUITE = "menu_freeze_dma_test"
 ADDRESS = 0xC000
@@ -47,6 +53,13 @@ READBACK_SETTLE_SECONDS = 0.3
 # Back-to-back REST starves the prio-0 menu task so it never opens (measured on a C64U: 0 ms never, 5 ms always).
 OPERATION_GAP_SECONDS = 0.005
 MENU_CLOSE_SETTLE_SECONDS = 1.5
+# The program, the page it fills and its counter; see menu_freeze_cpu.asm.
+CPU_PROGRAM = Path(__file__).resolve().parent / "menu_freeze_cpu.asm"
+STACK_PAGE = 0x0100
+STACK_FILL = bytes([0xA5]) * 256
+COUNTER = 0xC100
+CPU_ROUNDS = 5
+CPU_TIMEOUT_SECONDS = 10.0
 
 
 def flood(api: UltimateApi, presser: UltimateApi, sampler: UltimateApi,
@@ -138,6 +151,34 @@ def kind(data: bytes) -> str:
     return "all $FF" if data == ALL_FF else f"{data[:8].hex()}..."
 
 
+def check_cpu_left_alone(api: UltimateApi) -> None:
+    """Open and close the menu over the program, and look for a foreign push."""
+    def counting() -> bool:
+        before = api.machine.readmem(COUNTER, 2)
+        time.sleep(0.05)
+        return api.machine.readmem(COUNTER, 2) != before
+
+    code, _, body = api.runners.upload("run_prg", assemble(CPU_PROGRAM))
+    if code != 200:
+        raise Failure(f"runners:run_prg returned HTTP {code}: {body[:160]!r}")
+    wait_until(lambda: api.machine.readmem(STACK_PAGE, 256) == STACK_FILL and counting(),
+               "the program to fill the stack page and count", timeout=CPU_TIMEOUT_SECONDS)
+    for number in range(1, CPU_ROUNDS + 1):
+        for want_open in (True, False):
+            api.machine.menu_button()
+            wait_until(lambda want=want_open: api.machine.menu_open() == want,
+                       f"the menu to {'open' if want_open else 'close'}",
+                       timeout=CPU_TIMEOUT_SECONDS)
+        wait_until(counting, f"the program to run on after menu round {number}",
+                   timeout=CPU_TIMEOUT_SECONDS)
+        page = api.machine.readmem(STACK_PAGE, 256)
+        pushed = [f"${STACK_PAGE + i:04X}={byte:02X}" for i, byte in enumerate(page)
+                  if byte != STACK_FILL[i]]
+        if pushed:
+            raise Failure(f"menu round {number}: code ran on the 6510, which pushed "
+                          f"{' '.join(pushed[:8])}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_device_arguments(parser, timeout=10.0)
@@ -183,6 +224,12 @@ def main() -> int:
             if jiffy(api) == first:
                 raise Failure(f"the jiffy clock at $00A0 stands at {first.hex()}: "
                               "the 6510 is not running")
+
+        with check(f"the menu opens and closes {CPU_ROUNDS} times without running code "
+                   "on the 6510"):
+            check_cpu_left_alone(api)
+            if not api.machine.reset(force=True):
+                raise Failure("the machine did not reach READY after the program")
     except Failure as exc:
         recover(api)
         suite_fail(SUITE, format_exception(exc))

@@ -658,6 +658,21 @@ static bool active_screen_read_safe(UserInterface *ui)
     return true;
 }
 
+bool UserInterface :: is_live(UserInterface *ui)
+{
+    bool found = false;
+    IndexedList<UserInterface *> *interfaces = get_user_interfaces();
+    portENTER_CRITICAL();
+    for (int i = 0; i < interfaces->get_elements(); i++) {
+        if ((*interfaces)[i] == ui) {
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL();
+    return found;
+}
+
 bool UserInterface :: copy_active_screen_matrix(uint8_t *dest, int dest_len)
 {
     bool copied = false;

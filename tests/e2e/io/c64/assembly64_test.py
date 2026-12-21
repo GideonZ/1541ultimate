@@ -29,12 +29,15 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
 sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                             if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
+from api import UltimateApi
+from backend import innermost_frames
+from browser import Browser
 import rest as rest_lib
 import targets
 from report import (
@@ -795,6 +798,83 @@ def scenario_reopen_repeatedly(device: Device) -> None:
     recover(device, "repeated open and abandon")
 
 
+JUMPMAN_RESULT = "Jumpman (Albert)"
+JUMPMAN_DISK = "jumpman_junior_albert.d64"
+
+
+def jumpman_programs(device: Device) -> list[str]:
+    """PRG rows inside the Assembly64 window, in disk order."""
+    rows = device.rows() or []
+    frames = innermost_frames(rows)
+    if len(frames) != 1:
+        return []
+    top, bottom, left, right = frames[0]
+    entries = [row[left + 1:right].strip() for row in rows[top + 1:bottom]]
+    return [row for row in entries if "PRG" in row.split()[1:]]
+
+
+def scenario_jumpman_reload(device: Device) -> None:
+    """Mount and run from Assembly64, then interrupt and open another PRG."""
+    api = UltimateApi(device.host, device.password, device.timeout)
+    drive = api.drives.get("a")
+    if not drive.enabled or drive.mounted:
+        raise Skip("the Jumpman Junior test requires drive A to be enabled and empty")
+
+    browser = Browser(device.backend, device.entry_rows, device.status_row)
+    mount_requested = False
+    try:
+        with check("search Assembly64 for Jumpman and open the Albert disk"):
+            device.form.open()
+            field = device.form.first_field()
+            device.form.edit(field)
+            device.form.enter_text("jumpman")
+            device.form.confirm()
+            device.form.submit()
+            browser.select_framed_entry(JUMPMAN_RESULT)
+            device.send_key("ENTER")
+            if not wait_until(lambda: JUMPMAN_DISK in device.text().lower(), QUERY_TIMEOUT):
+                raise Failure(f"the Albert result did not list {JUMPMAN_DISK}:\n{device.text()}")
+            # This result lists one disk image, selected when the entries open.
+            device.send_key("RIGHT")
+            if not wait_until(lambda: len(jumpman_programs(device)) >= 2, QUERY_TIMEOUT):
+                raise Failure(f"the disk did not show at least two PRG rows:\n{device.text()}")
+            first, second, *_ = jumpman_programs(device)
+            if not first.startswith("JUMPMAN JUNIOR ") or not second.startswith("JUMPMAN "):
+                raise Failure(f"unexpected first two PRGs on the Albert disk: {first!r}, {second!r}")
+            browser.select_framed_entry(first)
+
+        with check("Mount & Run on the first PRG mounts the Albert disk and releases the menu"):
+            mount_requested = True
+            try:
+                browser.choose_overlay_item(browser.open_context_menu(), "Mount & Run")
+            except Failure as exc:
+                if not str(exc).startswith("menu screen unavailable after"):
+                    raise
+            if not device.wait_menu(want_open=False, timeout=QUERY_TIMEOUT):
+                raise Failure("Mount & Run did not release the menu")
+            if not wait_until(
+                lambda: PurePosixPath(api.drives.get("a").image_file).name.lower() == JUMPMAN_DISK,
+                QUERY_TIMEOUT,
+            ):
+                raise Failure(f"drive A did not mount {JUMPMAN_DISK}: {api.drives.get('a')}")
+
+        with check("interrupt and press Enter on a different PRG in the same disk"):
+            press_menu_button(device)
+            if not wait_until(lambda: second in jumpman_programs(device), QUERY_TIMEOUT):
+                raise Failure(f"the mounted disk listing did not return:\n{device.text()}")
+            browser.select_framed_entry(second)
+            before = browser.rows()
+            device.send_key("ENTER")
+            actions = browser.wait_for_overlay(before)
+            if not {"Run", "Load", "Mount & Run"}.issubset(actions):
+                raise Failure(f"second PRG offered unexpected actions: {actions}")
+            api.info()
+    finally:
+        if mount_requested:
+            teardown_step("remove the Jumpman Junior disk", lambda: api.drives.remove("a"))
+        teardown_step("return to the root browser", lambda: recover(device, "Jumpman Junior cleanup"))
+
+
 SCENARIOS = {
     "open-and-leave": scenario_open_and_leave,
     "query": scenario_query_returns_results,
@@ -818,15 +898,19 @@ def main() -> int:
         default=int(os.environ.get("U64_TELNET_PORT", "23")),
     )
     add_mode_argument(parser, default=os.environ.get("U64_MODE", "overlay"))
-    parser.add_argument("--test", action="append", choices=("all", *SCENARIOS))
+    parser.add_argument("--test", action="append", choices=("all", *SCENARIOS, "jumpman-reload"))
     args = parser.parse_args()
 
     selected = args.test or ["all"]
-    names = list(SCENARIOS) if "all" in selected else [n for n in SCENARIOS if n in selected]
+    scenarios = {**SCENARIOS, "jumpman-reload": scenario_jumpman_reload}
+    names = list(SCENARIOS) if "all" in selected else [n for n in scenarios if n in selected]
 
     password = args.password or None
     if not device_is_alive(args.host, password, args.timeout):
         raise Failure(f"{args.host} is not answering REST requests")
+    if names == ["jumpman-reload"] and args.mode == MODE_TELNET:
+        suite_skip("assembly64_test", "the Jumpman Junior test interrupts the on-device menu")
+        return 0
 
     backend = make_backend(
         args.mode,
@@ -848,7 +932,9 @@ def main() -> int:
 
     try:
         for name in names:
-            SCENARIOS[name](device)
+            if name == "jumpman-reload" and device.search_in_launcher:
+                raise Skip("the Jumpman Junior test requires Assembly64")
+            scenarios[name](device)
     except Skip as exc:
         suite_skip("assembly64_test", str(exc))
         teardown_step("put the UI back after skipping",

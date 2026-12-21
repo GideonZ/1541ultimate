@@ -67,12 +67,12 @@ namespace monitor_io {
 struct FakeMonitorIOState {
     bool pick_file_result;
     char pick_path[256];
-    char pick_name[64];
+    char pick_name[256];
     int pick_file_calls;
     bool last_pick_save_mode;
     bool load_called;
     char load_path[256];
-    char load_name[64];
+    char load_name[256];
     uint16_t load_start_addr;
     bool load_use_prg;
     uint32_t load_offset;
@@ -84,7 +84,7 @@ struct FakeMonitorIOState {
 
     bool save_called;
     char save_path[256];
-    char save_name[64];
+    char save_name[256];
     uint16_t save_start;
     uint16_t save_end;
     const char *save_error;
@@ -1345,62 +1345,27 @@ static int test_x_is_not_an_exit(void)
     return 0;
 }
 
-static int test_d_is_reserved_and_a_opens_assembly(void)
+static int test_a_opens_assembly(void)
 {
-    // `A` opens the Assembly view. `D` does not open it or anything else: the
-    // key is reserved for a future Debug mode, and a reservation that only
-    // exists as an intention is one refactor away from being spent. An older
-    // copy of the E2E suite did press `D` for this view, so the binding has
-    // already drifted once.
-    {
-        TestUserInterface ui;
-        CaptureScreen screen;
-        FakeMemoryBackend backend;
-        char header[39];
-        const int keys[] = { 'a', KEY_BREAK };
-        FakeKeyboard kb(keys, 2);
-        ui.screen = &screen;
-        ui.keyboard = &kb;
-        monitor_reset_saved_state();
+    TestUserInterface ui;
+    CaptureScreen screen;
+    FakeMemoryBackend backend;
+    char header[39];
+    const int keys[] = { 'a', KEY_BREAK };
+    FakeKeyboard kb(keys, 2);
+    ui.screen = &screen;
+    ui.keyboard = &kb;
+    monitor_reset_saved_state();
 
-        BackendMachineMonitor mon(&ui, &backend);
-        mon.init(&screen, &kb);
-        if (expect(mon.poll(0) == 0, "A must not leave the monitor.")) return 1;
-        screen.get_slice(1, 3, 38, header);
-        if (expect(strstr(header, "ASM") != 0, "A must open the Assembly view.")) {
-            printf("  header was %s\n", header);
-            return 1;
-        }
-        mon.deinit();
+    BackendMachineMonitor mon(&ui, &backend);
+    mon.init(&screen, &kb);
+    if (expect(mon.poll(0) == 0, "A must not leave the monitor.")) return 1;
+    screen.get_slice(1, 3, 38, header);
+    if (expect(strstr(header, "ASM") != 0, "A must open the Assembly view.")) {
+        printf("  header was %s\n", header);
+        return 1;
     }
-    {
-        // From the opening view, D changes nothing at all: not the view, not
-        // the screen, and it does not leave the monitor.
-        TestUserInterface ui;
-        CaptureScreen screen;
-        FakeMemoryBackend backend;
-        char before[6][39], after[6][39];
-        const int keys[] = { 'D', 'd', KEY_BREAK };
-        FakeKeyboard kb(keys, 3);
-        ui.screen = &screen;
-        ui.keyboard = &kb;
-        monitor_reset_saved_state();
-
-        BackendMachineMonitor mon(&ui, &backend);
-        mon.init(&screen, &kb);
-        for (int r = 0; r < 6; r++) screen.get_slice(1, r + 3, 38, before[r]);
-        if (expect(mon.poll(0) == 0, "D must not leave the monitor.")) return 1;
-        if (expect(mon.poll(0) == 0, "d must not leave the monitor.")) return 1;
-        for (int r = 0; r < 6; r++) screen.get_slice(1, r + 3, 38, after[r]);
-        for (int r = 0; r < 6; r++) {
-            if (expect(strcmp(before[r], after[r]) == 0,
-                       "D is reserved for Debug mode and must change nothing.")) {
-                printf("  row %d was %s, now %s\n", r, before[r], after[r]);
-                return 1;
-            }
-        }
-        mon.deinit();
-    }
+    mon.deinit();
     return 0;
 }
 
@@ -1555,6 +1520,8 @@ static int test_parsers_and_formatters(void)
 
     if (expect(monitor_parse_expression("$1234", &value) == MONITOR_OK && value == 0x1234, "Hex expression parse failed.")) return 1;
     if (expect(monitor_parse_expression("0x1234", &value) == MONITOR_SYNTAX, "0x-prefixed expressions must be rejected.")) return 1;
+    if (expect(monitor_parse_expression("$10000", &value) == MONITOR_RANGE, "A five-digit hex value must be out of range.")) return 1;
+    if (expect(monitor_parse_expression("$1$2", &value) == MONITOR_SYNTAX, "Text after a hex value must be rejected.")) return 1;
     if (expect(monitor_parse_expression("4660", &value) == MONITOR_OK && value == 0x1234, "Decimal expression parse failed.")) return 1;
     if (expect(monitor_parse_expression("%0001001000110100", &value) == MONITOR_OK && value == 0x1234, "Binary expression parse failed.")) return 1;
 
@@ -1722,6 +1689,35 @@ static int test_parsers_and_formatters(void)
         char bank_31[40];
         char bank_27[40];
         char bank_37[40];
+
+    // The row reports two banks: the view bank the O key selects, and the live
+    // execution bank read from $0001. They agree most of the time and the row
+    // says "CPUn"; where they differ it says "CxOy", x live and y view, which
+    // is the only way the user can tell a view that is pointed somewhere else
+    // from one that is following the machine.
+    {
+        char same[40];
+        char differ[40];
+        monitor_format_status_line_banks(same, 0x07, 0x07, 0);
+        if (expect(strncmp(same, "CPU7 ", 5) == 0,
+                   "Matching view and live banks must read CPUn")) {
+            printf("  %s\n", same);
+            return 1;
+        }
+        monitor_format_status_line_banks(differ, 0x07, 0x05, 0);
+        if (expect(strncmp(differ, "C5O7 ", 5) == 0,
+                   "A view bank that differs from the live bank must read CxOy")) {
+            printf("  %s\n", differ);
+            return 1;
+        }
+        // The region labels follow the view bank, not the live one: they say
+        // what this view maps, which is what the addresses on screen came from.
+        if (expect(strstr(differ, "$E:KRN") != NULL,
+                   "CxOy region labels must describe the view bank")) {
+            printf("  %s\n", differ);
+            return 1;
+        }
+    }
 
         monitor_format_status_line(bank_28, 0x28, 0);
         monitor_format_status_line(bank_30, 0x30, 0);
@@ -2539,29 +2535,29 @@ static int test_monitor_interaction(void)
     screen.get_slice(1, 4, 8, line);
     if (expect(strncmp(line, "a000 aa", 7) == 0 || strncmp(line, "A000 AA", 7) == 0, "CPU0 should expose RAM at A000.")) return 1;
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "CPU0 $A:RAM $D:RAM $E:RAM VIC2 $8000") == status,
+    if (expect(strstr(status, "C7O0 $A:RAM $D:RAM $E:RAM VIC2 $8000") == status,
                "CPU0 status did not update after O.")) return 1;
 
     if (expect(help_monitor.poll(0) == 0, "CPU bank cycle to CPU1 failed.")) return 1;
     screen.get_slice(1, 4, 8, line);
     if (expect(strncmp(line, "a000 aa", 7) == 0 || strncmp(line, "A000 AA", 7) == 0, "CPU1 should keep A000 in RAM.")) return 1;
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "CPU1 $A:RAM $D:CHR $E:RAM VIC2 $8000") == status,
+    if (expect(strstr(status, "C7O1 $A:RAM $D:CHR $E:RAM VIC2 $8000") == status,
                "CPU1 status did not update after O.")) return 1;
 
     if (expect(help_monitor.poll(0) == 0, "F3 help open failed.")) return 1;
     screen.get_slice(1, 3, 38, status);
     if (expect(strstr(status, "HELP") == status, "Help header should replace the normal view header.")) return 1;
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "F1/SH+SP   Page up  F7/SP   Page down") == status,
+    if (expect(strstr(status, "F1/SH+SPC Page Up  F7/SPACE Page Down") == status,
                "Help view should show the paging shortcuts on the footer row.")) return 1;
     // Every character of the help reads in one colour, keys included. The
     // footer row is drawn on the status row rather than from the help table,
     // so it is the row that would drift first. get_slice(1, ...) starts one
     // column in from the border, and screen.colors is indexed by the absolute
     // column, so status[i] is screen.colors[22][i + 1]. Column 1 is the first
-    // character of "F1/SH+SP" and column 21 the first of "F7/SP"; 9 and 20 are
-    // the spaces around "Page up".
+    // character of "F1/SH+SPC" and column 20 the first of "F7/SPACE"; 10 and
+    // 19 are the spaces around "Page Up".
     {
         int body = screen.colors[22][9];
         for (int col = 1; col <= 36; col++) {
@@ -2604,7 +2600,7 @@ static int test_monitor_interaction(void)
         esc_help_monitor.init(&screen, &esc_help_keyboard);
         if (expect(esc_help_monitor.poll(0) == 0, "F3 should open help before ESC handling is tested.")) return 1;
         screen.get_slice(1, 22, 38, status);
-        if (expect(strstr(status, "F1/SH+SP   Page up  F7/SP   Page down") == status,
+        if (expect(strstr(status, "F1/SH+SPC Page Up  F7/SPACE Page Down") == status,
                     "Help must show the paging shortcuts before ESC closes it.")) return 1;
         if (expect_help_visible(screen, ui, "Help must be visible before ESC closes it.")) return 1;
         if (expect(esc_help_monitor.poll(0) == 0, "ESC should close help without exiting the monitor.")) return 1;
@@ -2645,12 +2641,12 @@ static int test_monitor_interaction(void)
         BackendMachineMonitor vic_monitor(&ui, &banked_backend);
         vic_monitor.init(&screen, &idle_keyboard);
         screen.get_slice(1, 22, 38, status);
-        if (expect(strstr(status, "CPU7 $A:BAS $D:I/O $E:KRN VIC2 $8000") == status,
+        if (expect(strstr(status, "C0O7 $A:BAS $D:I/O $E:KRN VIC2 $8000") == status,
                    "Idle VIC refresh test should preserve the selected default CPU7 bank.")) return 1;
         banked_backend.live_dd00 = 0x00;
         if (expect(vic_monitor.poll(0) == 0, "VIC idle refresh poll failed.")) return 1;
         screen.get_slice(1, 22, 38, status);
-        if (expect(strstr(status, "CPU7 $A:BAS $D:I/O $E:KRN VIC3 $C000") == status,
+        if (expect(strstr(status, "C0O7 $A:BAS $D:I/O $E:KRN VIC3 $C000") == status,
                    "VIC status did not refresh after DD00 change.")) return 1;
         vic_monitor.deinit();
     }
@@ -2975,14 +2971,17 @@ static int test_monitor_default_cpu_bank_and_vic_shortcuts(void)
         KEY_BREAK
     };
     FakeKeyboard keyboard(keys, sizeof(keys) / sizeof(keys[0]));
+    // The live machine sits in bank 0 for this test, so every view the O key
+    // selects other than 0 reads as CxOy, x live and y view. Only the last
+    // step, where the view comes back to 0, reads as CPUn.
     static const char *cpu_cycle_status[] = {
-        "CPU1 $A:RAM $D:CHR $E:RAM VIC2 $8000",
-        "CPU2 $A:RAM $D:CHR $E:KRN VIC2 $8000",
-        "CPU3 $A:BAS $D:CHR $E:KRN VIC2 $8000",
-        "CPU4 $A:RAM $D:RAM $E:RAM VIC2 $8000",
-        "CPU5 $A:RAM $D:I/O $E:RAM VIC2 $8000",
-        "CPU6 $A:RAM $D:I/O $E:KRN VIC2 $8000",
-        "CPU7 $A:BAS $D:I/O $E:KRN VIC2 $8000",
+        "C0O1 $A:RAM $D:CHR $E:RAM VIC2 $8000",
+        "C0O2 $A:RAM $D:CHR $E:KRN VIC2 $8000",
+        "C0O3 $A:BAS $D:CHR $E:KRN VIC2 $8000",
+        "C0O4 $A:RAM $D:RAM $E:RAM VIC2 $8000",
+        "C0O5 $A:RAM $D:I/O $E:RAM VIC2 $8000",
+        "C0O6 $A:RAM $D:I/O $E:KRN VIC2 $8000",
+        "C0O7 $A:BAS $D:I/O $E:KRN VIC2 $8000",
         "CPU0 $A:RAM $D:RAM $E:RAM VIC2 $8000",
     };
     static const char *vic_cycle_status[] = {
@@ -3012,7 +3011,7 @@ static int test_monitor_default_cpu_bank_and_vic_shortcuts(void)
     monitor.init(&screen, &keyboard);
 
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "CPU7 $A:BAS $D:I/O $E:KRN VIC2 $8000") == status,
+    if (expect(strstr(status, "C0O7 $A:BAS $D:I/O $E:KRN VIC2 $8000") == status,
                "Fresh monitor sessions must default to CPU7 regardless of the live machine bank.")) return 1;
 
     if (expect(monitor.poll(0) == 0, "Jump command failed for CPU/VIC shortcut test.")) return 1;
@@ -3215,7 +3214,7 @@ static int test_monitor_kernal_bank_switch_and_ram_interaction(void)
     if (expect(monitor.poll(0) == 0, "CPU bank cycle to CPU4 failed for KERNAL banking test.")) return 1;
     if (expect(monitor.poll(0) == 0, "CPU bank cycle to CPU5 failed for KERNAL banking test.")) return 1;
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "CPU5 $A:RAM $D:I/O $E:RAM VIC2 $8000") == status,
+    if (expect(strstr(status, "C7O5 $A:RAM $D:I/O $E:RAM VIC2 $8000") == status,
                "CPU5 status did not expose RAM at E000.")) return 1;
     screen.get_slice(1, 4, MONITOR_HEX_ROW_CHARS, line);
     if (expect(strstr(line, "e000 55 bb") == line || strstr(line, "E000 55 BB") == line,
@@ -4012,7 +4011,8 @@ static int test_asm_number_popup_targets_operands(void)
         CaptureScreen screen;
         FakeMemoryBackend backend;
         char line[32];
-        const int keys[] = { 'J', 'A', 'N', '1', '2', '3', '4', KEY_RETURN, KEY_BREAK, KEY_BREAK };
+        const int keys[] = { 'J', 'A', 'N', '5', KEY_DELETE, KEY_RETURN,
+                             '1', '2', '3', '4', KEY_RETURN, KEY_BREAK, KEY_BREAK };
         FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
 
         backend.write(0x9010, 0xB9);
@@ -4038,6 +4038,15 @@ static int test_asm_number_popup_targets_operands(void)
         get_popup_line(screen, 6, line, sizeof(line));
         if (expect(strncmp(line, "Calc with +-*/ $Hex Dec %Bin", 28) == 0,
                    "ASM Number popup must show the compact calculator legend after removing redundant rows.")) return 1;
+        for (int i = 0; i < 2; i++) {
+            if (expect(mon.poll(0) == 0, "ASM word Number test: type and delete failed.")) return 1;
+        }
+        get_popup_line(screen, 1, line, sizeof(line));
+        if (expect(strstr(line, "Hex      $FF99") == line,
+                   "DEL of the only typed digit must restore the operand word.")) return 1;
+        if (expect(mon.poll(0) == 0, "ASM word Number test: commit after DEL failed.")) return 1;
+        if (expect(backend.read(0x9011) == 0x99 && backend.read(0x9012) == 0xFF,
+                   "Return after DEL must leave both operand bytes unchanged.")) return 1;
         for (int i = 0; i < 5; i++) {
             if (expect(mon.poll(0) == 0, "ASM word Number test: editing/commit failed.")) return 1;
         }
@@ -4618,8 +4627,8 @@ static int test_asm_cpu_bank_cycle_preserves_screen_row(void)
     if (expect(strstr(header, "MONITOR ASM $A006") == header,
                "CPU bank cycling in ASM view must preserve the logical cursor address when possible.")) return 1;
     screen.get_slice(1, 22, 38, status);
-    if (expect(strstr(status, "CPU0 ") == status,
-               "CPU bank cycling test must actually advance the visible CPU bank status.")) return 1;
+    if (expect(strstr(status, "C7O0 ") == status,
+               "CPU bank cycling test must advance the view bank, which the live bank 7 makes read C7O0.")) return 1;
     if (expect(mon.poll(0) == 1, "ASM bank-anchor test: exit failed.")) return 1;
     mon.deinit();
     return 0;
@@ -5242,6 +5251,36 @@ static int test_opcode_picker_near_bottom_refresh_stays_inside_content(void)
     if (expect(mon.poll(0) == 0, "Lower-border popup bounds test: RUN/STOP should close the picker first.")) return 1;
     if (expect(mon.poll(0) == 0, "Lower-border popup bounds test: RUN/STOP should leave edit mode next.")) return 1;
     mon.deinit();
+
+    // On the bottom row the box moves up, so the opcode Return writes is shown.
+    n = 0;
+    keys[n++] = 'A';
+    keys[n++] = 'E';
+    for (int i = 0; i < 17; i++) keys[n++] = KEY_DOWN;
+    keys[n++] = 'L';
+    keys[n++] = 'D';
+    keys[n++] = 'A';
+    keys[n++] = KEY_RETURN;
+    FakeKeyboard bottom_kb(keys, n);
+    ui.keyboard = &bottom_kb;
+    monitor_reset_saved_state();
+    for (uint16_t addr = 0x0000; addr < 0x0020; addr++) {
+        backend.write(addr, 0xEA);
+    }
+
+    BackendMachineMonitor bottom(&ui, &backend);
+    bottom.init(&screen, &bottom_kb);
+    for (int i = 0; i < n - 1; i++) {
+        if (expect(bottom.poll(0) == 0, "Bottom-row opcode picker test: setup failed.")) return 1;
+    }
+    char row[39];
+    screen.get_slice(1, 21, 38, row);
+    if (expect(strstr(row, "LDA #") != NULL,
+               "Opcode picker on the bottom row must show the selected entry.")) return 1;
+    if (expect(bottom.poll(0) == 0, "Bottom-row opcode picker test: commit failed.")) return 1;
+    if (expect(backend.read(0x0011) == 0xA9,
+               "Return on the bottom row must write the opcode the picker shows.")) return 1;
+    bottom.deinit();
     return 0;
 }
 
@@ -5831,8 +5870,13 @@ static int test_asm_range_copy_paste(void)
 
     BackendMachineMonitor mon(&ui, &backend);
     mon.init(&screen, &kb);
+    int copy_single_reads = 0;
     for (int i = 0; i < (int)(sizeof(keys) / sizeof(keys[0])) - 1; i++) {
+        int reads_before = backend.single_read_count;
         if (expect(mon.poll(0) == 0, "ASM range test command failed.")) return 1;
+        if (keys[i] == KEY_CTRL_C) {
+            copy_single_reads = backend.single_read_count - reads_before;
+        }
     }
 
     for (int i = 0; i < (int)sizeof(expected); i++) {
@@ -5841,6 +5885,29 @@ static int test_asm_range_copy_paste(void)
     }
     if (expect(backend.read(0xC105) == 0x00,
                "ASM range copy/paste must not overrun past the selected instructions.")) return 1;
+    // The paste has to reach the backend as one block. A backend that stops the
+    // machine to reach memory stops it once per call, and each stop and resume
+    // is a chance to lose a byte: on an Ultimate II+L a five byte paste written
+    // one byte at a time came back with a byte missing from the middle in one
+    // run out of two.
+    if (expect(backend.block_write_count == 1,
+               "A paste must reach the backend as one block write")) {
+        printf("  %d block writes, %d single writes\n",
+               backend.block_write_count, backend.single_write_count);
+        return 1;
+    }
+    // The copy is the other half of the same rule: the selected span is taken
+    // in block reads, so the copy itself makes no single-byte read. The redraw
+    // that follows reads through the same block path, which is why this counts
+    // single reads rather than block reads.
+    // One single read is the ASM row-span probe that sizes the last
+    // instruction; the span itself must not be read that way, so anything close
+    // to the copied length means the byte loop is back.
+    if (expect(copy_single_reads < (int)sizeof(expected),
+               "A range copy must not read the span one byte at a time")) {
+        printf("  %d single reads during the copy\n", copy_single_reads);
+        return 1;
+    }
     if (expect(mon.poll(0) == 1, "ASM range test exit failed.")) return 1;
     mon.deinit();
     return 0;
@@ -5972,6 +6039,9 @@ static int test_hunt_and_compare_picker_navigation(void)
         if (expect(mon.poll(0) == 0, "Hunt picker test: hunt command failed.")) return 1;
         screen.get_slice(1, 4, 37, row);
         if (expect(strstr(row, "C000 DE") == row, "Hunt picker must show the first match at the top initially.")) return 1;
+        screen.get_slice(1, 3, 38, header);
+        if (expect(strstr(header, "Hunt results  1/20 ") == header && strstr(header, "RETURN jumps") != NULL,
+                   "Hunt picker header must show the whole counter and its hint.")) return 1;
         if (expect(mon.poll(0) == 0, "Hunt picker test: page-down failed.")) return 1;
         if (expect(mon.poll(0) == 0, "Hunt picker test: RETURN jump failed.")) return 1;
         screen.get_slice(1, 3, 38, header);
@@ -6013,6 +6083,33 @@ static int test_hunt_and_compare_picker_navigation(void)
         if (expect(strstr(header, "MONITOR HEX $C102") == header,
                    "Compare picker RETURN must jump to the selected difference.")) return 1;
         if (expect(mon.poll(0) == 1, "Compare picker test: exit failed.")) return 1;
+        mon.deinit();
+    }
+
+    {
+        // The widest counter either picker can show.
+        TestUserInterface ui;
+        CaptureScreen screen;
+        FakeMemoryBackend backend;
+        char header[39];
+        const int keys[] = { 'C', KEY_END };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        for (uint16_t addr = 0xC000; addr < 0xC100; addr++) {
+            backend.write(addr, 0x01);
+        }
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        ui.set_prompt("C000-C0FF,C200", 1);
+        monitor_reset_saved_state();
+
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        if (expect(mon.poll(0) == 0, "Compare counter test: compare command failed.")) return 1;
+        if (expect(mon.poll(0) == 0, "Compare counter test: END failed.")) return 1;
+        screen.get_slice(1, 3, 38, header);
+        if (expect(strstr(header, "Compare results  256/256 ") == header &&
+                   strstr(header, "RETURN jumps") != NULL,
+                   "Compare picker header must fit its widest counter and the hint.")) return 1;
         mon.deinit();
     }
 
@@ -6231,6 +6328,46 @@ static int test_number_popup_edit_and_commit(void)
         r = expr_mon.poll(0);
         if (expect(r == 0, "Expression Number popup invalid-char test: expression close failed.")) return 1;
         expr_mon.deinit();
+    }
+
+    // A hex value is taken whole: five digits are out of range, and anything
+    // else after the digits is a syntax error.
+    {
+        struct HexCase {
+            const char *expression;
+            const char *status;
+        } cases[] = {
+            { "$10000/$100", "RANGE" },
+            { "1+$10000", "RANGE" },
+            { "$1$2", "SYNTAX" },
+        };
+
+        for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            TestUserInterface ui;
+            CaptureScreen screen;
+            FakeMemoryBackend backend;
+            char line[40];
+            int keys[24] = { 'N', '+', KEY_DELETE, KEY_DELETE, KEY_DELETE, KEY_DELETE };
+            int count = 6;
+            for (const char *typed = cases[i].expression; *typed; typed++) {
+                keys[count++] = *typed;
+            }
+            keys[count++] = KEY_RETURN;
+            FakeKeyboard kb(keys, count);
+
+            ui.screen = &screen;
+            ui.keyboard = &kb;
+            monitor_reset_saved_state();
+
+            BackendMachineMonitor expr_mon(&ui, &backend);
+            expr_mon.init(&screen, &kb);
+            for (int step = 0; step < count; step++) {
+                if (expect(expr_mon.poll(0) == 0, "Expression hex value test: key failed.")) return 1;
+            }
+            get_popup_line(screen, 6, line, sizeof(line));
+            if (expect(strstr(line, cases[i].status) != NULL, cases[i].expression)) return 1;
+            expr_mon.deinit();
+        }
     }
 
     return 0;
@@ -6662,6 +6799,44 @@ static int test_prompt_cancel_and_empty_clipboard(void)
         mon.deinit();
     }
 
+    // Nothing scripted, so Return reaches the real prompt: a placeholder
+    // template does nothing, and a prompt holding real values accepts them.
+    {
+        TestUserInterface ui;
+        CaptureScreen screen;
+        FakeMemoryBackend backend;
+        uint16_t go_addr = 0;
+        const int keys[] = { 'F', KEY_RETURN, 'T', KEY_RETURN, 'S', KEY_RETURN,
+                             'L', KEY_RETURN, 'G', KEY_RETURN };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        monitor_reset_saved_state();
+        monitor_io::reset_fake_monitor_io();
+        monitor_io::g_monitor_io.pick_file_result = true;
+        strcpy(monitor_io::g_monitor_io.pick_name, "demo.prg");
+        monitor_io::g_monitor_io.load_data[1] = 0x08;
+        monitor_io::g_monitor_io.load_size = 3;
+        backend.write(0xAAAA, 0x11);
+        backend.write(0xCCCC, 0x22);
+
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        if (expect(mon.poll(0) == 0, "Untouched Fill test: command failed.")) return 1;
+        if (expect(backend.read(0xAAAA) == 0x11 && ui.popup_count == 0,
+                   "Return on the untouched Fill template must do nothing.")) return 1;
+        if (expect(mon.poll(0) == 0, "Untouched Transfer test: command failed.")) return 1;
+        if (expect(backend.read(0xCCCC) == 0x22 && ui.popup_count == 0,
+                   "Return on the untouched Transfer template must do nothing.")) return 1;
+        if (expect(mon.poll(0) == 0 && monitor_io::g_monitor_io.save_called,
+                   "Return on the pre-filled Save prompt must accept it.")) return 1;
+        if (expect(mon.poll(0) == 0 && monitor_io::g_monitor_io.load_called,
+                   "Return on the pre-filled Load prompt must accept it.")) return 1;
+        if (expect(mon.poll(0) == 1 && mon.consume_pending_go(&go_addr),
+                   "Return on the pre-filled Go prompt must accept it.")) return 1;
+        mon.deinit();
+    }
+
     {
         TestUserInterface ui;
         CaptureScreen screen;
@@ -6760,6 +6935,30 @@ static int test_load_save_and_goto_command_flow(void)
         TestUserInterface ui;
         CaptureScreen screen;
         FakeMemoryBackend backend;
+        const int keys[] = { 'S' };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        ui.set_prompt("0801-0801", 1);
+        monitor_reset_saved_state();
+        monitor_io::reset_fake_monitor_io();
+        monitor_io::g_monitor_io.pick_file_result = true;
+        strcpy(monitor_io::g_monitor_io.pick_name, "save.prg");
+        // An empty error text is the shim's answer to a declined overwrite.
+        monitor_io::g_monitor_io.save_error = "";
+
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        if (expect(mon.poll(0) == 0, "Declined overwrite test failed.")) return 1;
+        if (expect(monitor_io::g_monitor_io.save_called && ui.popup_count == 0,
+                   "A declined overwrite must show neither an error nor a confirmation.")) return 1;
+        mon.deinit();
+    }
+
+    {
+        TestUserInterface ui;
+        CaptureScreen screen;
+        FakeMemoryBackend backend;
         const int keys[] = { 'S', KEY_BREAK };
         FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
         backend.write(0x0801, 0xA9);
@@ -6788,6 +6987,44 @@ static int test_load_save_and_goto_command_flow(void)
     }
 
     {
+        // A name of 127 characters, the longest a directory listing reports,
+        // reaches Save and Load whole and is the next "Save as" default.
+        TestUserInterface ui;
+        CaptureScreen screen;
+        FakeMemoryBackend backend;
+        char long_name[128];
+        const int keys[] = { 'S', 'S', KEY_RETURN, 'L', KEY_RETURN };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        memset(long_name, 'N', sizeof(long_name) - 1);
+        strcpy(long_name + sizeof(long_name) - 5, ".PRG");
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        ui.push_prompt("0801-0801", 1);
+        ui.push_prompt("0801-0801", 1);
+        monitor_reset_saved_state();
+        monitor_io::reset_fake_monitor_io();
+        monitor_io::g_monitor_io.pick_file_result = true;
+        strcpy(monitor_io::g_monitor_io.pick_name, long_name);
+
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        if (expect(mon.poll(0) == 0, "Long name SAVE failed.")) return 1;
+        if (expect(strcmp(monitor_io::g_monitor_io.save_name, long_name) == 0,
+                   "SAVE over a picked file must keep the whole file name.")) return 1;
+        monitor_io::g_monitor_io.pick_name[0] = 0;
+        monitor_io::g_monitor_io.save_name[0] = 0;
+        if (expect(mon.poll(0) == 0, "Long default name SAVE failed.")) return 1;
+        if (expect(ui.last_prompt_maxlen == 127 &&
+                   strcmp(monitor_io::g_monitor_io.save_name, long_name) == 0,
+                   "\"Save as\" must offer and accept the whole file name.")) return 1;
+        strcpy(monitor_io::g_monitor_io.pick_name, long_name);
+        if (expect(mon.poll(0) == 0, "Long name LOAD failed.")) return 1;
+        if (expect(strcmp(monitor_io::g_monitor_io.load_name, long_name) == 0,
+                   "LOAD must keep the whole file name.")) return 1;
+        mon.deinit();
+    }
+
+    {
         TestUserInterface ui;
         CaptureScreen screen;
         FakeMemoryBackend backend;
@@ -6808,7 +7045,7 @@ static int test_load_save_and_goto_command_flow(void)
     return 0;
 }
 
-static int test_hex_single_nibble_commits_on_navigation(void)
+static int test_hex_single_nibble_is_discarded_on_navigation(void)
 {
     {
         TestUserInterface ui;
@@ -6826,8 +7063,8 @@ static int test_hex_single_nibble_commits_on_navigation(void)
         if (expect(mon.poll(0) == 0, "Hex nibble cursor-right test: enter edit mode failed.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble cursor-right test: typing nibble failed.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble cursor-right test: moving right failed.")) return 1;
-        if (expect(backend.read(0x0000) == 0x0E,
-                   "Leaving a half-typed hex nibble with cursor-right must commit it as 0x0N.")) return 1;
+        if (expect(backend.read(0x0000) == 0xFF,
+                   "Leaving a half-typed hex nibble with cursor-right must discard it.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble cursor-right test: edit-mode exit failed.")) return 1;
         if (expect(mon.poll(0) == 1, "Hex nibble cursor-right test: monitor exit failed.")) return 1;
         mon.deinit();
@@ -6849,11 +7086,75 @@ static int test_hex_single_nibble_commits_on_navigation(void)
         if (expect(mon.poll(0) == 0, "Hex nibble page-move test: enter edit mode failed.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble page-move test: typing nibble failed.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble page-move test: page down failed.")) return 1;
-        if (expect(backend.read(0x0000) == 0x0E,
-                   "Leaving a half-typed hex nibble with page movement must commit it as 0x0N.")) return 1;
+        if (expect(backend.read(0x0000) == 0xFF,
+                   "Leaving a half-typed hex nibble with page movement must discard it.")) return 1;
         if (expect(mon.poll(0) == 0, "Hex nibble page-move test: edit-mode exit failed.")) return 1;
         if (expect(mon.poll(0) == 1, "Hex nibble page-move test: monitor exit failed.")) return 1;
         mon.deinit();
+    }
+
+    {
+        TestUserInterface ui;
+        CaptureScreen screen;
+        FakeMemoryBackend backend;
+        const int keys[] = { 'E', 'E', 'J', 'F' };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        ui.set_prompt("1000", 1);
+        monitor_reset_saved_state();
+        backend.write(0x1000, 0xFF);
+
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        for (int i = 0; i < 4; i++) {
+            if (expect(mon.poll(0) == 0, "Hex nibble jump test failed.")) return 1;
+        }
+        if (expect(backend.read(0x1000) == 0xFF,
+                   "A half-typed hex nibble must not complete a byte at a jump target.")) return 1;
+        mon.deinit();
+    }
+
+    // Assembly edit mode: one digit of an operand, then a move, then a digit.
+    {
+        const int jump[] = { 'J', 'A', 'E', KEY_RIGHT, '5', 'J', '7' };
+        const int page[] = { 'J', 'A', 'E', KEY_RIGHT, '5', KEY_PAGEDOWN, '7' };
+        const int paste[] = { 'J', 'A', 'R', KEY_CTRL_C, 'E', KEY_RIGHT, '5', KEY_CTRL_V, '7' };
+        struct MoveCase {
+            const int *keys;
+            int count;
+            const char *message;
+        } cases[] = {
+            { jump, 7, "A half-typed operand digit must be discarded by a jump." },
+            { page, 7, "A half-typed operand digit must be discarded by paging." },
+            { paste, 9, "A half-typed operand digit must be discarded by a paste." },
+        };
+        for (int c = 0; c < 3; c++) {
+            TestUserInterface ui;
+            CaptureScreen screen;
+            FakeMemoryBackend backend;
+            FakeKeyboard kb(cases[c].keys, cases[c].count);
+            ui.screen = &screen;
+            ui.keyboard = &kb;
+            ui.push_prompt("C000", 1);
+            ui.push_prompt("C010", 1);
+            monitor_reset_saved_state();
+            for (int addr = 0xC000; addr < 0xC100; addr += 2) {
+                backend.write((uint16_t)addr, 0xA9);
+                backend.write((uint16_t)(addr + 1), 0x12);
+            }
+
+            BackendMachineMonitor mon(&ui, &backend);
+            mon.init(&screen, &kb);
+            for (int i = 0; i < cases[c].count; i++) {
+                if (expect(mon.poll(0) == 0, "Operand digit move test failed.")) return 1;
+            }
+            for (int addr = 0xC002; addr < 0xC100; addr++) {
+                if (expect(backend.read((uint16_t)addr) == ((addr & 1) ? 0x12 : 0xA9),
+                           cases[c].message)) return 1;
+            }
+            mon.deinit();
+        }
     }
 
     return 0;
@@ -7105,6 +7406,41 @@ static int test_edit_indicator_layout_across_views(void)
         if (expect(strncmp(header + 34, "EDIT", 4) == 0,
                    "EDIT must remain fixed at the far right when Undoc, Freeze, and Poll are active.")) return 1;
         mon.deinit();
+    }
+
+    {
+        // Range leaves too little room for these two headers with "MONITOR".
+        struct RangeCase {
+            int view_key;
+            const char *left;
+        } cases[] = {
+            { 'V', "SCR U/G $0000 " },
+            { 'B', "BIN $0000/7 " },
+            { 'M', "MONITOR HEX $0000 " },
+        };
+
+        for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            TestUserInterface ui;
+            CaptureScreen screen;
+            FakeMemoryBackend backend;
+            char header[39];
+            const int keys[] = { cases[i].view_key, 'R' };
+            FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+
+            ui.screen = &screen;
+            ui.keyboard = &kb;
+            monitor_reset_saved_state();
+
+            BackendMachineMonitor mon(&ui, &backend);
+            mon.init(&screen, &kb);
+            for (int step = 0; step < 2; step++) {
+                if (expect(mon.poll(0) == 0, "Range header test: key failed.")) return 1;
+            }
+            screen.get_slice(1, 3, 38, header);
+            if (expect(strstr(header, cases[i].left) == header &&
+                       strncmp(header + 19, "Range", 5) == 0, cases[i].left)) return 1;
+            mon.deinit();
+        }
     }
 
     return 0;
@@ -7420,8 +7756,8 @@ static int test_asm_follow_and_return_navigation(void)
         advance_fake_ms_timer(1);
         if (expect(mon.poll(0) == 0, "Follow JMP: status expiry poll failed.")) return 1;
         screen.get_slice(1, 22, 38, status);
-        if (expect(strstr(status, "CPU") == status,
-                   "Follow JMP: follow-stack status must clear after its timeout.")) return 1;
+        if (expect((strstr(status, "CPU") == status || status[0] == 'C'),
+                   "Follow JMP: follow-stack status must give the row back to the bank line.")) return 1;
         mon.deinit();
     }
 
@@ -7488,6 +7824,30 @@ static int test_asm_follow_and_return_navigation(void)
         screen.get_slice(1, 22, 38, status);
         if (expect(strstr(status, "F0 RET $C200") == status,
                    "Follow/Back: return status must use the restored address.")) return 1;
+        mon.deinit();
+    }
+
+    // RETURN on JMP ($xxFF) takes the vector's high byte from $xx00, as the
+    // 6510 does.
+    {
+        const int keys[] = { 'J', 'A', KEY_RETURN };
+        FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+        ui.screen = &screen;
+        ui.keyboard = &kb;
+        ui.set_prompt("C300", 1);
+        backend.write(0xC300, 0x6C); backend.write(0xC301, 0xFF); backend.write(0xC302, 0xC4);
+        backend.write(0xC4FF, 0x34);
+        backend.write(0xC400, 0xC6);
+        backend.write(0xC500, 0xC7);
+        monitor_reset_saved_state();
+        BackendMachineMonitor mon(&ui, &backend);
+        mon.init(&screen, &kb);
+        for (int i = 0; i < 3; i++) {
+            if (expect(mon.poll(0) == 0, "Follow JMP ($xxFF): key failed.")) return 1;
+        }
+        screen.get_slice(1, 3, 38, header);
+        if (expect(strstr(header, "MONITOR ASM $C634") == header,
+                   "Follow JMP ($xxFF) must wrap the vector within its page.")) return 1;
         mon.deinit();
     }
 
@@ -7665,6 +8025,39 @@ static int test_restricted_backend_guards_platform_features(void)
                "Restricted GO command must not warn when a backend exposes CPU-view execution.")) return 1;
     if (expect(mon.consume_pending_go(&go_addr) && go_addr == 0xC123,
                "Restricted GO command must queue the requested jump address.")) return 1;
+    mon.deinit();
+    monitor_reset_saved_state();
+    return 0;
+}
+
+struct FakeObservedCpuMemoryBackend : public FakeRestrictedMemoryBackend
+{
+    virtual bool live_cpu_port_known(void) const { return true; }
+    virtual uint8_t get_live_cpu_port(void) { return 0x07; }
+    virtual bool supports_vic_bank(void) const { return true; }
+    virtual uint8_t get_live_vic_bank(void) { return 0; }
+};
+
+static int test_observed_cpu_port_is_shown_without_a_selectable_view_bank(void)
+{
+    TestUserInterface ui;
+    CaptureScreen screen;
+    FakeObservedCpuMemoryBackend backend;
+    const int keys[] = { KEY_BREAK };
+    FakeKeyboard kb(keys, sizeof(keys) / sizeof(keys[0]));
+    char status[39];
+
+    ui.screen = &screen;
+    ui.keyboard = &kb;
+    monitor_reset_saved_state();
+
+    BackendMachineMonitor mon(&ui, &backend);
+    mon.init(&screen, &kb);
+    screen.get_slice(1, 22, 38, status);
+    if (expect(strstr(status, "CPU7 $A:BAS $D:I/O $E:KRN VIC0 $0000") == status,
+               "An observed live CPU port must be shown when the view bank cannot be selected.")) return 1;
+    if (expect(backend.set_monitor_cpu_port_calls == 0,
+               "Showing the observed CPU port must not select a view bank.")) return 1;
     mon.deinit();
     monitor_reset_saved_state();
     return 0;
@@ -7949,16 +8342,17 @@ static const int MONITOR_HELP_LINES_ON_SHORTEST_SCREEN = 24 - 7;
 // KEYS row below: those start with a key too, but a longer one.
 static const int MONITOR_HELP_COLUMN_WIDTH = 13;
 
-// BOOKMARKS and CONTROL KEYS share one grid below the primary one: a left key
-// and action, then a right key and action.
+// The block of C= and named keys shares one grid below the primary one: a left
+// key and action, then a right key and action. The paging row draw_status puts
+// on the window's last row uses the same four columns.
 static const int MONITOR_HELP_LOWER_KEY_COLUMN = 0;
-static const int MONITOR_HELP_LOWER_ACTION_COLUMN = 11;
-static const int MONITOR_HELP_LOWER_KEY2_COLUMN = 20;
+static const int MONITOR_HELP_LOWER_ACTION_COLUMN = 10;
+static const int MONITOR_HELP_LOWER_KEY2_COLUMN = 19;
 static const int MONITOR_HELP_LOWER_ACTION2_COLUMN = 28;
 
-// A help line that lays keys out on one of the two grids, as opposed to a
-// heading or the blank line between sections. A grid line separates its cells
-// with a run of spaces; "BOOKMARKS" and "CONTROL KEYS" have none.
+// A help line that lays keys out on one of the two grids, as opposed to the
+// blank line between blocks. A grid line separates its cells with a run of
+// spaces.
 static bool monitor_help_is_grid_line(const char *text)
 {
     return text[0] != 0 && text[0] != ' ' && strstr(text, "  ") != NULL;
@@ -8339,6 +8733,7 @@ public:
         policy.accepts = input.accepts;
         policy.transform = input.transform;
         policy.cancel_key = monitor_key_arrow_left;
+        policy.cancel_untouched_template = input.cancel_untouched_template;
         edit.set_uppercase(input.uppercase);
         edit.set_policy(&policy);
         edit.init(&window, &keyboard, 0, 2, MONITOR_CONTENT_WIDTH - 2);
@@ -8605,9 +9000,9 @@ static int test_monitor_interaction_text_is_a_contract(void)
 
     // The command lines are a three-column grid whose cells start at columns 0,
     // 13 and 26. A line that begins with a single-letter key is one of those
-    // lines; a BOOKMARKS/CONTROL KEYS row begins with a longer key (C=+B, ?/F3,
-    // ...), and a heading ("BOOKMARKS") or blank separator matches neither and
-    // is skipped. A cell that starts one column off reads as a ragged edge down
+    // lines; a lower-grid row begins with a longer key (C=+B, ?/F3,
+    // ...), and the blank separator between blocks matches neither and is
+    // skipped. A cell that starts one column off reads as a ragged edge down
     // the page: "B Binary   U" would put Undoc at column 25 instead of 26.
     for (int i = 0; monitor_help_lines[i]; i++) {
         const char *text = monitor_help_lines[i];
@@ -8625,7 +9020,7 @@ static int test_monitor_interaction_text_is_a_contract(void)
         }
     }
 
-    // BOOKMARKS and CONTROL KEYS put their two keys and two actions on four
+    // The lower grid puts its two keys and two actions on four
     // fixed columns, which is what makes each of the four read as one straight
     // line down the screen.
     for (int i = 0; monitor_help_lines[i]; i++) {
@@ -8650,7 +9045,7 @@ static int test_monitor_interaction_text_is_a_contract(void)
             }
             if (expect(text[column] != ' ' &&
                        (column == 0 || text[column - 1] == ' '),
-                       "A BOOKMARKS/CONTROL KEYS cell does not start on its "
+                       "A lower-grid help cell does not start on its "
                        "column.")) {
                 printf("  column %d: %s\n", column, text);
                 return 1;
@@ -8676,8 +9071,8 @@ static int test_monitor_interaction_text_is_a_contract(void)
                    "Help must name '?' as a way to open it.")) return 1;
         if (expect(strstr(all, ui.function_key_for(KEY_HELP)) != NULL,
                    "Help must name the mapped help key.")) return 1;
-        if (expect(strstr(all, "RUNSTOP/<-") != NULL,
-                   "Help must describe Back as RUNSTOP/<-.")) return 1;
+        if (expect(strstr(all, "RSTOP/<-") != NULL,
+                   "Help must describe Back as RSTOP/<-.")) return 1;
     }
 
     // A prompt title has to fit the box the prompt draws on the same screen.
@@ -9166,6 +9561,55 @@ static int test_assembly_data_range_is_byte_addressable(void)
         }
         if (expect(mon.poll(0) == 1, "DATA range: exit failed.")) return 1;
         mon.deinit();
+    }
+
+    // In edit mode the cursor is on one byte of the row, and copy, Number and
+    // Range take that byte.
+    {
+        const int copy[] = { 'J', 'A', 'E', KEY_RIGHT, KEY_CTRL_C, KEY_BREAK, 'J', KEY_CTRL_V };
+        const int number[] = { 'J', 'A', 'E', KEY_RIGHT, 'N' };
+        const int range[] = { 'J', 'A', 'E', KEY_RIGHT, 'R', KEY_RIGHT, KEY_CTRL_C, KEY_BREAK,
+                              'J', KEY_CTRL_V };
+        struct EditCase {
+            const int *keys;
+            int count;
+        } cases[] = { { copy, 8 }, { number, 5 }, { range, 10 } };
+
+        for (int c = 0; c < 3; c++) {
+            TestUserInterface ui;
+            CaptureScreen screen;
+            FakeBankedMemoryBackend backend;
+            FakeKeyboard kb(cases[c].keys, cases[c].count);
+            char line[32];
+
+            for (uint16_t i = 0; i < 8; i++) {
+                backend.io[i] = (uint8_t)(0xA0 + i);
+            }
+            ui.screen = &screen;
+            ui.keyboard = &kb;
+            ui.set_prompt("D000", 1);
+            ui.push_prompt("C100", 1);
+            monitor_reset_saved_state();
+
+            BackendMachineMonitor mon(&ui, &backend);
+            mon.init(&screen, &kb);
+            for (int i = 0; i < cases[c].count; i++) {
+                if (expect(mon.poll(0) == 0, "DATA edit shortcut: command failed.")) return 1;
+            }
+            if (c == 0) {
+                if (expect(backend.read(0xC100) == 0xA1,
+                           "C=+C in DATA edit must copy the byte under the cursor.")) return 1;
+            } else if (c == 1) {
+                get_popup_line(screen, 0, line, sizeof(line));
+                if (expect(strstr(line, "MONITOR NUM $D001 BYTE") == line,
+                           "N in DATA edit must target the byte under the cursor.")) return 1;
+            } else {
+                if (expect(backend.read(0xC100) == 0xA1 && backend.read(0xC101) == 0xA2 &&
+                           backend.read(0xC102) == 0x00,
+                           "A range in DATA edit must run between the bytes under the cursor.")) return 1;
+            }
+            mon.deinit();
+        }
     }
 
     // A range that starts in code and ends in data covers both, with the code
@@ -9737,7 +10181,7 @@ int main()
     if (test_x_is_not_an_exit()) return 1;
     if (test_a_popup_owns_the_rows_it_covers()) return 1;
     if (test_view_names_are_stable_log_tokens()) return 1;
-    if (test_d_is_reserved_and_a_opens_assembly()) return 1;
+    if (test_a_opens_assembly()) return 1;
     if (test_transfer_relocate_parses_its_optional_range()) return 1;
     if (test_transfer_relocate_moves_absolute_operands()) return 1;
     if (test_transfer_relocate_keeps_the_inclusive_range()) return 1;
@@ -9817,7 +10261,7 @@ int main()
     if (test_hunt_and_compare_picker_navigation()) return 1;
     if (test_prompt_cancel_and_empty_clipboard()) return 1;
     if (test_load_save_and_goto_command_flow()) return 1;
-    if (test_hex_single_nibble_commits_on_navigation()) return 1;
+    if (test_hex_single_nibble_is_discarded_on_navigation()) return 1;
     if (test_header_invariants_and_parity()) return 1;
     if (test_poll_mode_refreshes_visible_ram()) return 1;
     if (test_poll_mode_disabled_on_full_refresh_screen()) return 1;
@@ -9825,6 +10269,7 @@ int main()
     if (test_warning_popups_preserve_status_row()) return 1;
     if (test_asm_follow_and_return_navigation()) return 1;
     if (test_restricted_backend_guards_platform_features()) return 1;
+    if (test_observed_cpu_port_is_shown_without_a_selectable_view_bank()) return 1;
     if (test_back_closes_help_without_leaving_the_monitor()) return 1;
     if (test_back_leaves_one_layer_at_a_time()) return 1;
     if (test_back_in_number_popup_and_expression()) return 1;

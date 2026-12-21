@@ -5,6 +5,7 @@
 
 class UserInterface;
 class MemoryBackend;
+struct DebugContext;
 
 // Glue layer between the machine code monitor and shared infrastructure
 // (TreeBrowser, FileManager, SubsysCommand). These helpers exist so that
@@ -39,7 +40,8 @@ const char *load_into_memory(const char *path, const char *name,
 
 // Save the C64 memory range [start..end] to <path>/<name>. The shared overwrite
 // helper (`create_file_ask_if_exists`) is used, hence the UI parameter.
-// Returns NULL on success, otherwise a static error string.
+// Returns NULL on success, an empty string if the user declined to overwrite,
+// otherwise a static error string.
 const char *save_from_memory(UserInterface *ui, const char *path, const char *name,
                              MemoryBackend *backend,
                              uint16_t start, uint16_t end);
@@ -47,6 +49,10 @@ const char *save_from_memory(UserInterface *ui, const char *path, const char *na
 // Start execution at `address` after the monitor and freezer have closed.
 // The NMI trampoline restores the system NMI vector before jumping.
 void jump_to(uint16_t address);
+void resume_to_context(const DebugContext &context);
+bool stage_jump_to(uint16_t address);
+bool stage_resume_to_context(const DebugContext &context);
+void pulse_staged_nmi(void);
 
 } // namespace monitor_io
 

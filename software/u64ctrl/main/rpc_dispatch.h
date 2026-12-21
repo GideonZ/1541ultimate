@@ -26,8 +26,9 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.38"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.39"
 #define IDENT_MAJOR   1
+// 1.39: merge of master (1.36) with the TLS branch (1.31 to 1.38); above both so the updater installs it.
 // 1.38: CMD_GET_RANDOM no longer checks the random source a second time after the draw; the entropy gate
 // it holds already keeps the radio from changing. A refused TLS version is reported as the ServerHello
 // carried it.
@@ -43,6 +44,14 @@ void send_keepalive();
 // 1.32: CMD_GET_RANDOM, served with the radio off too, from the SAR ADC source; starts and
 // stops the radio through the code it shares with the U64 module.
 // 1.31: built with ESP-IDF 6.1.1; the recovery code uses PSA Crypto (mbedTLS 4).
+// 1.36: "WiFi Enabled" is kept in the module's NVS: a stored Disabled leaves the radio off at
+// boot, and the Ultimate's Enable and Disable update the copy. A Disable during a recovery
+// is answered ESP_ERR_INVALID_STATE: the radio stays on, the setting is stored. A failed
+// write of the copy is retried while the connector idles. A radio start clears the Disabled
+// flag before it sends EVENT_DISCONNECTED. An Enable is written also when the copy cannot be
+// read. After a restart of its own (a crash, a watchdog, a brownout) that starts the
+// radio, the module sends EVENT_RESTARTED first, so that an Ultimate with WiFi Disabled asks
+// for the radio off again.
 // 1.30: the recovery's root list drops the roots NSS master has deleted, no longer trusts
 // for websites or distrusts for every certificate still valid (Buypass Class 2 and 3,
 // QuoVadis Root CA 1 and 3 G3, Certigna Root CA, Izenpe.com).
@@ -68,7 +77,7 @@ void send_keepalive();
 // when this is higher than what the module reports, so a module change that
 // does not bump it is silently never installed, and an older release never
 // replaces a newer module.
-#define IDENT_MINOR   38
+#define IDENT_MINOR   39
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072
 

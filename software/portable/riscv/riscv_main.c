@@ -234,6 +234,13 @@ int _isatty(int fd)
 {
     return isatty(fd);
 }
+
+#include <wctype.h>
+int iswspace(wint_t c)
+{
+    return (c == ' ') || ((c >= '\t') && (c <= '\r'));
+}
+
 /*
 //
 // kill() is used by newlib in order to send signals to processes. Since there

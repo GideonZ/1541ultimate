@@ -334,6 +334,12 @@ BLOCK PATH FROM CLKNET "RMII_REFCLK_c" TO CLKNET "sys_clock" ;
 BLOCK PATH FROM CLKNET "sys_clock" TO CLKNET "ULPI_CLOCK_c" ;
 BLOCK PATH FROM CLKNET "ULPI_CLOCK_c" TO CLKNET "sys_clock" ;
 BLOCK PATH FROM ASIC "i_memctrl/i_phy/i_sclk" PIN "CDIVX" TO CELL "i_memctrl/b_phase_measurement.testclk1_c" ;
+# The bridge takes a request only on the mid edge of half_clock, 10 ns after sys_clock switches it.
+# Setup to that edge is checked; the hold check against the coincident edge is relaxed by 9 ns,
+# because the register does not load there (memreq_halfrate2.vhd, #1173). Paths from inside the
+# bridge keep their normal hold check through the more specific second line.
+MAXDELAY TO CELL "i_double_freq_bridge/req_2x_i*" 10.000000 ns MIN -9.000000 ns ;
+MAXDELAY FROM CELL "i_double_freq_bridge/*" TO CELL "i_double_freq_bridge/req_2x_i*" 10.000000 ns ;
 IOBUF PORT "RMII_REFCLK" IO_TYPE=LVCMOS18 PULLMODE=DOWN ;
 IOBUF PORT "CLOCK_50" IO_TYPE=LVCMOS18 PULLMODE=DOWN ;
 IOBUF PORT "ULPI_CLOCK" IO_TYPE=LVCMOS18 ;

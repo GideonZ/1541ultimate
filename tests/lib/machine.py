@@ -53,9 +53,9 @@ after the behaviour a machine gains from it rather than after a date, and the
 machine kinds that do not have it yet. A fix every machine has is not in the
 table at all. A check declares what it depends on in one line:
 
-    LABEL = "pressing D in the monitor opens nothing"
+    LABEL = "every character of a typed argument reaches the monitor"
     if device.machine.skip_without_fix(
-            machine.MONITOR_D_KEY_RESERVED, LABEL):
+            machine.KEY_INJECTION_LOSES_NO_CHARACTER, LABEL):
         return
     with check(LABEL):
         ...
@@ -68,8 +68,8 @@ the same fix.
 
 To find out whether a backport has arrived, run with the fix assumed present:
 
-    E2E_ASSUME_FIX=monitor-d-key-reserved      one fix, or a list of them
-    E2E_ASSUME_FIX=all                         every fix in the table
+    E2E_ASSUME_FIX=key-injection-loses-no-character  one fix, or a list of them
+    E2E_ASSUME_FIX=all                              every fix in the table
 
 `run-tests --assume-fix NAME` sets that variable for the suites it starts. The
 tagged checks then run on the machine that was skipping them and either pass,
@@ -139,16 +139,6 @@ def _fix(name: str, behaviour: str, lacking: tuple[str, ...]) -> str:
     FIXES[name] = Fix(name=name, behaviour=behaviour, lacking=lacking)
     return name
 
-# The bench Ultimate II+L's flashed 3.15 predates this tree's monitor rework:
-# its help page names "Open monitor", "Close monitor" and "Leave edit" where
-# this one names "Back a level", "Copy/Paste" and "Follow/Return". Goes when
-# that machine is reflashed from this tree.
-MONITOR_EXIT_AND_BACK_KEYS = _fix(
-    "monitor-exit-and-back-keys",
-    "the machine code monitor offers the Back action and the layer model that "
-    "tests/e2e/monitor/monitor_test.py drives",
-    (U2,))
-
 # What tests/e2e/network/ident_service_switch_test.py asserts: turning the
 # ident service on makes it answer within a few seconds, live, without a
 # restart. Measured on the bench u2 running 3.15: the switch is accepted and
@@ -157,6 +147,29 @@ IDENT_SWITCHES_LIVE = _fix(
     "ident-switches-live",
     "the ident service starts answering when it is switched on, without a "
     "firmware restart",
+    (U2,))
+
+# Measured with the argument sweep of tests/e2e/monitor/monitor_test.py, which
+# types a command argument character by character and reads the field back
+# with nothing re-sent, and an outstanding defect rather than a lagging
+# release. On u2@c64u a character goes missing a few times in a thousand: 2
+# losses in 89 arguments, about 445 keys, driving the monitor's Jump prompt
+# through the ordinary send path, one in 'ABCD' and one in '1010'. Neither is
+# a repeated key, so RestBackend._runs_without_a_repeat does not cover it, and
+# tests/lib/pacing.py records a sweep from 30ms to 100ms a key that does not
+# move the rate, so it is not the harness paying too little for a key either.
+# The sweep types 39 arguments a run, so at that rate it fails there more
+# often than it passes, and it is the one check in the suite that re-sends
+# nothing by design. Every other check reaches its arguments through
+# type_into_prompt's retype, which absorbs the same loss.
+#
+# Listed against the Ultimate II+ because the keys of a cartridge target
+# cross the computer's keyboard matrix; a machine that serves machine:input
+# itself has no matrix in the path and loses nothing.
+KEY_INJECTION_LOSES_NO_CHARACTER = _fix(
+    "key-injection-loses-no-character",
+    "every character of an injected command argument reaches the monitor, so "
+    "a sweep that re-sends nothing can measure the input path",
     (U2,))
 
 # What the #879 regression block of tests/e2e/api/input_test.py asserts, and
@@ -190,21 +203,21 @@ REST_MOUSE_INPUT = _fix(
     "machine:input accepts mouse events and reports the mouse's state",
     (C64U,))
 
+# The strict JSON reading of GideonZ/1541ultimate#1193, which the "almost
+# valid" and "1.0 or 1e0" checks of tests/e2e/api/input_test.py and the
+# malformed-body case of tests/e2e/api/rest_api_coverage_test.py assert. The
+# C64 Ultimate lineage still reads a request with the lenient parser and
+# accepts `1abc` as 1. machine:input is served by the input machine, so a
+# cartridge target reports its computer's gap; /v1/configs is served by the
+# device under test. Delete once the C64 Ultimate carries it.
+STRICT_REST_JSON = _fix(
+    "strict-rest-json",
+    "a REST request body that is not exactly valid JSON, or holds a value of "
+    "the wrong type, is refused with HTTP 400",
+    (C64U,))
+
 # UCI_COMPLETES_AN_REU_COMMAND (issue #740) is closed: measured on an
 # Ultimate II+L on c8b7551a, uci_targets_test passes all 37 checks ungated.
-
-# The one entry where the machine is behind the tree rather than beside it.
-# This branch's monitor has no Debug mode: "Dbg" appears nowhere in
-# software/monitor/, and the key is reserved so that pressing D changes
-# nothing. The Ultimate II+L on this bench runs a flashed 3.15 that still has
-# it, and answers D by putting "Dbg" in the monitor header. Both report
-# firmware 3.15, so the version cannot tell them apart; only the behaviour can.
-# Reflashing that machine from this tree closes the gap and the entry goes.
-MONITOR_D_KEY_RESERVED = _fix(
-    "monitor-d-key-reserved",
-    "the monitor reserves D for a future Debug mode and opens nothing with "
-    "it, rather than entering the Debug mode this branch removed",
-    (U2,))
 
 # What the "confirming ... preserves its value and all other fields" checks in
 # tests/e2e/io/c64/assembly64_test.py assert, and the behaviour
@@ -296,6 +309,29 @@ VIC_PALETTE_STREAM = _fix(
     "vic-palette-stream",
     "video:start takes palette=0 or 1, and a stream started with palette=1 "
     "carries the runtime palette as packets beside the video",
+    (C64U,))
+
+# What tests/e2e/io/c64/magicdesk_plus_cartridge_test.py asserts. Magic Desk
+# Plus is new cartridge logic in the FPGA image rather than a fix in the
+# application, so no shipped image has it: the Ultimate 64 and C64 Ultimate
+# images are prebuilt in external/ and come from another tree, and an Ultimate
+# II+ has it only once fpga/ is rebuilt from this branch. All three kinds are
+# listed so the suite cannot fail a routine run on a machine that cannot have
+# the mapper. Delete a kind once `--assume-fix` passes on it.
+MAGIC_DESK_PLUS_MAPPER = _fix(
+    "magic-desk-plus-mapper",
+    "a Magic Desk Plus cartridge banks with seven bits at $DE00 and serves its "
+    "store through the $DF00 window, rather than behaving as a plain Magic Desk",
+    (U64, U2, C64U))
+
+# What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
+# FPGA core rather than in the firmware. Measured by the reporter on a C64
+# Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge
+# target reports its computer's gap. Delete once the C64 Ultimate carries it.
+CPU_PORT_WRITE_REACHES_RAM = _fix(
+    "cpu-port-write-reaches-ram",
+    "a CPU write to $00 or $01 stores the byte the VIC-II fetched in that "
+    "cycle in the RAM underneath",
     (C64U,))
 
 # Every fix at once, for a sweep that asks whether the lagging line has caught
@@ -551,7 +587,7 @@ class Machine:
         The one line a tagged check needs, and the caller returns on True:
 
             if device.machine.skip_without_fix(
-                    machine.MONITOR_D_KEY_RESERVED, LABEL):
+                    machine.KEY_INJECTION_LOSES_NO_CHARACTER, LABEL):
                 return
             with check(LABEL):
                 ...
