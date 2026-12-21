@@ -607,8 +607,11 @@ def run_program(api: UltimateApi, image: bytes, cycles: int) -> int | None:
     while time.monotonic() < deadline:
         value = int(api.machine.debugreg() or f"{PENDING:02X}", 16)
         if value != PENDING:
+            # A program writes its verdict last, so what it printed is complete.
+            shown_last[:] = [] if value == PASS else screen_lines(api)
             return value
         time.sleep(POLL_SECONDS)
+    shown_last[:] = screen_lines(api)
     # It may still write its verdict, which the next program must not inherit.
     api.machine.reset()
     return None
@@ -746,7 +749,7 @@ def run(args) -> None:
             excuse = "" if register or not chips else (
                 f"it is for a C64 with {', '.join(chips)}, which this one may not be")
             met = judge(program, value, known, excuse)
-            if not register and shown_last and (not met or excuse):
+            if shown_last and (not met or excuse):
                 for line in shown_last:
                     detail("screen: " + line)
             del shown_last[:]
