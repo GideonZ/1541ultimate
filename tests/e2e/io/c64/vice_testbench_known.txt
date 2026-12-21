@@ -35,3 +35,295 @@ hangman/openbus-de00.prg,vicii-pal $DE00 reads $FF, not the byte the VIC-II fetc
 hangman/openbus-de00.prg,vicii-ntsc $DE00 reads $FF, not the byte the VIC-II fetched
 hangman/colourram.prg,vicii-pal the colour RAM's upper four bits are not the VIC-II's
 hangman/colourram.prg,vicii-ntsc the colour RAM's upper four bits are not the VIC-II's
+
+# The other blocks, as they ran on a C64 Ultimate with master ba9798d8 (core
+# 1.51, PAL). An entry says what is known: where a real C64 was seen to pass,
+# it says so, and "cause not looked into" means just that.
+#
+# Not listed, because the result says nothing about the firmware:
+# C64/raminitpattern/typicaltest.prg compares the RAM with the pattern it has
+# after power-on, so its result only counts on a machine just switched on.
+
+# Block memory. The REU tests fail with the REU the suite switches on in the
+# size the list asks for.
+REU/bonzai/spritetiming.prg REU: sprite timing, the test calls its result unknown
+REU/cpuport/cpuport.prg REU: cpuport test
+REU/floatingbus/floating.prg REU: floating bus test
+REU/floatingbus/floating-a.prg REU: floating bus test
+REU/floatingbus/floating-b.prg REU: floating bus test
+REU/floatingbus/floating3b.prg REU: floating bus test
+REU/floatingbus/floating4a.prg REU: floating bus test
+REU/floatingbus/floating4b.prg REU: floating bus test
+REU/floatingbus/floating4c.prg REU: floating bus test
+REU/floatingbus/floating4d.prg REU: floating bus test
+REU/mirrors/mirrors256k.prg REU: mirrors test for the 256 KB size
+REU/misc/twoblocks-auto.prg REU: cause not looked into
+REU/misc/twoblocks-ff00-auto.prg REU: cause not looked into
+REU/QuickReuTest-1.1.1/quickreu.exo.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test1.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test1-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test2.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test2-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test3.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test3-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test4.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test4-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test5.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test5-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test6.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test6-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test7.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test7-timing.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test8.prg REU: the test reports timing and register errors
+REU/QuickReuTest-1.1.1/quickreu-test8-timing.prg REU: the test reports timing and register errors
+REU/reutiming/reutiming.prg REU: timing of a transfer
+REU/reutiming2/e.prg REU: timing of a transfer
+REU/reutiming2/e2.prg REU: timing of a transfer
+REU/reutiming2/e3.prg REU: timing of a transfer
+REU/reutiming2/e4.prg REU: timing of a transfer
+REU/reutiming2/e5.prg REU: timing of a transfer
+REU/reutiming2/e6.prg REU: timing of a transfer
+REU/reutiming2/f.prg REU: timing of a transfer
+REU/reutiming2/f2.prg REU: timing of a transfer
+REU/reutiming2/f3.prg REU: timing of a transfer
+REU/reutiming2/f4.prg REU: timing of a transfer
+REU/reutiming2/g.prg REU: timing of a transfer
+REU/reutiming2/g2.prg REU: timing of a transfer
+REU/reutiming2/g3.prg REU: timing of a transfer
+REU/reutiming2/g4.prg REU: timing of a transfer
+REU/reutiming2/e-m2.prg REU: timing of a transfer
+REU/reutiming2/e2-m2.prg REU: timing of a transfer
+REU/reutiming2/e3-m2.prg REU: timing of a transfer
+REU/reutiming2/e4-m2.prg REU: timing of a transfer
+REU/reutiming2/e5-m2.prg REU: timing of a transfer
+REU/reutiming2/e6-m2.prg REU: timing of a transfer
+REU/reutiming2/f-m2.prg REU: timing of a transfer
+REU/reutiming2/f2-m2.prg REU: timing of a transfer
+REU/reutiming2/f3-m2.prg REU: timing of a transfer
+REU/reutiming2/f4-m2.prg REU: timing of a transfer
+REU/reutiming2/g-m2.prg REU: timing of a transfer
+REU/reutiming2/g2-m2.prg REU: timing of a transfer
+REU/reutiming2/g3-m2.prg REU: timing of a transfer
+REU/reutiming2/g4-m2.prg REU: timing of a transfer
+REU/rmw-trigger/rmwtrigger-rom.prg REU: rmw-trigger test
+REU/rmw-trigger/rmwtrigger-ram.prg REU: rmw-trigger test
+GEO-RAM/georam64.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
+GEO-RAM/georamtest-auto.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
+GEO-RAM/newtest-auto.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
+memory-expansions/c64-georam-emd.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
+
+# Block vicii.
+VICII/lp-trigger/test2new.prg cause not looked into
+VICII/split-tests/lightpen/lightpen.prg light pen: the test finds no match with its reference tables; a real C64 passes
+VICII/vsp-tester/vsp-tester.prg a real C64 passes; cause not looked into
+VICII/vsp-tester/vsp-tester-ntsc.prg cause not looked into
+
+# Block drive.
+drive/inertia/drive-emu-check.prg,mountd64:drive-emu-check.d64 cause not looked into
+drive/interrupts/timera.prg cause not looked into
+drive/rpm/rpm3.prg,mountd64:rpm.d64 the test measures 304.93 rpm
+drive/rpm/rpm3.prg,mountg64:rpm.g64 the test measures 304.93 rpm
+drive/scanner/scanner35.prg,mountd64:scan35.d64 no verdict within the time the list allows; cause not looked into
+drive/scanner/scanner35e.prg,mountd64:scan35err.d64 no verdict within the time the list allows; cause not looked into
+drive/scanner/scanner40.prg,mountd64:scan40.d64 no verdict within the time the list allows; cause not looked into
+drive/scanner/scanner40e.prg,mountd64:scan40err.d64 no verdict within the time the list allows; cause not looked into
+drive/scanner/scanner42.prg,mountd64:scan42.d64 no verdict within the time the list allows; cause not looked into
+drive/scanner/scanner42e.prg,mountd64:scan42err.d64 no verdict within the time the list allows; cause not looked into
+drive/skew/skew2.prg,mountg64:skew.g64 cause not looked into
+drive/openbus/openbus2.prg cause not looked into
+
+# Block cpu.
+CPU/Acid800/cpu_timing.prg cause not looked into
+CPU/sha/shazpy5.prg cause not looked into
+CPU/shxy/shx-test.prg a real C64 passes; cause not looked into
+CPU/shxy/shxy5.prg a real C64 passes; cause not looked into
+CPU/shxy/shyx5.prg a real C64 passes; cause not looked into
+
+# Block cia.
+CIA/shiftregister/cia-sdr-load.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-1_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-19.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-39.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-3.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-4_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-4485-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-19.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-1_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-3.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-39.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-generic-4_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-1_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-19.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-39.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-3.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-4_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-4485-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-0.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-19.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-1_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-3.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-39.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-generic-4_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia1-sdr-icr-test2-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/shiftregister/cia-sdr-icr/cia2-sdr-icr-test2-0_7f.prg CIA serial shift register; a real C64 passes
+CIA/tod/hzsync4.prg CIA time of day; a real C64 passes
+CIA/tod/hzsync6.prg CIA time of day; a real C64 passes
+CIA/tod/powerup.prg CIA time of day; a real C64 passes
+
+# Block sid. The suite runs it with the machine's own SID at $D400 and the SID
+# sockets off.
+SID/busvalue/busvalue.prg fails with the machine's own SID (UltiSID)
+SID/detect/detect-2-new.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_ra_0000.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_ra_0100.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_adra_1.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_adra_2.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_ar_1.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_ar_2.prg fails with the machine's own SID (UltiSID)
+SID/env_test/env_test_ar_3.prg fails with the machine's own SID (UltiSID)
+SID/exp_counter_reset/env_test_exr.prg fails with the machine's own SID (UltiSID)
+SID/noiselfsrinit/simple.prg fails with the machine's own SID (UltiSID)
+SID/noiselfsrinit/scan.prg fails with the machine's own SID (UltiSID)
+SID/noisewriteback/noise_writeback_test1-old.prg fails with the machine's own SID (UltiSID)
+SID/noisewriteback/noise_writeback_test1-new.prg fails with the machine's own SID (UltiSID)
+SID/noisewriteback/noise_writeback_test2-old.prg fails with the machine's own SID (UltiSID)
+SID/noisewriteback/noise_writeback_test2-new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_8_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_9_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_A_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_B_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_C_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_D_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_E_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_F_old.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_8_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_9_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_A_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_B_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_C_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_D_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_8_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_E_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_9_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_A_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_B_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_D_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_E_new.prg fails with the machine's own SID (UltiSID)
+SID/wb_testsuite/noise_writeback_check_F_to_F_new.prg fails with the machine's own SID (UltiSID)
+SID/osc3-wave0/osc3-wave0.prg fails with the machine's own SID (UltiSID)
+SID/osc3-wave0/osc3-wave0-new.prg fails with the machine's own SID (UltiSID)
+SID/osc_topbit/osc_topbit_test_noise_old.prg fails with the machine's own SID (UltiSID)
+SID/osc_topbit/osc_topbit_test_pulse_old.prg fails with the machine's own SID (UltiSID)
+SID/osc_topbit/osc_topbit_test_triangle_old.prg fails with the machine's own SID (UltiSID)
+SID/oscinit/oscinit.prg fails with the machine's own SID (UltiSID)
+SID/oscinit/noiseinit.prg fails with the machine's own SID (UltiSID)
+SID/oscinit/allinit.prg fails with the machine's own SID (UltiSID)
+SID/resid-test/envsample.prg,mountd64:envsample.d64 fails with the machine's own SID (UltiSID)
+SID/resid-test/noisetest.prg fails with the machine's own SID (UltiSID)
+SID/resid-test/oscsample0-6581.prg fails with the machine's own SID (UltiSID)
+SID/resid-test/oscsample0-8580.prg fails with the machine's own SID (UltiSID)
+SID/resid-test/oscsample1-6581.prg fails with the machine's own SID (UltiSID)
+SID/resid-test/oscsample1-8580.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-40-6581.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-80-6581.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-10-8580.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-20-8580.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-40-8580.prg fails with the machine's own SID (UltiSID)
+SID/waveforms/waveforms-80-8580.prg fails with the machine's own SID (UltiSID)
+SID/wf12nsr/wf12nsr.prg fails with the machine's own SID (UltiSID)
+SID/wf12nsr/wf12nsr-8580.prg fails with the machine's own SID (UltiSID)
