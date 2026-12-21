@@ -107,10 +107,6 @@ REU/reutiming2/g3-m2.prg REU: timing of a transfer
 REU/reutiming2/g4-m2.prg REU: timing of a transfer
 REU/rmw-trigger/rmwtrigger-rom.prg REU: rmw-trigger test
 REU/rmw-trigger/rmwtrigger-ram.prg REU: rmw-trigger test
-GEO-RAM/georam64.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
-GEO-RAM/georamtest-auto.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
-GEO-RAM/newtest-auto.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
-memory-expansions/c64-georam-emd.prg a DMA load switches the GeoRAM off, and the suite starts a program by DMA load
 
 # Block vicii.
 VICII/lp-trigger/test2new.prg cause not looked into

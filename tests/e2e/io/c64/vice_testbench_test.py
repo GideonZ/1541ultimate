@@ -144,6 +144,12 @@ POLL_SECONDS = 0.2
 
 # Without the debug register: what the program shows.
 BORDER = 0xD020
+GEORAM = "geo512k"
+BASIC_START = 0x0801
+BASIC_END_POINTERS = 0x002D         # start of variables, of arrays, and their end
+KEYBOARD_BUFFER = 0x0277
+KEYBOARD_COUNT = 0x00C6
+BASIC_READY_SECONDS = 20.0
 SCREEN_COLUMNS = 40
 SCREEN_LINES_SHOWN = 12
 BORDER_PASS = (5, 13)               # green, light green
@@ -192,7 +198,8 @@ REU_SIZES = {"reu128k": "128 KB", "reu256k": "256 KB", "reu512k": "512 KB", "reu
 # A program for one kind of SID gets the machine's own SID as that kind.
 OPTION_SETTINGS = {
     "vicii-ntsc": {MODE: "NTSC"},
-    "geo512k": {EXPANSION: "GeoRAM Mode"},
+    # The GeoRAM is as large as the REU is set to be.
+    "geo512k": {EXPANSION: "GeoRAM Mode", (C64_STORE, "REU Size"): "512 KB"},
     "sid-old": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "6581",
                 (SID_STORE, "UltiSID 1 Filter Curve"): "6581"},
     "sid-new": {(SID_STORE, "UltiSID 1 Combined Waveforms"): "8580",
@@ -566,6 +573,37 @@ def screen_lines(api: UltimateApi) -> list[str]:
     return [line for line in lines if line.strip()][-SCREEN_LINES_SHOWN:]
 
 
+def start(api: UltimateApi, program: Program, image: bytes) -> None:
+    """Load a program and run it."""
+    if GEORAM not in program.options:
+        code, _, body = api.runners.upload("run_prg", image)
+        if code != 200:
+            raise Failure(f"runners:run_prg returned HTTP {code}: {body[:160]!r}")
+        return
+    # The device loads a program through a cartridge of its own, and when it
+    # puts the configured one back afterwards a GeoRAM stays switched off
+    # until the next reset (GideonZ/1541ultimate#400). So the program is
+    # written into memory as a LOAD would leave it, and RUN is typed.
+    # The READY. to wait for is the one after the reboot, so the screen is
+    # wiped first: BASIC clears the program at $0801 on its way up, and a
+    # program written before that would be gone.
+    api.machine.writemem(SCREEN, bytes([0x20]) * SCREEN_SIZE)
+    api.machine.reboot()        # the GeoRAM comes with the cartridge, at a reboot
+    deadline = time.monotonic() + BASIC_READY_SECONDS
+    while "READY." not in screen_text(api):
+        if time.monotonic() > deadline:
+            raise Failure("the C64 did not come up to READY. after a reboot")
+        time.sleep(0.5)
+    address = int.from_bytes(image[:2], "little")
+    if address not in (BASIC_START - 1, BASIC_START):
+        raise Failure(f"{program.name} loads to ${address:04X}, not to the start of BASIC")
+    end = (address + len(image) - 2).to_bytes(2, "little")
+    api.machine.writemem(address, image[2:])
+    api.machine.writemem(BASIC_END_POINTERS, end * 3)
+    api.machine.writemem(KEYBOARD_BUFFER, b"RUN\r")
+    api.machine.writemem(KEYBOARD_COUNT, bytes([4]))
+
+
 def shown_verdict(api: UltimateApi, program: Program, block: str) -> int | None:
     """PASS or FAIL as the program shows it, or None while it shows neither."""
     border = api.machine.readmem(BORDER, 1)[0]
@@ -589,9 +627,7 @@ def run_program_shown(api: UltimateApi, program: Program, image: bytes, block: s
     With `watch` the suite looks once a second and stops as soon as there is a
     verdict. Without it the program is left alone until its time is up.
     """
-    code, _, body = api.runners.upload("run_prg", image)
-    if code != 200:
-        raise Failure(f"runners:run_prg returned HTTP {code}: {body[:160]!r}")
+    start(api, program, image)
     deadline = (time.monotonic() + START_ALLOWANCE_SECONDS
                 + program.cycles / PAL_CYCLES_PER_SECOND)
     if watch:
@@ -638,13 +674,12 @@ def for_new_cias(program: Program, testprogs: Testprogs) -> tuple[Program, bytes
     return twin, testprogs.fetch(twin.path)
 
 
-def run_program(api: UltimateApi, image: bytes, cycles: int) -> int | None:
+def run_program(api: UltimateApi, program: Program, image: bytes) -> int | None:
     """The value the program wrote to $D7FF, or None when it wrote nothing in time."""
     api.machine.set_debugreg(f"{PENDING:02X}")
-    code, _, body = api.runners.upload("run_prg", image)
-    if code != 200:
-        raise Failure(f"runners:run_prg returned HTTP {code}: {body[:160]!r}")
-    deadline = time.monotonic() + START_ALLOWANCE_SECONDS + cycles / PAL_CYCLES_PER_SECOND
+    start(api, program, image)
+    deadline = (time.monotonic() + START_ALLOWANCE_SECONDS
+                + program.cycles / PAL_CYCLES_PER_SECOND)
     while time.monotonic() < deadline:
         value = int(api.machine.debugreg() or f"{PENDING:02X}", 16)
         if value != PENDING:
@@ -710,7 +745,7 @@ def run_one(api: UltimateApi, program: Program, image: bytes, block: str, regist
             testprogs: Testprogs) -> tuple[int | None, bool]:
     """One program's verdict on this machine, and whether both CIA versions ran."""
     if register:
-        return run_program(api, image, program.cycles), False
+        return run_program(api, program, image), False
     value = run_on_real_c64(api, program, image, block)
     twin = None if value == PASS else for_new_cias(program, testprogs)
     if twin is not None and run_on_real_c64(api, *twin, block) == PASS:
