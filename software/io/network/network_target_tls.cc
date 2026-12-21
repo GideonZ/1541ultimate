@@ -770,6 +770,7 @@ Message *NetworkTarget :: tls_handshake(TlsSocket *e, uint32_t total)
     char text[64];
     bool more = true; // the first step, with no input, makes the ClientHello
     e->held_len = 0;
+    e->ct_hold = false;
     while (true) {
         if (reset_now()) {
             return &c_status_tls_module;
@@ -1348,6 +1349,24 @@ void NetworkTarget :: tls_end(TlsSocket *e, Message **reply, Message **status)
     }
 }
 
+// The module took the step's ciphertext: the held ciphertext is forgotten. A step that offered none of it
+// (ct_hold) took none of it.
+static void tls_held_taken(TlsSocket *e, const wifi_tls_step_t *st)
+{
+    if (st->ct_in_len == e->held_len) {
+        e->held_len = 0;
+    }
+}
+
+// After an answered READ step on an ESTABLISHED session: when the module refused the held ciphertext (AGAIN) it is
+// busy handing out a record's plaintext, so the next steps offer none of it for as long as their replies carry
+// plaintext. A reply without plaintext offers it again.
+static void tls_hold_book(TlsSocket *e, const wifi_tls_step_t *st, int result)
+{
+    e->ct_hold = (st->state == WIFI_TLS_ESTABLISHED) && (e->held_len != 0) && (st->pt_out_len != 0) &&
+                 ((result == WIFI_TLS_AGAIN) || e->ct_hold);
+}
+
 // READ on a TLS handle: plaintext already received first; else
 // steps, within READ_BUDGET, until one hands out plaintext or the stream
 // ends.
@@ -1387,7 +1406,7 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
             wifi_tls_step_t st;
             memset(&st, 0, sizeof(st));
             st.ct_in = e->held;
-            st.ct_in_len = e->held_len;
+            st.ct_in_len = e->ct_hold ? 0 : e->held_len;
             st.ct_out = tls_ct_out;
             st.ct_out_room = sizeof(tls_ct_out);
             st.pt_out = tls_pt;
@@ -1405,7 +1424,7 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
                     if (((result == 0) || (result == WIFI_TLS_AGAIN)) && (st.ct_out_len == 0) &&
                         (st.state == WIFI_TLS_ESTABLISHED)) {
                         if (result == 0) {
-                            e->held_len = 0;
+                            tls_held_taken(e, &st);
                         }
                         e->module_more = (st.pt_out_len != 0) || (result == WIFI_TLS_AGAIN);
                         if (st.pt_out_len) {
@@ -1425,8 +1444,9 @@ void NetworkTarget :: tls_read(TlsSocket *e, uint32_t length, Message **reply, M
                 break;
             }
             if (result == 0) {
-                e->held_len = 0;
+                tls_held_taken(e, &st);
             }
+            tls_hold_book(e, &st, result);
             if (st.ct_out_len) {
                 int error = tls_send_all(e->socketnr, tls_ct_out, st.ct_out_len, deadline);
                 if (error < 0) {

@@ -1257,6 +1257,42 @@ static void test_read(void)
     got = read_all(h, 1472, &last, NULL, 5);
     check(got == expected(8, 500), "read: after AGAIN the same ciphertext is sent again (%d)", (int)got.size());
 
+    // Ciphertext the module refused is not sent again while its replies hand out plaintext. A 6000 B record is
+    // followed by two of 3000 B: the next chunk arrives while the first record is undrained, is refused once (the
+    // Ultimate cannot know), and is held back until a reply hands out no plaintext: one trial refusal per record
+    // at most, where it was one per step.
+    fresh();
+    h = open_ok();
+    world_module.refuse_while_pt = true;
+    server_push(h, EV_DATA, record('D', 6000, 5));
+    server_push(h, EV_DATA, record('D', 3000, 6));
+    server_push(h, EV_DATA, record('D', 3000, 7));
+    got = read_all(h, 1472, &last, NULL, 60);
+    int refused = 0, refused_in_a_row = 0, run_len = 0, offered = 0, accepted = 0;
+    for (size_t i = 0; i < world_module.calls.size(); i++) {
+        const RpcCall &c = world_module.calls[i];
+        if (c.cmd != 0x31) {
+            continue;
+        }
+        offered += c.ct_in_len;
+        if (c.refused) {
+            refused++;
+            run_len = (c.ct_in_len > 0) ? run_len + 1 : 0;
+            refused_in_a_row = (run_len > refused_in_a_row) ? run_len : refused_in_a_row;
+        } else {
+            accepted += c.ct_in_len;
+            run_len = 0;
+        }
+    }
+    bytes all = expected(5, 6000);
+    bytes r6 = expected(6, 3000), r7 = expected(7, 3000);
+    all.insert(all.end(), r6.begin(), r6.end());
+    all.insert(all.end(), r7.begin(), r7.end());
+    check(got == all, "read: a record the module refuses input for arrives whole (%d)", (int)got.size());
+    check(refused <= 3, "read: refused ciphertext is not resent while plaintext drains (%d refused steps, 3 records)", refused);
+    check(refused_in_a_row <= 1, "read: a refusal is never followed by a refused resend (%d in a row)", refused_in_a_row);
+    check(offered - accepted <= 3 * (int)NET_TLS_CT_MAX, "read: no ciphertext offered twice but one trial per record (%d B refused)", offered - accepted);
+
     // READ_BUDGET: at most 8 steps per READ.
     fresh();
     h = open_ok();

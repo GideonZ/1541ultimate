@@ -906,12 +906,15 @@ int wifi_tls_step(uint8_t slot, uint16_t tag, wifi_tls_step_t *st, uint32_t time
         }
     }
     bool again = false;
-    if (m.again_next > 0) {
+    if (m.refuse_while_pt && (st->ct_in_len > 0) && (s.state == WIFI_TLS_ESTABLISHED) && !s.pt.empty()) {
+        again = true;
+    } else if (m.again_next > 0) {
         m.again_next--;
         again = true;
     } else if (s.in.size() + st->ct_in_len > m.in_cap) {
         again = true;
     }
+    c.refused = again;
     if (!again) {
         s.in.insert(s.in.end(), st->ct_in, st->ct_in + st->ct_in_len);
         if ((s.state == WIFI_TLS_ESTABLISHED) && st->pt_in_len) {

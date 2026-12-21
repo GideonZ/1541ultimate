@@ -149,6 +149,7 @@ struct RpcCall {
     bool cancel_given;
     bool send_only;      // CLOSE sent without waiting for its answer
     uint32_t timeout_ms; // the wait the host asked for (CLOSE)
+    bool refused;        // the module answered AGAIN: the ciphertext was not taken
 };
 
 struct FakeModule {
@@ -197,6 +198,7 @@ struct FakeModule {
     std::deque<Forced> forced;
     size_t in_cap;       // what the module holds of unread ciphertext before AGAIN
     int again_next;      // answer AGAIN this many times first
+    bool refuse_while_pt; // refuse ciphertext while plaintext is undrained (mbedTLS pulls no input until then)
     FakeSession sess[2];
     std::vector<RpcCall> calls;
     int unsent_next;     // answer UNSENT this many times first (any call)
