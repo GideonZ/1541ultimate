@@ -41,8 +41,13 @@ directories: `cpu`, `cia`, `interrupts`, `vicii`, `sid`, `drive` (with `vdrive`)
 `memory` (REU and GeoRAM) and `general` (what is left, with the testbench's
 self-test).
 
-Programs and list are fetched from VICE's repository at a fixed revision and
-kept in a cache directory. `--testprogs` uses a local checkout instead.
+Programs and list are fetched from VICE's repository at a fixed revision, each
+file once, and kept in a cache directory; a run that finds them there needs no
+network. `vice_testbench_sha256.txt` holds the SHA-256 of every file the suite
+uses at that revision. A file is used only when it matches, whether it was
+just fetched or comes from the cache, and one in the cache that does not match
+is fetched again. `--testprogs` uses a local checkout instead, as it is.
+`--write-checksums` writes the list anew, for a change of the revision.
 
 `vice_testbench_known.txt` lists the programs known to fail, each with the
 reason. Such a program is reported as a warning while it fails, and the suite
@@ -56,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import os
 import posixpath
 import sys
@@ -83,6 +89,7 @@ REVISION = 46550
 SOURCE = f"https://svn.code.sf.net/p/vice-emu/code/!svn/bc/{REVISION}/testprogs"
 TEST_LIST = "testbench/u64-testlist.txt"
 KNOWN_FAILURES = Path(__file__).resolve().parent / "vice_testbench_known.txt"
+CHECKSUMS = Path(__file__).resolve().parent / "vice_testbench_sha256.txt"
 
 # Name on the command line -> the directories below testprogs/ it covers. A
 # program belongs to the block with the longest directory that holds it.
@@ -268,20 +275,90 @@ def cache_dir() -> Path:
     return (Path(root) if root else Path.home() / ".cache") / "vice-testprogs" / f"r{REVISION}"
 
 
-def fetch(path: str, checkout: Path | None, timeout: float) -> bytes:
-    """One file below testprogs/, from the checkout or from the cache."""
-    if checkout is not None:
-        return (checkout / path).read_bytes()
-    local = cache_dir() / path
-    if not local.exists():
+def parse_checksums(text: str) -> dict[str, str]:
+    """`sha256  path` per line, as sha256sum writes it; `#` starts a comment line."""
+    sums = {}
+    for line in text.splitlines():
+        if line.strip() and not line.startswith("#"):
+            digest, _, path = line.strip().partition(" ")
+            sums[path.strip()] = digest
+    return sums
+
+
+@dataclass
+class Testprogs:
+    """VICE's testprogs/ at the fixed revision: a local checkout, or the cache."""
+    checkout: Path | None
+    timeout: float
+    sums: dict[str, str] | None     # path -> SHA-256; None: take what the repository has
+
+    def has(self, path: str) -> bool:
+        if self.checkout is not None:
+            return (self.checkout / path).is_file()
+        return self.sums is None or path in self.sums
+
+    def _download(self, path: str, local: Path) -> bytes:
         request = urllib.request.Request(f"{SOURCE}/{path}")
-        with retrying_urlopen(request, timeout, idempotent=True) as response:
+        with retrying_urlopen(request, self.timeout, idempotent=True) as response:
             data = response.read()
+        expected = None if self.sums is None else self.sums[path]
+        if expected is not None and hashlib.sha256(data).hexdigest() != expected:
+            raise Failure(f"{path} as fetched is not the file {CHECKSUMS.name} "
+                          f"lists for r{REVISION}")
         local.parent.mkdir(parents=True, exist_ok=True)
         partial = local.with_name(local.name + ".part")
         partial.write_bytes(data)
         partial.replace(local)
-    return local.read_bytes()
+        return data
+
+    def fetch(self, path: str) -> bytes:
+        """One file below testprogs/. FileNotFoundError when VICE has no such file."""
+        if self.checkout is not None:
+            return (self.checkout / path).read_bytes()
+        if not self.has(path):
+            raise FileNotFoundError(path)
+        local = cache_dir() / path
+        if local.exists():
+            data = local.read_bytes()
+            if self.sums is None or hashlib.sha256(data).hexdigest() == self.sums[path]:
+                return data
+            detail(f"{path} in the cache is not the file of r{REVISION}: fetching it again")
+        try:
+            return self._download(path, local)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and self.sums is None:
+                raise FileNotFoundError(path) from exc
+            raise
+
+
+def twin_path(path: str) -> str:
+    """Where VICE keeps the version of a `cia-old` program for the newer CIAs."""
+    return path.removesuffix(".prg") + "new.prg"
+
+
+def write_checksums(timeout: float) -> None:
+    """Fetch every file the suite can use and write their SHA-256 to CHECKSUMS."""
+    testprogs = Testprogs(None, timeout, None)
+    listing = testprogs.fetch(TEST_LIST).decode("latin-1")
+    wanted = {TEST_LIST}
+    for block in BLOCKS:
+        for program in parse_list(listing, block):
+            wanted.add(program.path)
+            if program.image:
+                wanted.add(program.image[1])
+            if CIA_OLD in program.options:
+                wanted.add(twin_path(program.path))
+    lines = [f"# SHA-256 of the files of VICE's testprogs/ at r{REVISION} that the suite uses.",
+             f"# Written by {Path(__file__).name} --write-checksums; do not edit."]
+    for path in sorted(wanted):
+        try:
+            data = testprogs.fetch(path)
+        except FileNotFoundError:
+            print(f"not in VICE's repository: {path}")
+            continue
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {path}")
+    CHECKSUMS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{len(lines) - 2} files listed in {CHECKSUMS.name}")
 
 
 def use_socketed_sids(api: UltimateApi) -> None:
@@ -511,17 +588,13 @@ def run_on_real_c64(api: UltimateApi, program: Program, image: bytes,
     return value
 
 
-def for_new_cias(program: Program, checkout: Path | None,
-                 timeout: float) -> tuple[Program, bytes] | None:
+def for_new_cias(program: Program, testprogs: Testprogs) -> tuple[Program, bytes] | None:
     """The version of a `cia-old` program for the newer CIAs, where VICE has one."""
-    if CIA_OLD not in program.options:
+    if CIA_OLD not in program.options or not testprogs.has(twin_path(program.path)):
         return None
-    twin = Program(program.path.removesuffix(".prg") + "new.prg", program.cycles,
+    twin = Program(twin_path(program.path), program.cycles,
                    program.options, program.label + "new")
-    try:
-        return twin, fetch(twin.path, checkout, timeout)
-    except (OSError, Failure):
-        return None
+    return twin, testprogs.fetch(twin.path)
 
 
 def run_program(api: UltimateApi, image: bytes, cycles: int) -> int | None:
@@ -590,12 +663,12 @@ def select(listing: str, block: str, pattern: str) -> list[Program]:
 
 
 def run_one(api: UltimateApi, program: Program, image: bytes, block: str, register: bool,
-            checkout: Path | None, timeout: float) -> tuple[int | None, bool]:
+            testprogs: Testprogs) -> tuple[int | None, bool]:
     """One program's verdict on this machine, and whether both CIA versions ran."""
     if register:
         return run_program(api, image, program.cycles), False
     value = run_on_real_c64(api, program, image, block)
-    twin = None if value == PASS else for_new_cias(program, checkout, timeout)
+    twin = None if value == PASS else for_new_cias(program, testprogs)
     if twin is not None and run_on_real_c64(api, *twin, block) == PASS:
         detail(f"passes as {twin[0].name}: this C64 has the newer CIAs")
         value = PASS
@@ -604,8 +677,12 @@ def run_one(api: UltimateApi, program: Program, image: bytes, block: str, regist
 
 def run(args) -> None:
     """Run the suite."""
-    checkout = Path(args.testprogs) if args.testprogs else None
-    listing = fetch(TEST_LIST, checkout, args.timeout).decode("latin-1")
+    if args.write_checksums:
+        write_checksums(args.timeout)
+        return None
+    testprogs = Testprogs(Path(args.testprogs) if args.testprogs else None, args.timeout,
+                          parse_checksums(CHECKSUMS.read_text(encoding="utf-8")))
+    listing = testprogs.fetch(TEST_LIST).decode("latin-1")
     programs = select(listing, args.block, args.filter)
     if args.list:
         for program in programs:
@@ -622,13 +699,11 @@ def run(args) -> None:
     wanted = sorted({program.path for program in programs}
                     | {program.image[1] for program in programs if program.image})
     files = {}
-    with check(f"fetch {len(wanted)} files of VICE r{REVISION}"):
+    with check(f"{len(wanted)} files of VICE r{REVISION}, fetched where the cache lacks them"):
         for path in wanted:
             try:
-                files[path] = fetch(path, checkout, args.timeout)
-            except (FileNotFoundError, urllib.error.HTTPError) as exc:
-                if getattr(exc, "code", 404) != 404:
-                    raise
+                files[path] = testprogs.fetch(path)
+            except FileNotFoundError:
                 detail(f"not in VICE's repository: {path}")
 
     failed = []
@@ -650,12 +725,12 @@ def run(args) -> None:
                     continue
                 drive.prepare(mount and mount[0], mount and files[mount[1]])
                 value, both = run_one(api, program, files[program.path], args.block,
-                                      register, checkout, args.timeout)
+                                      register, testprogs)
                 if value != PASS and program.rerun and EXPECT_FAILURE not in program.options:
                     detail(f"{outcome(value)}; the list says to run it again")
                     drive.prepare(mount and mount[0], mount and files[mount[1]])
                     value, both = run_one(api, program, files[program.path], args.block,
-                                          register, checkout, args.timeout)
+                                          register, testprogs)
             except Failure as exc:
                 # The device refused something this program needs. That is this
                 # program's result; the ones after it may not need it.
@@ -709,13 +784,15 @@ def main() -> int:
                              "the chips in its SID sockets")
     parser.add_argument("--list", action="store_true",
                         help="print the selected programs and stop")
+    parser.add_argument("--write-checksums", action="store_true",
+                        help=f"fetch every file the suite can use and write {CHECKSUMS.name} anew")
     args = parser.parse_args()
     try:
         run(args)
     except Exception as exc:            # noqa: BLE001
         suite_fail(SUITE, format_exception(exc))
         return 1
-    if not args.list:
+    if not (args.list or args.write_checksums):
         suite_ok(SUITE)
     return 0
 

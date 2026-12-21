@@ -716,7 +716,8 @@ SUITES: Sequence[Suite] = (
     # REU with the CPU in turbo, which no other suite here comes close to.
     Suite("e2e", "doom-release", "tests/e2e/io/c64/doom_release_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
-    # Manual: fetches the programs from VICE's repository on its first run,
+    # Manual: fetches the programs from VICE's repository on its first run and
+    # uses a file only when it matches its checksum in vice_testbench_sha256.txt,
     # changes machine settings, which it puts back, and takes about an hour and
     # a half. The C64 Emulator Test Suite by Wolfgang Lorenz checks the 6510,
     # its port and timing, and the CIAs; each program reports at $D7FF, which
