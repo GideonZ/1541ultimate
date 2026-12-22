@@ -3,7 +3,8 @@
 --
 -- The REU, the bus master and the slot timing are the real ones. The C64 and the
 -- REU memory are reduced to what answers them. A cycle counts as taken when DMA
--- is low at the rising edge of PHI2.
+-- is low at the rising edge of PHI2. The C64's accesses to the registers come
+-- with the I/O event at the end of their cycle, as from the slot slave.
 --
 -- A 17xx takes one cycle for each byte, in every mode. A verify that fails takes
 -- one more, unless it fails on the last byte.
@@ -216,10 +217,9 @@ begin
             wait until rising_edge(phi2);
             slot_req.io_address <= to_unsigned(16#DF00# + reg, 16);
             slot_req.data       <= data;
-            wait for 380 ns;
-            wait until rising_edge(clock);
+            wait until do_io_event = '1';
             slot_req.io_write   <= '1';
-            wait until rising_edge(clock);
+            wait until do_io_event = '0';
             slot_req.io_write   <= '0';
         end procedure;
 
@@ -228,11 +228,10 @@ begin
             wait until rising_edge(phi2);
             slot_req.bus_address <= to_unsigned(16#DF00# + reg, 16);
             slot_req.io_address  <= to_unsigned(16#DF00# + reg, 16);
-            wait for 380 ns;
-            wait until rising_edge(clock);
+            wait until do_io_event = '1';
             data := slot_resp.data;
             slot_req.io_read    <= '1';
-            wait until rising_edge(clock);
+            wait until do_io_event = '0';
             slot_req.io_read    <= '0';
         end procedure;
 
@@ -276,10 +275,9 @@ begin
                 io_write(1, "100000" & mode);   -- execute with the next write to $FF00
                 before := taken;
                 wait until rising_edge(phi2);
-                wait for 380 ns;
-                wait until rising_edge(clock);
+                wait until do_io_event = '1';
                 write_ff00 <= '1';
-                wait until rising_edge(clock);
+                wait until do_io_event = '0';
                 write_ff00 <= '0';
             else
                 io_write(1, "100100" & mode);   -- execute, without waiting for $FF00
