@@ -24,6 +24,9 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t ticks);
 BaseType_t xQueueReceiveFromISR(QueueHandle_t q, void *item, BaseType_t *woken);
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q);
 UBaseType_t uxQueueMessagesWaitingFromISR(QueueHandle_t q);
+// ClearRxBuffer() holds the scheduler while it refills the pool; nothing else runs on the host
+static inline void vTaskSuspendAll(void) {}
+static inline BaseType_t xTaskResumeAll(void) { return pdFALSE; }
 #ifdef __cplusplus
 }
 #endif

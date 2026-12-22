@@ -321,6 +321,10 @@ int radio_start(void)
         return ESP_FAIL;
     }
     note('T');
+    // As esp_wifi_start() does where the radio is started directly: the start attaches the
+    // lwIP netif and the event task reports STA_START
+    netif_attach();
+    wifi_event_handler(NULL, 0, WIFI_EVENT_STA_START, NULL);
     return ESP_OK;
 }
 int radio_stop(void)
