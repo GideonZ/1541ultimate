@@ -30,6 +30,9 @@ generic (
     g_dcache_line   : natural := 5;     -- line_dcache: 2**n bytes per line
     g_dcache_early  : boolean := false; -- line_dcache: critical word first and early restart
     g_dcache_posted : boolean := true;  -- line_dcache: stores to memory do not wait for the memory
+    g_field_engine  : boolean := false; -- field_engine on the data port at 0x2xxxxxxx
+    g_fe_word       : positive := 32;   -- field_engine: word width, 16 or 32
+    g_fe_stride_bits: natural := 4;     -- field_engine: 2**n words per register
     g_tag_i         : std_logic_vector(7 downto 0) := X"20";
     g_tag_d         : std_logic_vector(7 downto 0) := X"21" );
 port (
@@ -54,8 +57,14 @@ end entity;
 
 architecture arch of rvlite_wrapper is
 
+    signal cdmem_o     : t_dmem_req;
+    signal cdmem_i     : t_dmem_resp;
     signal mdmem_o     : t_dmem_req;
     signal mdmem_i     : t_dmem_resp;
+    signal fe_req      : t_dmem_req;
+    signal fe_resp     : t_dmem_resp;
+    signal fe_sel      : std_logic;
+    signal fe_last     : std_logic;
     signal dmem_o      : t_dmem_req;
     signal dmem_i      : t_dmem_resp;
     signal imem_o      : t_dmem_req;
@@ -89,9 +98,53 @@ begin
         irq       => irq_i,
         imem_req  => cimem_o,
         imem_resp => cimem_i,
-        dmem_req  => mdmem_o,
-        dmem_resp => mdmem_i
+        dmem_req  => cdmem_o,
+        dmem_resp => cdmem_i
     );
+
+    r_fe: if g_field_engine generate
+        -- Both slaves are ready unless busy with a request of their own, so the
+        -- core may only proceed when both are; data comes from the one last accepted.
+        fe_sel <= '1' when cdmem_o.adr_o(31 downto 28) = X"2" else '0';
+
+        process(cdmem_o, fe_sel)
+        begin
+            fe_req  <= cdmem_o;
+            mdmem_o <= cdmem_o;
+            fe_req.ena_o  <= cdmem_o.ena_o and fe_sel;
+            mdmem_o.ena_o <= cdmem_o.ena_o and not fe_sel;
+        end process;
+
+        cdmem_i.ena_i <= fe_resp.ena_i and mdmem_i.ena_i;
+        cdmem_i.dat_i <= fe_resp.dat_i when fe_last = '1' else mdmem_i.dat_i;
+
+        process(clock)
+        begin
+            if rising_edge(clock) then
+                if cdmem_o.ena_o = '1' and fe_resp.ena_i = '1' and mdmem_i.ena_i = '1' then
+                    fe_last <= fe_sel;
+                end if;
+                if reset = '1' then
+                    fe_last <= '0';
+                end if;
+            end if;
+        end process;
+
+        i_fe: entity work.field_engine
+        generic map (
+            g_word        => g_fe_word,
+            g_stride_bits => g_fe_stride_bits )
+        port map (
+            clock         => clock,
+            reset         => reset,
+            req           => fe_req,
+            resp          => fe_resp );
+    end generate;
+
+    r_no_fe: if not g_field_engine generate
+        mdmem_o <= cdmem_o;
+        cdmem_i <= mdmem_i;
+    end generate;
 
     r_dcache: if g_dcache generate
         i_dcache: entity work.line_dcache
