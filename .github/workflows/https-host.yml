@@ -14,8 +14,6 @@ jobs:
       - name: Checkout firmware and public submodules
         uses: actions/checkout@v7
         with:
-          # The legacy preparation regressions exercise the previous parser revision.
-          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
       - name: Checkout the tested TLS core
@@ -35,10 +33,10 @@ jobs:
           persist-credentials: false
       - name: Install host build tools
         run: sudo apt-get update && sudo apt-get install -y cmake g++ make git openssl python3-cryptography ninja-build libgtest-dev
+      - name: Check hardware runner safeguards offline
+        run: python3 tools/tests/test_https_hardware.py
       - name: Run the device-free regression
-        run: |
-          python3 tools/tests/test_prepare_http_parser.py
-          python3 tools/test_https_host.py --tls-root "$GITHUB_WORKSPACE/.ci-deps/tls" --output "$RUNNER_TEMP/https-host"
+        run: python3 tools/test_https_host.py --tls-root "$GITHUB_WORKSPACE/.ci-deps/tls" --output "$RUNNER_TEMP/https-host"
       - name: Retain logs and peer records
         if: always()
         uses: actions/upload-artifact@v7

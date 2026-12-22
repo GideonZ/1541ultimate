@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 import types
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -167,6 +167,25 @@ class Contracts(unittest.TestCase):
             self.assertEqual(data.split(b'\r\n\r\n',1)[1],BODY)
             events=[json.loads(line) for line in (Path(d)/'peer.jsonl').read_text().splitlines()]
             self.assertEqual(events[-1]['active'],0)
+
+    def test_disabled_interface_stops_before_agent_upload(self):
+        api = Mock()
+        api.configs.current.return_value = 'Disabled'
+        native = Mock()
+        modules = {'bootstrap': types.ModuleType('bootstrap'),
+                   'api': types.SimpleNamespace(UltimateApi=lambda *args, **kwargs: api),
+                   'rest': types.SimpleNamespace(TRANSPORT_RETRIES=3),
+                   'uci_native': types.SimpleNamespace(NativeUci=native)}
+        with tempfile.TemporaryDirectory() as d, patch.dict(sys.modules, modules):
+            out = Path(d)
+            with self.assertRaisesRegex(ValueError, 'Command interface is not enabled'):
+                runner.run(plan(), dict(device='127.0.0.1'), out)
+            self.assertEqual(api.mock_calls, [
+                call.configs.current('C64 and Cartridge Settings', 'Command Interface')
+            ])
+            native.return_value.start.assert_not_called()
+            self.assertEqual((out/'transactions.jsonl').read_bytes(), b'')
+            self.assertEqual(json.loads((out/'run.json').read_text())['status'], 'failed-or-stopped')
 
     def test_runner_control_flow_and_stop(self):
         for fail in (False,True):

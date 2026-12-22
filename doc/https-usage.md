@@ -5,6 +5,14 @@ Both protocols use command-interface target 6. Select the protocol in the URL:
 support; it does not secure the device's management web server. The revised
 firmware remains experimental and is not yet qualified on physical hardware.
 
+Only the U64-II build (Ultimate 64 Elite II and C64 Ultimate) includes the
+opt-in HTTPS provider. It opens the network connection on the ESP32 over Wi-Fi.
+It requires matching [firmware options and provisioning](http-transport.md#request-path).
+Default builds, the earlier Ultimate 64 and Elite, and U2-family cartridges
+(including U2+L) return `503 SERVICE UNAVAILABLE` for HTTPS. Plain HTTP remains
+available. The [architecture proposal](https-transport-adr.md) compares future
+options for these products.
+
 Commands below are hexadecimal bytes; `H`, `RH` and `RB` are returned byte handles.
 Strings are ASCII and NUL-terminated. Check each status before using its data.
 

@@ -30,6 +30,8 @@ int test_http_framing()
 {
     std::vector<Case> cases = {
         {"fixed", fixed("hello"), "hello", true, false, -1, true},
+        {"eof-before-status", "", "", false, false, 0, false},
+        {"eof-mid-header", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n", "", false, false, 0, false},
         {"close-delimited", "HTTP/1.0 200 OK\r\n\r\nhello", "hello", true, false, 0, false},
         {"empty-close", "HTTP/1.1 200 OK\r\n\r\n", "", true, false, 0, false},
         {"failed-close", "HTTP/1.1 200 OK\r\n\r\nhello", "", false, false, -1, false},

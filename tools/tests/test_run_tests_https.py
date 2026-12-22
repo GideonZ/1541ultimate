@@ -87,7 +87,7 @@ class Policy(unittest.TestCase):
                         ['--https-plan', 'missing', '-s', 'lint'],
                         ['-s', controlled.NAME, '-s', 'lint']]
         combinations += [self.command(*flags) for flags in (
-            ['device-name'], ['-H', 'different-device'], ['--all'], ['--manual'],
+            ['device-name'], ['u2@c64u'], ['-H', 'different-device'], ['--all'], ['--manual'],
             ['--profile', 'deep'], ['-m', 'all'], ['--attempts', '2'],
             ['--recover-command', 'must-not-run'], ['--record'], ['--syslog'],
             ['--command-interface'], ['--kernal', 'must-not-upload'],

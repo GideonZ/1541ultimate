@@ -26,6 +26,10 @@ is insufficient: an explicitly installed restart identity, successful owner
 negotiation, qualified time and entropy are required before HTTPS is admitted.
 See [provisioning](../target/pc/linux/test_http_tls/PROVISIONING.md).
 
+The current ESP32 provider negotiates TLS 1.2 with ECDHE and AES-128-GCM
+(RSA or ECDSA authentication). A TLS 1.3-only server cannot be used with this
+provider. See [supported builds](https-usage.md) for its hardware scope.
+
 ## Failure and ownership rules
 
 - Each connection is single-use. Failure closes partially initialized resources;
@@ -55,7 +59,11 @@ bounded trailers and interim responses. The limits are a 2048-byte header,
 1024-byte chunk-line input buffer, 2048 bytes of trailers, eight interim responses
 and a 16384-byte body plus a separate terminator byte. Identical individual
 Content-Length fields are accepted; length lists and protocol upgrades are not.
-Failures release partial bodies rather than expose them as successful responses.
+HEAD completes after the final headers even with a nonzero Content-Length.
+Only the first 20 fields are stored. Later fields still affect framing within
+the header size limit. If the peer disconnects before the headers complete,
+the client checks that a body exists before resetting its offset. This prevents
+a null pointer write on early close. Failures discard any partial body.
 
 The pinned HTTP submodule includes response framing and explicit EOF completion.
 Initialize the submodule before building.

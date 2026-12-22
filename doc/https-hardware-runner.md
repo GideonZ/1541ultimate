@@ -5,6 +5,13 @@ Installation and board-specific recovery qualification remain pending.
 
 ## Prepared bring-up runner
 
+Use the [opt-in U64-II firmware pair](https-usage.md) on the device under test.
+The controlled suite expects the device's own command interface and a matching
+installation record. A split cartridge and host setup is outside this campaign.
+Before execution, confirm that **C64 and Cartridge Settings → Command Interface**
+is enabled. The runner reads this setting before uploading the agent and stops
+if it is disabled. It leaves the setting unchanged.
+
 `tools/https_hardware_runner.py` validates a plan offline by default. Only
 `--execute --installation RECORD` permits device access. The record must bind the
 candidate and plan hashes, provide a current LAN address, expire within 24 hours,

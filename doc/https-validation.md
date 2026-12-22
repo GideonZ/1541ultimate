@@ -69,7 +69,11 @@ Cross-builds used xPack RISC-V GCC 11.3.0. These results are local; the full hos
 multi-board Build job has not been rerun with this correction. No firmware was
 installed or executed on a device. Previous hardware and installation gates remain.
 
-## Reused-checkout parser preparation
+## Historical parser preparation
+
+Current builds use the merged MicroHttpServer submodule directly. The HTTPS
+host job runs its parser tests and the firmware HTTP regressions without
+modifying the checkout. The following results describe the retired workaround.
 
 The next [hosted Build run](https://github.com/GideonZ/1541ultimate/actions/runs/41031130807/job/123980867788)
 at `5953aaf` stopped before compilation: parser inputs did not match the complete
@@ -78,16 +82,16 @@ and forced submodule checkout. It does not include individual parser file hashes
 
 A local regression reproduces the same error with that checkout sequence:
 tracked files return to the public pin, but the patch-created, untracked
-`response_test.cpp` survives. Preparation now retains that addition only when it
+`response_test.cpp` survives. The former helper retained that addition only when it
 matches the reviewed result hash and all tracked inputs match the public pin.
-It applies the remaining entries and verifies all result hashes. Unknown contents
-are still rejected, and no broad cleanup or reset was added to preparation.
+It applied the remaining entries and verified all result hashes. Unknown contents
+were rejected without a broad cleanup or reset.
 
 All 14 preparation tests pass, including three consecutive real submodule
 checkout/reset cycles, repeat application, source exports, LF/CRLF inputs and
 preservation of unrelated files. Negative tests check that modified or missing
 inputs, partial patches and changed patch contents fail without writing files.
-The local workflow changes add this regression to both jobs.
+Both jobs ran this regression while the workaround was in use.
 
 The corrected preparation also passes the full 81-stage host suite (18,865 counted
 assertions, 37 parser tests and 184 TLS cases with recovery), the independent host
