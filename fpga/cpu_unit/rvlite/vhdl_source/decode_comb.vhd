@@ -48,7 +48,7 @@ architecture gideon of decode_comb is
     signal inst_type    : t_instruction_type;
     signal imm_value    : std_logic_vector(31 downto 0);
 begin
-    process(program_counter, interrupt, inst_valid, inst_func3, inst_imm12, inst_opcode, inst_type, imm_value)
+    process(program_counter, interrupt, inst_valid, instruction, inst_type, imm_value)
         variable opcode_idx   : natural range 0 to 31;
 
         procedure illegal is
