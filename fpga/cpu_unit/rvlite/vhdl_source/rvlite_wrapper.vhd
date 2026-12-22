@@ -25,6 +25,11 @@ generic (
     g_line_icache   : boolean := false; -- use line_icache instead of icache (g_icache is then ignored)
     g_icache_size   : natural := 11;    -- line_icache: 2**n bytes
     g_icache_line   : natural := 5;     -- line_icache: 2**n bytes per line
+    g_dcache        : boolean := false; -- line_dcache between core and data bus_converter
+    g_dcache_size   : natural := 11;    -- line_dcache: 2**n bytes
+    g_dcache_line   : natural := 5;     -- line_dcache: 2**n bytes per line
+    g_dcache_early  : boolean := false; -- line_dcache: critical word first and early restart
+    g_dcache_posted : boolean := true;  -- line_dcache: stores to memory do not wait for the memory
     g_tag_i         : std_logic_vector(7 downto 0) := X"20";
     g_tag_d         : std_logic_vector(7 downto 0) := X"21" );
 port (
@@ -38,12 +43,19 @@ port (
     io_busy         : out   std_logic;
     
     mem_req         : out   t_mem_req_32;
-    mem_resp        : in    t_mem_resp_32 );
+    mem_resp        : in    t_mem_resp_32;
+
+    -- memory controller request port, after arbitration: writes by other masters
+    -- invalidate the D-cache (needed when DMA writes cacheable memory)
+    snoop_req       : in    t_mem_req_32  := c_mem_req_32_init;
+    snoop_resp      : in    t_mem_resp_32 := c_mem_resp_32_init );
 
 end entity;
 
 architecture arch of rvlite_wrapper is
 
+    signal mdmem_o     : t_dmem_req;
+    signal mdmem_i     : t_dmem_resp;
     signal dmem_o      : t_dmem_req;
     signal dmem_i      : t_dmem_resp;
     signal imem_o      : t_dmem_req;
@@ -53,6 +65,10 @@ architecture arch of rvlite_wrapper is
 
     signal dmem_req    : t_mem_req_32;
     signal dmem_resp   : t_mem_resp_32;
+    signal dfill_req   : t_mem_req_32;
+    signal dfill_resp  : t_mem_resp_32;
+    signal inv_valid   : std_logic;
+    signal inv_addr    : unsigned(25 downto 0);
     signal imem_req    : t_mem_req_32;
     signal imem_resp   : t_mem_resp_32;
 
@@ -73,9 +89,47 @@ begin
         irq       => irq_i,
         imem_req  => cimem_o,
         imem_resp => cimem_i,
-        dmem_req  => dmem_o,
-        dmem_resp => dmem_i
+        dmem_req  => mdmem_o,
+        dmem_resp => mdmem_i
     );
+
+    r_dcache: if g_dcache generate
+        i_dcache: entity work.line_dcache
+        generic map (
+            g_size_bits  => g_dcache_size,
+            g_line_bits  => g_dcache_line,
+            g_early_restart => g_dcache_early,
+            g_posted_stores => g_dcache_posted,
+            g_tag        => g_tag_d )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            cpu_req      => mdmem_o,
+            cpu_resp     => mdmem_i,
+            bc_req       => dmem_o,
+            bc_resp      => dmem_i,
+            mem_req      => dfill_req,
+            mem_resp     => dfill_resp,
+            inv_valid    => inv_valid,
+            inv_addr     => inv_addr );
+
+        i_snoop: entity work.mem_write_snoop
+        generic map (
+            g_own_tag    => g_tag_d )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            req          => snoop_req,
+            resp         => snoop_resp,
+            inv_valid    => inv_valid,
+            inv_addr     => inv_addr );
+    end generate;
+
+    r_no_dcache: if not g_dcache generate
+        dmem_o    <= mdmem_o;
+        mdmem_i   <= dmem_i;
+        dfill_req <= c_mem_req_32_init;
+    end generate;
 
     r_line_icache: if g_line_icache generate
         i_cache: entity work.line_icache
@@ -166,14 +220,16 @@ begin
     i_arb: entity work.mem_bus_arbiter_pri_32
     generic map (
         g_registered => false,
-        g_ports      => 2 )
+        g_ports      => 3 )
     port map (
         clock        => clock,
         reset        => reset,
         reqs(0)      => dmem_req,
-        reqs(1)      => imem_req,
+        reqs(1)      => dfill_req,
+        reqs(2)      => imem_req,
         resps(0)     => dmem_resp,
-        resps(1)     => imem_resp,
+        resps(1)     => dfill_resp,
+        resps(2)     => imem_resp,
         req          => mem_req,
         resp         => mem_resp );
     
