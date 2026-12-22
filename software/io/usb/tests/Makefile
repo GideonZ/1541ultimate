@@ -28,7 +28,9 @@ vt100-escape:
 	$(CXX) $(VT100_TEST_FLAGS) vt100_escape_test.cpp ../../stream/keyboard_vt100.cc host_test_main.cpp -lpthread -o vt100EscapeTest && ./vt100EscapeTest
 
 telnet-filter:
-	$(CXX) $(CXXFLAGS) -I../../../network telnet_filter_test.cpp host_test_main.cpp -lpthread -o telnetFilterTest && ./telnetFilterTest
+# Built twice: a plain char is signed on the host, unsigned on RISC-V
+	$(CXX) $(CXXFLAGS) -fsigned-char -I../../../network telnet_filter_test.cpp host_test_main.cpp -lpthread -o telnetFilterTest && ./telnetFilterTest
+	$(CXX) $(CXXFLAGS) -funsigned-char -I../../../network telnet_filter_test.cpp host_test_main.cpp -lpthread -o telnetFilterTestUnsigned && ./telnetFilterTestUnsigned
 
 bot-policy:
 	$(CXX) $(CXXFLAGS) usb_bot_policy_test.cpp -o usbBotPolicyTest && ./usbBotPolicyTest

@@ -3,10 +3,12 @@
 // option codes 0x01 (ECHO) and 0x03 (SGA) reached the file browser as Ctrl+A
 // and Ctrl+C on RISC-V, where a plain char is unsigned.
 
+#include <string>
 #include <vector>
 
 #include "host_test/host_test.h"
 #include "telnet_filter.h"
+#include "telnet_password.h"
 
 namespace {
 
@@ -97,4 +99,64 @@ TEST(TelnetFilter, TwoByteCommandsTakeNoMore)
 	if (!out.empty()) {
 		EXPECT_EQ(out[0], 'k');
 	}
+}
+
+// The password prompt (TelnetPasswordLine) gets the bytes after TelnetFilter, as
+// SocketStream::get_char() returns them. It used to look for IAC itself as well
+// and discard the two bytes after a 255: with unsigned char (RISC-V) an escaped
+// IAC then ate real input. Feeds the bytes through both, as the prompt sees them.
+namespace {
+
+std::string password_line(TelnetFilter& telnet, TelnetPasswordLine& line, const std::vector<int>& bytes, bool& ended)
+{
+	ended = false;
+	for (int b : bytes) {
+		int c = telnet.feed((uint8_t)b);
+		if (c >= 0 && line.feed((uint8_t)c) == TelnetPasswordLine::END) {
+			ended = true;
+			break;
+		}
+	}
+	return std::string(line.text(), line.length());
+}
+
+} // namespace
+
+TEST(TelnetPassword, EscapedIacIsOnePasswordCharacter)
+{
+	TelnetFilter telnet;
+	TelnetPasswordLine line;
+	bool ended;
+	// IAC IAC 'a' CR LF: the password is 255 'a', and the CR LF ends it
+	std::string pw = password_line(telnet, line, { 0xFF, 0xFF, 'a', '\r', '\n' }, ended);
+	EXPECT_TRUE(ended);
+	EXPECT_EQ(pw.size(), (size_t)2);
+	EXPECT_EQ((uint8_t)pw[0], 0xFF);
+	EXPECT_EQ(pw[1], 'a');
+}
+
+TEST(TelnetPassword, NegotiationInsideThePasswordIsNotTyped)
+{
+	TelnetFilter telnet;
+	TelnetPasswordLine line;
+	bool ended;
+	// "se" IAC DO ECHO "cret" CR NUL (Linux telnet's Enter): the reply to our
+	// IAC WILL ECHO arrives while the user types
+	std::string pw = password_line(telnet, line, { 's', 'e', 0xFF, 0xFD, 0x01, 'c', 'r', 'e', 't', '\r', 0x00 }, ended);
+	EXPECT_TRUE(ended);
+	EXPECT_EQ(pw, std::string("secret"));
+}
+
+TEST(TelnetPassword, BackspaceAndLength)
+{
+	TelnetPasswordLine line;
+	EXPECT_EQ(line.feed(0x7F), TelnetPasswordLine::IGNORED);    // nothing to erase
+	EXPECT_EQ(line.feed('x'), TelnetPasswordLine::STORED);
+	EXPECT_EQ(line.feed('\b'), TelnetPasswordLine::ERASED);
+	for (int i = 0; i < TelnetPasswordLine::MAX_LENGTH; i++) {
+		EXPECT_EQ(line.feed('p'), TelnetPasswordLine::STORED);
+	}
+	EXPECT_EQ(line.feed('q'), TelnetPasswordLine::IGNORED);      // the line is full
+	EXPECT_EQ(line.feed('\n'), TelnetPasswordLine::END);
+	EXPECT_EQ(line.length(), TelnetPasswordLine::MAX_LENGTH);
 }
