@@ -22,6 +22,9 @@ generic (
     g_start_addr    : std_logic_vector(31 downto 0) := X"80000000";
     g_bootrom       : boolean := true;
     g_icache        : boolean := true;
+    g_line_icache   : boolean := false; -- use line_icache instead of icache (g_icache is then ignored)
+    g_icache_size   : natural := 11;    -- line_icache: 2**n bytes
+    g_icache_line   : natural := 5;     -- line_icache: 2**n bytes per line
     g_tag_i         : std_logic_vector(7 downto 0) := X"20";
     g_tag_d         : std_logic_vector(7 downto 0) := X"21" );
 port (
@@ -74,7 +77,27 @@ begin
         dmem_resp => dmem_i
     );
 
-    r_icache: if g_icache generate
+    r_line_icache: if g_line_icache generate
+        i_cache: entity work.line_icache
+        generic map (
+            g_size_bits  => g_icache_size,
+            g_line_bits  => g_icache_line,
+            g_tag        => g_tag_i,
+            g_bootrom    => g_bootrom,
+            g_bootaddr   => g_start_addr(31 downto 16) )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            cpu_req      => cimem_o,
+            cpu_resp     => cimem_i,
+            mem_req      => imem_req,
+            mem_resp     => imem_resp,
+            mem_req_64   => open,
+            bram_req     => ibram_req,
+            bram_resp    => ibram_resp );
+    end generate;
+
+    r_icache: if g_icache and not g_line_icache generate
         i_cache: entity work.icache
         port map (
             clock  => clock,
@@ -89,7 +112,7 @@ begin
             mem_i  => imem_i );
         end generate;
       
-    r_no_icache: if not g_icache generate
+    r_no_icache: if not g_icache and not g_line_icache generate
         imem_o.adr_o <= cimem_o.adr_o;
         imem_o.ena_o <= cimem_o.ena_o;
         imem_o.sel_o <= X"F";
@@ -100,24 +123,26 @@ begin
         cimem_i.ena_i <= imem_i.ena_i;
     end generate;
 
-    i_imem: entity work.bus_converter
-    generic map (
-        g_tag        => g_tag_i,
-        g_bootrom    => g_bootrom,
-        g_bootaddr   => g_start_addr(31 downto 16), 
-        g_support_io => false )
-    port map (
-        clock        => clock,
-        reset        => reset,
-        dmem_req     => imem_o,
-        dmem_resp    => imem_i,
-        mem_req      => imem_req,
-        mem_resp     => imem_resp,
-        bram_req     => ibram_req,
-        bram_resp    => ibram_resp,
-        io_req       => open,
-        io_resp      => c_io_resp_init );
-    
+    r_imem: if not g_line_icache generate
+        i_imem: entity work.bus_converter
+        generic map (
+            g_tag        => g_tag_i,
+            g_bootrom    => g_bootrom,
+            g_bootaddr   => g_start_addr(31 downto 16),
+            g_support_io => false )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            dmem_req     => imem_o,
+            dmem_resp    => imem_i,
+            mem_req      => imem_req,
+            mem_resp     => imem_resp,
+            bram_req     => ibram_req,
+            bram_resp    => ibram_resp,
+            io_req       => open,
+            io_resp      => c_io_resp_init );
+    end generate;
+
     i_dmem: entity work.bus_converter
     generic map (
         g_tag        => g_tag_d,
