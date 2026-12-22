@@ -45,7 +45,7 @@
 #define CFG_USERIF_TEMP_AUTO_CLEANUP 0x0F
 #define CFG_USERIF_TEMP_USE_CACHE_SUBFOLDER 0x10
 #define CFG_USERIF_CBM_NAMES   0x11
-#define CFG_USERIF_LINE_DRAWING 0x12   // Telnet: LINE_DRAWING_VT100, _UTF8 or _ASCII (screen.h)
+#define CFG_USERIF_LINE_DRAWING 0x12   // Telnet: LINE_DRAWING_* (screen.h)
 
 typedef enum {
     e_keymap_default,

@@ -74,7 +74,7 @@ public:
     // for character mapped screens. Does not work for VT100.
     virtual void backup(void) { }
     virtual bool prefers_full_refresh(void) { return false; }
-    // How a terminal screen sends box lines: one of LINE_DRAWING_* (below).
+    // How a terminal screen sends box lines: one of LINE_DRAWING_* (above).
     virtual void set_line_drawing(int mode) { }
     virtual void restore(void) { }
 

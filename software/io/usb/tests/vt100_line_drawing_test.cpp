@@ -1,6 +1,6 @@
 // What Screen_VT100 sends for a box line in each "Telnet Line Drawing" mode:
-// the DEC Special Graphics set (VT100), Unicode box drawing (UTF-8) or + - |
-// (ASCII). The C64 menu's line characters are the codes below 32.
+// the DEC Special Graphics set (VT100), Unicode box drawing (UTF-8), + - |
+// (ASCII) or the DOS box characters (CP437). The C64 menu's line characters are the codes below 32.
 
 #include <string>
 
