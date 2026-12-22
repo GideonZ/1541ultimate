@@ -480,8 +480,9 @@ begin
     slot_resp.nmi        <= '0';
     slot_resp.irq        <= irq_pend;
     slot_resp.data       <= io_rdata;
+    -- A 17xx answers on all 32 addresses, with $FF where it has no register. The slot
+    -- server takes this answer away where the command interface has its registers.
     slot_resp.reg_output <= enable when slot_req.bus_address(8 downto 5)=X"8" and
-                                        slot_req.bus_address(4 downto 3)/="11" and
                                         (state = idle)
                                    else '0';
     io_write             <= (enable and slot_req.io_write) when slot_req.io_address(8 downto 5)=X"8" else '0';
