@@ -16,7 +16,8 @@ class Screen_VT100: public Screen {
 	int color;
 	bool draw_mode;
 	bool expect_color;
-	int line_drawing;       // LINE_DRAWING_* (screen.h)
+	int line_drawing;       // LINE_DRAWING_* (screen.h), used by the drawing task only
+	volatile int pending_line_drawing; // set by any task, see apply_line_drawing()
 public:
 	Screen_VT100(Stream *s);
 	virtual ~Screen_VT100();
@@ -45,6 +46,7 @@ public:
     void restore_terminal(void);
 	bool prefers_full_refresh(void) { return true; }
 	void set_line_drawing(int mode);
+	void apply_line_drawing(void);
 };
 
 #endif /* IO_STREAM_SCREEN_VT100_H_ */

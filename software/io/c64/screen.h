@@ -75,7 +75,11 @@ public:
     virtual void backup(void) { }
     virtual bool prefers_full_refresh(void) { return false; }
     // How a terminal screen sends box lines: one of LINE_DRAWING_* (above).
+    // set_ may be called from any task and only notes the mode. apply_ makes it
+    // the current one; only the task that draws on the screen may call it,
+    // between redraws, as it can write to the terminal.
     virtual void set_line_drawing(int mode) { }
+    virtual void apply_line_drawing(void) { }
     virtual void restore(void) { }
 
     // Static

@@ -13,6 +13,7 @@ Screen_VT100::Screen_VT100(Stream *m) {
 	draw_mode = false;
 	expect_color = false;
 	line_drawing = LINE_DRAWING_VT100;
+	pending_line_drawing = LINE_DRAWING_VT100;
 	stream->write("\377\376\042\377\373\001", 6);
 	stream->write("\ec", 2);
 	set_color(15);
@@ -28,6 +29,12 @@ void Screen_VT100::set_line_drawing(int mode)
 	if (mode != LINE_DRAWING_UTF8 && mode != LINE_DRAWING_ASCII && mode != LINE_DRAWING_CP437) {
 		mode = LINE_DRAWING_VT100;
 	}
+	pending_line_drawing = mode;
+}
+
+void Screen_VT100::apply_line_drawing(void)
+{
+	int mode = pending_line_drawing;
 	if (mode != LINE_DRAWING_VT100 && draw_mode) {
 		stream->write("\e(B", 3);  // leave the graphics set the VT100 mode was in
 		draw_mode = false;

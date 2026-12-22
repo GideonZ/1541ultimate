@@ -254,6 +254,7 @@ void UserInterface :: effectuate_settings(void)
     cbm_names   = cfg->get_value(CFG_USERIF_CBM_NAMES) == 1;
     navmode      = cfg->get_value(CFG_USERIF_NAVIGATION);
     if (screen) {
+        // This can be another task than the one drawing: run_remote() applies it.
         screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
     }
 
@@ -278,6 +279,7 @@ void UserInterface :: init(GenericHost *h)
 	screen = h->getScreen();
     // Only a Telnet screen draws lines with a character set; the C64's ignores it.
     screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
+    screen->apply_line_drawing();
     initialized = true;
     if (host->is_permanent()) {
     	appear();
@@ -301,6 +303,7 @@ void UserInterface :: run_remote(void)
     appear();
     set_available(true);
     while(host->exists()) {
+        screen->apply_line_drawing(); // a changed setting, before anything is redrawn
         if (pollFocussed() == MENU_EXIT) {
             set_available(false);
             break;
