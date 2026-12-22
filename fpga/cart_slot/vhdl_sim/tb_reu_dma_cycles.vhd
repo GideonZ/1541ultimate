@@ -7,6 +7,10 @@
 --
 -- A 17xx takes one cycle for each byte, in every mode. A verify that fails takes
 -- one more, unless it fails on the last byte.
+--
+-- After a verify the registers are read as well. A 17xx has stepped past the
+-- byte that differs and has counted it. On the last byte it reports the end of
+-- the block too; on the one before, it does so if the last one is equal.
 --------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -53,6 +57,8 @@ architecture test of tb_reu_dma_cycles is
 
     -- the byte of the REU, counted from the start of the transfer, that differs from the C64's
     signal differs_at   : integer := -1;
+    signal differs_too  : integer := -1;
+    signal write_ff00   : std_logic := '0';
     signal taken        : natural := 0;
     signal mem_pipe     : std_logic_vector(3 downto 0) := (others => '0');
     signal mem_busy     : std_logic := '0';
@@ -138,7 +144,7 @@ begin
         reset           => reset,
         slot_req        => slot_req,
         slot_resp       => slot_resp,
-        write_ff00      => '0',
+        write_ff00      => write_ff00,
         phi2_tick       => do_io_event,
         reu_dma_n       => reu_dma_n,
         size_ctrl       => "111",
@@ -179,7 +185,8 @@ begin
                 mem_busy          <= '1';
                 if mem_req.read_writen = '1' then
                     mem_pipe(0) <= '1';
-                    if differs_at >= 0 and to_integer(mem_req.address(7 downto 0)) = differs_at then
+                    if (differs_at >= 0 and to_integer(mem_req.address(7 downto 0)) = differs_at) or
+                       (differs_too >= 0 and to_integer(mem_req.address(7 downto 0)) = differs_too) then
                         mem_resp.data <= X"EE";
                     else
                         mem_resp.data <= std_logic_vector(mem_req.address(7 downto 0));
@@ -216,10 +223,47 @@ begin
             slot_req.io_write   <= '0';
         end procedure;
 
-        procedure transfer(name : string; mode : std_logic_vector(1 downto 0); differs : integer; expected : natural) is
+        procedure io_read(reg : natural; data : out std_logic_vector(7 downto 0)) is
+        begin
+            wait until rising_edge(phi2);
+            slot_req.bus_address <= to_unsigned(16#DF00# + reg, 16);
+            slot_req.io_address  <= to_unsigned(16#DF00# + reg, 16);
+            wait for 380 ns;
+            wait until rising_edge(clock);
+            data := slot_resp.data;
+            slot_req.io_read    <= '1';
+            wait until rising_edge(clock);
+            slot_req.io_read    <= '0';
+        end procedure;
+
+        procedure expect(name : string; what : string; reg : natural; expected : std_logic_vector(7 downto 0)) is
+            variable data : std_logic_vector(7 downto 0);
+        begin
+            io_read(reg, data);
+            if data /= expected then
+                report name & ": " & what & " reads " & to_hstring(data) & ", expected " & to_hstring(expected) severity error;
+                failures := failures + 1;
+            end if;
+        end procedure;
+
+        -- what the registers hold after a verify of c_length bytes from $1000 and $000000
+        procedure after_verify(name : string; status : std_logic_vector(7 downto 0); stepped : natural; left : natural) is
+        begin
+            expect(name, "status",          0, status);
+            expect(name, "command",         1, X"13");
+            expect(name, "C64 address low", 2, std_logic_vector(to_unsigned(stepped, 8)));
+            expect(name, "C64 address high",3, X"10");
+            expect(name, "REU address low", 4, std_logic_vector(to_unsigned(stepped, 8)));
+            expect(name, "length low",      7, std_logic_vector(to_unsigned(left, 8)));
+            expect(name, "length high",     8, X"00");
+        end procedure;
+
+        procedure transfer(name : string; mode : std_logic_vector(1 downto 0); differs : integer; expected : natural;
+                           too : integer := -1; by_ff00 : boolean := false) is
             variable before : natural;
         begin
             differs_at <= differs;
+            differs_too <= too;
             io_write(2, X"00");     -- C64 address $1000
             io_write(3, X"10");
             io_write(4, X"00");     -- REU address $000000
@@ -228,7 +272,18 @@ begin
             io_write(7, std_logic_vector(to_unsigned(c_length, 8)));
             io_write(8, X"00");
             before := taken;
-            io_write(1, "100100" & mode);   -- execute, without waiting for $FF00
+            if by_ff00 then
+                io_write(1, "100000" & mode);   -- execute with the next write to $FF00
+                before := taken;
+                wait until rising_edge(phi2);
+                wait for 380 ns;
+                wait until rising_edge(clock);
+                write_ff00 <= '1';
+                wait until rising_edge(clock);
+                write_ff00 <= '0';
+            else
+                io_write(1, "100100" & mode);   -- execute, without waiting for $FF00
+            end if;
             for i in 1 to 2 * c_length + 8 loop
                 wait until rising_edge(phi2);
             end loop;
@@ -249,11 +304,18 @@ begin
         transfer("C64 to REU",                   "00", -1, c_length);
         transfer("swap",                         "10", -1, 2 * c_length);
         transfer("verify, equal",                "11", -1, c_length);
+        after_verify("verify, equal",                X"50", c_length, 1);
         transfer("verify, last byte differs",    "11", c_length - 1, c_length);
-        transfer("verify, byte 5 of 16 differs", "11", 5, 6 + 1);
+        after_verify("verify, last byte differs",    X"70", c_length, 1);
+        transfer("verify, byte 5 of 16 differs", "11", 5, 6 + 1, by_ff00 => true);
+        after_verify("verify, byte 5 of 16 differs", X"30", 6, c_length - 6);
+        transfer("verify, the byte before the last differs", "11", c_length - 2, c_length);
+        after_verify("verify, the byte before the last differs", X"70", c_length - 1, 1);
+        transfer("verify, the last two bytes differ", "11", c_length - 2, c_length, too => c_length - 1);
+        after_verify("verify, the last two bytes differ", X"30", c_length - 1, 1);
 
-        assert failures = 0 report integer'image(failures) & " transfer(s) with a wrong number of cycles" severity failure;
-        report "all transfers take the cycles of a 17xx";
+        assert failures = 0 report integer'image(failures) & " difference(s) from a 17xx" severity failure;
+        report "all transfers take the cycles of a 17xx and leave its registers";
         finished <= true;
         wait;
     end process;
