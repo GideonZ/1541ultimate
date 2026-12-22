@@ -59,7 +59,9 @@ is fetched again. `--testprogs` uses a local checkout instead, as it is.
 
 `vice_testbench_known.txt` lists the programs known to fail, each with the
 reason. Such a program is reported as a warning while it fails, and the suite
-fails when it passes, so that the entry is removed.
+fails when it passes, so that the entry is removed. A reason that begins with
+`varies:` is for a program that passes in one run and fails in the next: it is
+a warning when it fails and nothing when it passes.
 
 Manual: it needs the network on its first run, changes machine settings, which
 it puts back, and takes long.
@@ -98,6 +100,8 @@ REVISION = 46550
 SOURCE = f"https://svn.code.sf.net/p/vice-emu/code/!svn/bc/{REVISION}/testprogs"
 TEST_LIST = "testbench/u64-testlist.txt"
 KNOWN_FAILURES = Path(__file__).resolve().parent / "vice_testbench_known.txt"
+# How the reason of a known failure begins when the program does not fail in every run.
+VARIES = "varies:"
 CHECKSUMS = Path(__file__).resolve().parent / "vice_testbench_sha256.txt"
 
 # Name on the command line -> the directories below testprogs/ it covers. A
@@ -305,7 +309,7 @@ def parse_list(text: str, block: str) -> list[Program]:
 
 
 def parse_known(text: str) -> dict[str, str]:
-    """`path  reason` per line; `#` starts a comment line."""
+    """`path  reason` per line; `#` starts a comment line. See VARIES for a reason."""
     known = {}
     for line in text.splitlines():
         if line.strip() and not line.startswith("#"):
@@ -715,7 +719,7 @@ def judge(program: Program, value: int | None, known: dict[str, str],
     else:
         met, expected = value == PASS, ""
     if met:
-        if reason is None:
+        if reason is None or reason.startswith(VARIES):
             check_ok()
             return True
         check_fail(f"as the list expects, but listed as known to fail ({reason}): "

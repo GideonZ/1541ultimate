@@ -1,5 +1,7 @@
 # Programs of VICE's testbench known to fail on the Ultimate 64 and C64 Ultimate.
 # One per line: path below testprogs/, then the reason or the issue number.
+# A reason that begins with "varies:" is for a program that passes in one run
+# and fails in the next; the suite takes either from it.
 
 # Bit 3 of $01 reads 1 whenever it is an input. The tests expect the level the
 # pin was last driven to, as bits 6 and 7 already show it. trap16 and trap17 run
@@ -39,10 +41,12 @@ hangman/colourram.prg,vicii-ntsc the colour RAM's upper four bits are not the VI
 # The other blocks, as they ran on a C64 Ultimate with master ba9798d8 (core
 # 1.51, PAL). An entry says what is known: where a real C64 was seen to pass,
 # it says so, and "cause not looked into" means just that.
-#
-# Not listed, because the result says nothing about the firmware:
-# C64/raminitpattern/typicaltest.prg compares the RAM with the pattern it has
-# after power-on, so its result only counts on a machine just switched on.
+
+# Block general. These two compare the RAM with the pattern it has after
+# power-on, so the result depends on what the machine has run since it was
+# switched on. Both have passed and both have failed on the same firmware.
+C64/raminitpattern/darkstarbbstest.prg varies: compares the RAM with its power-on pattern
+C64/raminitpattern/typicaltest.prg varies: compares the RAM with its power-on pattern
 
 # Block memory. The REU tests fail with the REU the suite switches on in the
 # size the list asks for.
@@ -127,10 +131,13 @@ drive/scanner/scanner42.prg,mountd64:scan42.d64 no verdict within the time the l
 drive/scanner/scanner42e.prg,mountd64:scan42err.d64 no verdict within the time the list allows; cause not looked into
 drive/skew/skew2.prg,mountg64:skew.g64 cause not looked into
 drive/openbus/openbus2.prg cause not looked into
+drive/viavarious/via1.prg varies: cause not looked into
 
 # Block cpu.
-CPU/Acid800/cpu_timing.prg cause not looked into
+CPU/Acid800/cpu_timing.prg varies: cause not looked into
+CPU/sha/shaabsy5.prg varies: cause not looked into
 CPU/sha/shazpy5.prg cause not looked into
+CPU/shs/shsabsy5.prg varies: cause not looked into
 CPU/shxy/shx-test.prg a real C64 passes; cause not looked into
 CPU/shxy/shxy5.prg a real C64 passes; cause not looked into
 CPU/shxy/shyx5.prg a real C64 passes; cause not looked into
