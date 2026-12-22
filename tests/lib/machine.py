@@ -333,6 +333,14 @@ REU_LAST_READ_CYCLE = _fix(
     "byte and none more",
     (U64, U2, C64U))
 
+# What tests/e2e/io/c64/reu_transfer_test.py asserts of the registers. In the
+# REU of the FPGA image as well. Delete a kind once `--assume-fix` passes on it.
+REU_VERIFY_ERROR_REGISTERS = _fix(
+    "reu-verify-error-registers",
+    "after a verify that found a difference the REU has stepped past the byte "
+    "and reports the end of the block as a 17xx does",
+    (U64, U2, C64U))
+
 # What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
 # FPGA core rather than in the firmware. Measured by the reporter on a C64
 # Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge

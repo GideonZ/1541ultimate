@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""E2E: a transfer of the REU takes the cycles of a 17xx.
+"""E2E: a transfer of the REU takes the cycles, and leaves the registers, of a 17xx.
 
 `reu_transfer.asm` runs eight transfers of 16 bytes and for each stores how
-many cycles it took from the CPU, by a timer of CIA 2.
+many cycles it took from the CPU, by a timer of CIA 2, and what the REU's
+registers read afterwards.
 
-A 17xx takes one cycle for each byte, two in a swap, and one more where a
-verify fails before the last byte. Master takes one more than that wherever the
-last access to the C64 is a read: in a transfer to the REU and in a verify.
+  the cycles     A 17xx takes one cycle for each byte, two in a swap, and one
+                 more where a verify fails before the last byte. Master takes
+                 one more than that wherever the last access to the C64 is a
+                 read: in a transfer to the REU and in a verify.
+  the registers  After a verify that found a difference a 17xx has stepped past
+                 the byte and has counted it. On the last byte it reports the
+                 end of the block as well; on the byte before the last it does
+                 so if the last one is equal. Master stops on the byte, counts
+                 nothing and reports no end.
 
 A transfer from the REU and a swap end on a write and are right on master: they
 are the control, checked on every machine.
@@ -54,17 +61,27 @@ DONE_MARK = 0xA5
 RESULTS = 0xC010
 RESULT_BYTES = 8
 LENGTH = 16
+BUFFER_PAGE = 0xC1
 
-# name and the cycles of a 17xx
+# Status: the transfer reached its end; a verify found a difference. The other
+# bits are the interrupt, which is off, and the size and version of the REU.
+END_OF_BLOCK = 0x40
+VERIFY_ERROR = 0x20
+STATUS_MASK = END_OF_BLOCK | VERIFY_ERROR
+# Command of a verify once it is over: not armed, $FF00 not awaited, verify.
+VERIFY_DONE = 0x13
+
+# name, cycles of a 17xx, and for a verify: status, bytes stepped, bytes left
 TRANSFERS = (
-    ("C64 to REU", LENGTH),
-    ("REU to C64", LENGTH),
-    ("verify, equal", LENGTH),
-    ("verify, the last byte differs", LENGTH),
-    ("verify, byte 5 differs", 5 + 1 + 1),
-    ("verify, the byte before the last differs", LENGTH),
-    ("verify, the last two bytes differ", LENGTH),
-    ("swap", 2 * LENGTH),
+    ("C64 to REU", LENGTH, None),
+    ("REU to C64", LENGTH, None),
+    ("verify, equal", LENGTH, (END_OF_BLOCK, LENGTH, 1)),
+    ("verify, the last byte differs", LENGTH, (END_OF_BLOCK | VERIFY_ERROR, LENGTH, 1)),
+    ("verify, byte 5 differs", 5 + 1 + 1, (VERIFY_ERROR, 5 + 1, LENGTH - 5 - 1)),
+    ("verify, the byte before the last differs", LENGTH,
+     (END_OF_BLOCK | VERIFY_ERROR, LENGTH - 1, 1)),
+    ("verify, the last two bytes differ", LENGTH, (VERIFY_ERROR, LENGTH - 1, 1)),
+    ("swap", 2 * LENGTH, None),
 )
 # The transfers that end on a write to the C64.
 CONTROL = ("REU to C64", "swap")
@@ -108,16 +125,37 @@ def measure(device: UltimateApi, image: bytes) -> dict[str, bytes]:
                "the program to finish", timeout=PROGRAM_TIMEOUT_SECONDS)
     raw = device.machine.readmem(RESULTS, RESULT_BYTES * len(TRANSFERS))
     return {name: raw[i * RESULT_BYTES:(i + 1) * RESULT_BYTES]
-            for i, (name, _) in enumerate(TRANSFERS)}
+            for i, (name, _, _) in enumerate(TRANSFERS)}
 
 
 def wrong_cycles(measured: dict[str, bytes], names) -> list[str]:
     wrong = []
-    for name, cycles in TRANSFERS:
+    for name, cycles, _ in TRANSFERS:
         if name in names:
             detail(f"{name}: {measured[name][0]} cycles")
             if measured[name][0] != cycles:
                 wrong.append(f"{name} takes {measured[name][0]} cycles, not {cycles}")
+    return wrong
+
+
+def wrong_registers(measured: dict[str, bytes]) -> list[str]:
+    wrong = []
+    for name, _, after in TRANSFERS:
+        if after is None:
+            continue
+        status, stepped, left = after
+        _, got_status, command, c64_low, c64_high, reu_low, length_low, length_high = measured[name]
+        got = (got_status & STATUS_MASK, command, c64_low, c64_high, reu_low,
+               length_low | length_high << 8)
+        expected = (status, VERIFY_DONE, stepped, BUFFER_PAGE, stepped, left)
+        detail(f"{name}: status ${got[0]:02X}, command ${got[1]:02X}, C64 address "
+               f"${got[3]:02X}{got[2]:02X}, REU address low ${got[4]:02X}, length {got[5]}")
+        if got != expected:
+            wrong.append(f"{name} leaves status ${got[0]:02X}, command ${got[1]:02X}, C64 "
+                         f"address ${got[3]:02X}{got[2]:02X}, REU address low ${got[4]:02X}, "
+                         f"length {got[5]}; a 17xx leaves ${expected[0]:02X}, "
+                         f"${expected[1]:02X}, ${expected[3]:02X}{expected[2]:02X}, "
+                         f"${expected[4]:02X}, {expected[5]}")
     return wrong
 
 
@@ -132,7 +170,7 @@ def run(args) -> str | None:
         return f'the machine has no "{EXPANSION}" setting'
     before = {item: settings[item] for item in (EXPANSION, SIZE)}
     image = assemble(PROGRAM)
-    others = [name for name, _ in TRANSFERS if name not in CONTROL]
+    others = [name for name, _, _ in TRANSFERS if name not in CONTROL]
     try:
         with check("[control] a transfer that ends on a write takes a cycle for each access"):
             device.configs.set(STORE, EXPANSION, ENABLED)
@@ -142,13 +180,26 @@ def run(args) -> str | None:
             wrong = wrong_cycles(measured, CONTROL)
             if wrong:
                 raise Failure("; ".join(wrong))
-        label = "a transfer that ends on a read takes no cycle more"
-        if tested.skip_without_fix(machine_lib.REU_LAST_READ_CYCLE, label):
-            return None
-        with check(f"[wrong on master] {label}"):
-            wrong = wrong_cycles(measured, others)
-            if wrong:
-                raise Failure("; ".join(wrong))
+        # Both are checked, whatever the first one finds: they are two faults.
+        failed = []
+        for fix, label, verdict in (
+                (machine_lib.REU_LAST_READ_CYCLE,
+                 "a transfer that ends on a read takes no cycle more",
+                 lambda: wrong_cycles(measured, others)),
+                (machine_lib.REU_VERIFY_ERROR_REGISTERS,
+                 "a verify leaves the registers of a 17xx",
+                 lambda: wrong_registers(measured))):
+            if tested.skip_without_fix(fix, label):
+                continue
+            try:
+                with check(f"[wrong on master] {label}"):
+                    wrong = verdict()
+                    if wrong:
+                        raise Failure("; ".join(wrong))
+            except Failure as failure:
+                failed.append(failure)
+        if failed:
+            raise failed[0]
     finally:
         restored = teardown_step(
             "restore the RAM expansion settings",
@@ -161,7 +212,8 @@ def run(args) -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Check that a transfer of the REU takes the cycles of a 17xx.")
+        description="Check that a transfer of the REU takes the cycles and leaves the "
+                    "registers of a 17xx.")
     cli.add_device_arguments(parser)
     args = parser.parse_args()
     try:
