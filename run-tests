@@ -687,6 +687,14 @@ SUITES: Sequence[Suite] = (
     # It reads the streams without taking them, so it runs under --record too.
     Suite("e2e", "freezer-audio", "tests/e2e/io/c64/freezer_audio_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+    # A configured GeoRAM has to be there for a program the device has loaded
+    # and started by DMA, as it is after a reset (#400). The suite has a small
+    # program write two pages and read them back, once started with RUN and
+    # once through runners:run_prg. The behaviour is the cartridge logic's in
+    # the FPGA. Sets the RAM expansion for the run, puts it back, and reboots
+    # the machine twice.
+    Suite("e2e", "georam-dma-load", "tests/e2e/io/c64/georam_dma_load_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # A CPU write to $00 or $01 stores the byte the VIC-II fetched in the RAM
     # underneath (#1168), which the copy protection in #1098 checks. The suite
     # makes everything the VIC-II fetches one marker, and reads the two cells

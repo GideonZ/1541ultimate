@@ -218,6 +218,11 @@ begin
                 allow_bank   <= '0';
                 do_io2       <= '1';
                 cart_en      <= reset_in; -- When reset, cart_en = 1, when forcing cartridge mode, it is forced to OFF! (Freezer will enable it)
+                -- A GeoRAM has no freezer and no ROM, so nothing would enable it again.
+                -- It is forced to ON: it is the RAM a program just loaded may want to use.
+                if cart_logic = c_georam then
+                    cart_en  <= '1';
+                end if;
                 hold_nmi     <= '0';
                 ee_clk       <= '0';
                 ee_sel       <= '0';
