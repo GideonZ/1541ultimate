@@ -206,8 +206,10 @@ begin
         end procedure;
 
         variable r: unsigned(7 downto 0);
+        variable last_byte: boolean;
     begin
         if rising_edge(clock) then
+            last_byte := (count(15 downto 0) = 1 and not g_extended) or (count = 1 and g_extended);
             r := "000" & slot_req.io_address(4 downto 0);
             if io_write='1' then  --$DF00-$DF1F, decoded below in a concurrent statement
                 case r is
@@ -342,6 +344,14 @@ begin
             when do_read_c64 =>
                 if c64_rack='1' then
                     c64_req <= '0';
+                    -- The bus master lets go of DMA once in a cycle, right after its end. The
+                    -- data of a read is there only then, and what follows it would let that
+                    -- moment pass and cost the CPU a cycle. So where the read of the last byte
+                    -- is the last access to the C64, DMA is given up as soon as it is under way.
+                    -- Not on the U64, where there is no bus master and this is the DMA line itself.
+                    if last_byte and command.mode /= c_mode_swap and not g_no_dma_delay then
+                        reu_dma_n <= '1';
+                    end if;
                 end if;
                 if c64_dack='1' then
                     c64_read_reg <= dma_resp.data;
