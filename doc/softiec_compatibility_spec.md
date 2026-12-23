@@ -1627,6 +1627,11 @@ is taken for a new PRG, SEQ, USR or REL file as SI-035 has it, and for a file of
 only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type. Tests:
 `Suite11-SI116a-IDE64Types`, `Suite11-SI116a-LongNames`, `parse`.
 
+**SI-116b.** With "IDE64 Mode" on, a listing of a host directory has the directories first and then
+the files, each in the order the file system gives them. The listing of a disk image keeps the
+order of its directory, and which file a pattern opens does not change. This is not from
+`ideservd`, which lists in the order of the host. Test: `Suite11-SI116b-DirsFirst`.
+
 ---
 
 ## 12. Real time clock
@@ -2787,6 +2792,7 @@ which section 1.3 allows and names.
 | SI-115 | *(none: see section 1.3)* |
 | SI-116 | Suite11-SI116-IDE64Mode, parse |
 | SI-116a | Suite11-SI116a-IDE64Types, Suite11-SI116a-LongNames, parse |
+| SI-116b | Suite11-SI116b-DirsFirst |
 | SI-120 | Suite8-T-RA, iec-dos-commands, parse |
 | SI-121 | parse |
 | SI-122 | parse |

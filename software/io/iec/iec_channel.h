@@ -340,6 +340,7 @@ class IecChannel {
 
     // The directory a listing reads, which x00 names are probed in (SI-144).
     mstring dir_path;
+    uint8_t dir_pass; // IDE64 mode lists the directories first: 1 = directories, 2 = files, 0 = all (SI-116b)
 
     // temporaries
     uint8_t flags;

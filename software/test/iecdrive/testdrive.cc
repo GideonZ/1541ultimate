@@ -3180,6 +3180,83 @@ static void s11_si116a_long_names(FileManager *fm, IecDrive *dr)
     dr->effectuate_settings();
 }
 
+// The names of a listing in their order, each followed by a slash.
+static void s11_listed_names(const uint8_t *list, int n, char *out, int size)
+{
+    int len = 0;
+    for (int i = 32; i < n; i++) { // behind the header line
+        if (list[i] == '"') {
+            for (i++; (i < n) && (list[i] != '"') && (len < size - 2); i++) {
+                out[len++] = list[i];
+            }
+            out[len++] = '/';
+        }
+    }
+    out[len] = 0;
+}
+
+// SI-116b: in IDE64 mode the directories are listed first.
+static void s11_si116b_dirs_first(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-SI116b-DirsFirst";
+    const char *path = s11_partition(fm, dr, "si116b");
+    ConfigStore *cfg = s11_softiec_settings();
+    static const uint8_t data[] = { 'A' };
+    s11_host_file(fm, path, "FILE1.PRG", NULL, 0, data, 1);
+    REQUIRE(fm->create_dir("/Fat/s11_si116b/ZDIR") == FR_OK);
+    s11_host_file(fm, path, "FILE2.D64", NULL, 0, data, 1);
+    REQUIRE(fm->create_dir("/Fat/s11_si116b/FDIR") == FR_OK);
+    s11_host_file(fm, path, "ALAST.SEQ", NULL, 0, data, 1);
+
+    uint8_t list[2048];
+    char names[256];
+    int n = read_directory_stream(testname, dr, "$", list, sizeof(list));
+    s11_listed_names(list, n, names, sizeof(names));
+    REQUIRE(!strcmp(names, "FILE1/ZDIR/FILE2.D64/FDIR/ALAST/")); // as on the disk, with the mode off
+
+    cfg->set_value(0x57, 1);
+    dr->effectuate_settings();
+    static const struct { const char *open; const char *names; } cases[] = {
+        { "$", "ZDIR/FDIR/FILE1/FILE2/ALAST/" },
+        { "$:F*", "FDIR/FILE1/FILE2/" },
+        { "$:*=B", "ZDIR/FDIR/" }, // directories only
+        { "$:*=P", "FILE1/" },
+        { "$:NONE*", "" },
+        { "$=T", "ZDIR/FDIR/FILE1/FILE2/ALAST/" }, // with time stamps
+    };
+    for (int i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); i++) {
+        n = read_directory_stream(testname, dr, cases[i].open, list, sizeof(list));
+        s11_listed_names(list, n, names, sizeof(names));
+        printf("%s: %s lists %s\n", testname, cases[i].open, names);
+        REQUIRE(!strcmp(names, cases[i].names));
+    }
+    expect_iec_file(testname, dr, 0, "F*", "A"); // a pattern still opens a file
+
+    // The end of the listing is there once, also in an empty directory.
+    expect_command_ok(testname, dr, "CD:ZDIR\r");
+    n = read_directory_stream(testname, dr, "$", list, sizeof(list));
+    s11_listed_names(list, n, names, sizeof(names));
+    REQUIRE(names[0] == 0);
+    REQUIRE(n == 64);
+    REQUIRE(!memcmp(list + 36, "BLOCKS FREE.", 12));
+
+    // A disk image keeps the order of its directory.
+    create_formatted_image(fm, "/Fat/s11_si116b.d64", "ORDER", 683, e_image_d64);
+    dr->add_partition(49, "/Fat/s11_si116b.d64", "ORDER");
+    expect_iec_write_ok(testname, dr, 2, "49:SECOND,P,W", "A");
+    expect_iec_write_ok(testname, dr, 2, "49:FIRST,S,W", "A");
+    n = read_directory_stream(testname, dr, "$49", list, sizeof(list));
+    s11_listed_names(list, n, names, sizeof(names));
+    printf("%s: the image lists %s\n", testname, names);
+    REQUIRE(!strcmp(names, "SECOND/FIRST/"));
+    expect_command_ok(testname, dr, "CD:_\r");
+    dr->add_partition(49, path, "DONE");
+    fm->delete_file("/Fat/s11_si116b.d64");
+
+    cfg->set_value(0x57, 0);
+    dr->effectuate_settings();
+}
+
 // SI-021: a command, and the name of a file opened on a data channel, can be longer
 // than 64 bytes. C64 OS paths reach 232 characters.
 static void s11_si021_long_names(FileManager *fm, IecDrive *dr)
@@ -7727,6 +7804,7 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI116-IDE64Mode",         s11_si116_ide64_mode },
     { "Suite11-SI116a-IDE64Types",       s11_si116a_ide64_types },
     { "Suite11-SI116a-LongNames",        s11_si116a_long_names },
+    { "Suite11-SI116b-DirsFirst",        s11_si116b_dirs_first },
     { "Suite11-LoadPartitionsReplaces",  s11_load_partitions_replaces },
     { "Suite11-PartitionFileContents",   s11_partition_file_contents },
     { "Suite11-SI021-LongNames",         s11_si021_long_names },

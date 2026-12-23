@@ -129,6 +129,7 @@ IecChannel::IecChannel(IecDrive *dr, int ch)
     channel = ch;
     f = NULL;
     dir = NULL;
+    dir_pass = 0;
     part_idx = 0;
     pointer = 0;
     state = e_idle;
@@ -1312,6 +1313,18 @@ int IecChannel::read_dir_entry(void)
             return -1;
         }
         fres = dir->get_entry(info);
+        if ((fres != FR_OK) && (dir_pass == 1)) { // the directories are listed, now the files
+            dir_pass = 2;
+            delete dir;
+            dir = NULL;
+            if (fm->open_directory(dir_path.c_str(), &dir) == FR_OK) {
+                return 1;
+            }
+            dir = NULL;
+        }
+        if ((fres == FR_OK) && dir_pass && (((info.attrib & AM_DIR) != 0) != (dir_pass == 1))) {
+            return 1;
+        }
     } else {
         // list partition and construct fake info
         if (part_idx >= MAX_PARTITIONS) {
@@ -1591,6 +1604,7 @@ int IecChannel :: setup_directory_read()
 
     FileSystem *fs = info.fs;
     bool labelled = false;
+    dir_pass = (iec_ide64_names && !fs->supports_direct_sector_access()) ? 1 : 0;
     if (fs->supports_direct_sector_access()) { // might be CBM image!
         dir->get_entry(info); // first one SHOULD be the volume label
         if ((info.attrib & AM_VOL) && (info.name_format & NAME_FORMAT_CBM)) {
