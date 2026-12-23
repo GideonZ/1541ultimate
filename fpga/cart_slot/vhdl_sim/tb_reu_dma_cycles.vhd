@@ -7,7 +7,8 @@
 -- with the I/O event at the end of their cycle, as from the slot slave.
 --
 -- A 17xx takes one cycle for each byte, in every mode. A verify that fails takes
--- one more, unless it fails on the last byte.
+-- one more, unless it fails on the last byte. It takes the first of them right
+-- after the cycle of the command, or of the write to $FF00 it waited for.
 --
 -- After a verify the registers are read as well. A 17xx has stepped past the
 -- byte that differs and has counted it. On the last byte it reports the end of
@@ -260,6 +261,7 @@ begin
         procedure transfer(name : string; mode : std_logic_vector(1 downto 0); differs : integer; expected : natural;
                            too : integer := -1; by_ff00 : boolean := false) is
             variable before : natural;
+            variable waited : natural := 0;
         begin
             differs_at <= differs;
             differs_too <= too;
@@ -281,6 +283,16 @@ begin
                 write_ff00 <= '0';
             else
                 io_write(1, "100100" & mode);   -- execute, without waiting for $FF00
+            end if;
+            -- the cycles from the command to the first one the transfer takes
+            loop
+                wait until rising_edge(phi2);
+                waited := waited + 1;
+                exit when dma_n = '0' or waited = 8;
+            end loop;
+            if waited /= 1 then
+                report name & ": starts in cycle " & integer'image(waited) & " after the command, expected 1" severity error;
+                failures := failures + 1;
             end if;
             for i in 1 to 2 * c_length + 8 loop
                 wait until rising_edge(phi2);
@@ -313,7 +325,7 @@ begin
         after_verify("verify, the last two bytes differ", X"30", c_length - 1, 1);
 
         assert failures = 0 report integer'image(failures) & " difference(s) from a 17xx" severity failure;
-        report "all transfers take the cycles of a 17xx and leave its registers";
+        report "all transfers start in the cycle, take the cycles and leave the registers of a 17xx";
         finished <= true;
         wait;
     end process;
