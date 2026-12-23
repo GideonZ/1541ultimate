@@ -2565,9 +2565,17 @@ JOYSTICK_SWAP_ITEM = "Joystick Swapper"
 JOYSTICK_SWAP_UNSWAPPED = "Normal"
 
 
+# With "Paddle Override" on, $D419/$D41A return the machine's own paddle values,
+# which carry the injected fire2 and fire3. Off, a read goes to the chip in the
+# SID socket. An UltiSID returns the machine's values either way.
+SID_STORE = "SID Addressing"
+SID_SOCKET_STORE = "SID Sockets Configuration"
+PADDLE_ITEM = "Paddle Override"
+
+
 @contextlib.contextmanager
-def unswapped_joystick_ports(session: RestInputSession):
-    """Run the body with the joystick swapper off, and put it back afterwards.
+def computer_setting(session: RestInputSession, store: str, item: str, wanted: str):
+    """Run the body with a setting of the C64-side computer at `wanted`, and put it back.
 
     The setting belongs to the machine whose ports these are, which is the
     C64-side computer. `session.api` is built from the target, and
@@ -2581,27 +2589,92 @@ def unswapped_joystick_ports(session: RestInputSession):
     """
     computer = UltimateApi(session.target.computer, session.password, session.timeout)
     try:
-        was = computer.configs.current(JOYSTICK_SWAP_STORE, JOYSTICK_SWAP_ITEM)
+        was = computer.configs.current(store, item)
     except Failure:
         was = ""
-    if was and was != JOYSTICK_SWAP_UNSWAPPED:
-        detail(f"{JOYSTICK_SWAP_ITEM} on {session.target.computer} is {was!r}; "
-               f"setting it to {JOYSTICK_SWAP_UNSWAPPED!r} for these checks")
-        computer.configs.set(JOYSTICK_SWAP_STORE, JOYSTICK_SWAP_ITEM,
-                             JOYSTICK_SWAP_UNSWAPPED)
+    if was and was != wanted:
+        detail(f"{item} on {session.target.computer} is {was!r}; "
+               f"setting it to {wanted!r} for these checks")
+        computer.configs.set(store, item, wanted)
     try:
         yield
     finally:
-        if was and was != JOYSTICK_SWAP_UNSWAPPED:
+        if was and was != wanted:
             try:
-                computer.configs.set(JOYSTICK_SWAP_STORE, JOYSTICK_SWAP_ITEM, was)
+                computer.configs.set(store, item, was)
             except Failure as exc:
-                warn(f"could not put {JOYSTICK_SWAP_ITEM} back to {was!r}: {exc}")
+                warn(f"could not put {item} back to {was!r}: {exc}")
+
+
+def unswapped_joystick_ports(session: RestInputSession):
+    """Run the body with the joystick swapper off, and put it back afterwards."""
+    return computer_setting(session, JOYSTICK_SWAP_STORE, JOYSTICK_SWAP_ITEM, JOYSTICK_SWAP_UNSWAPPED)
 
 
 def run_joystick_tests(session: RestInputSession) -> None:
-    with unswapped_joystick_ports(session):
+    with (unswapped_joystick_ports(session),
+          computer_setting(session, SID_STORE, PADDLE_ITEM, "Enabled")):
         run_joystick_checks(session)
+        run_paddle_override_checks(session)
+
+
+def socket_with_sid(computer: UltimateApi) -> int | None:
+    """The first SID socket that is enabled and has a chip the machine recognised."""
+    for socket in (1, 2):
+        try:
+            if (computer.configs.current(SID_SOCKET_STORE, f"SID Socket {socket}") == "Enabled"
+                    and computer.configs.current(
+                        SID_SOCKET_STORE, f"SID Detected Socket {socket}") not in ("", "None")):
+                return socket
+        except Failure:
+            return None
+    return None
+
+
+def run_paddle_override_checks(session: RestInputSession) -> None:
+    """Paddle Override decides who answers $D419/$D41A (#1215).
+
+    Needs no paddle, as fire2 and fire3 drive the machine's paddle values, but a
+    SID in a socket: a disabled socket reads $00 whatever the setting.
+    """
+    label = "Paddle Override decides whether the POT registers show the machine's paddle values"
+    if session.input_machine.skip_without_fix(machine_lib.PADDLE_OVERRIDE_SWITCHES, label):
+        return
+    computer = UltimateApi(session.target.computer, session.password, session.timeout)
+    socket = socket_with_sid(computer)
+    if socket is None:
+        check_start(label)
+        check_skip(f"{session.target.computer} has no SID in an enabled socket")
+        return
+    socket_at_d400 = ((f"SID Socket {socket} Address", "$D400"),
+                      (f"SID Socket {3 - socket} Address", "Unmapped"),
+                      ("UltiSID 1 Address", "Unmapped"),
+                      ("UltiSID 2 Address", "Unmapped"))
+
+    driven = {("fire2",): (0x00, 0x80), ("fire3",): (0x80, 0x00), ("fire2", "fire3"): (0x00, 0x00)}
+
+    def read_driven() -> dict[tuple[str, ...], tuple[int, int]]:
+        pots = {}
+        for inputs in driven:
+            session.post_events([
+                {"kind": "release_all"},
+                {"kind": "joystick", "port": 2, "inputs": list(inputs), "transition": "press"}])
+            pots[inputs] = read_joystick_pots(session, 2)
+        return pots
+
+    with contextlib.ExitStack() as settings, check(label):
+        for item, value in socket_at_d400:
+            settings.enter_context(computer_setting(session, SID_STORE, item, value))
+        try:
+            pots = read_driven()
+            if pots != driven:
+                raise Failure(f"override on: expected POTX/POTY {driven}, got {pots}")
+            with computer_setting(session, SID_STORE, PADDLE_ITEM, "Disabled"):
+                pots = read_driven()
+            if pots == driven:
+                raise Failure(f"override off: POTX/POTY still follow the machine's paddle values {pots}")
+        finally:
+            session.post_events([{"kind": "release_all"}])
 
 
 def run_joystick_checks(session: RestInputSession) -> None:
