@@ -116,6 +116,7 @@ port (
 
     -- local bus side
     mem_refr_inhibit : out   std_logic;
+    mem_reqs_inhibit : out   std_logic; -- '1': only mem_req may access memory (cart access pending)
     mem_req          : out   t_mem_req_32;
     mem_resp         : in    t_mem_resp_32;
     
@@ -357,7 +358,7 @@ architecture logic of ultimate_logic_32 is
     signal mem_resp_32_rmii      : t_mem_resp_32 := c_mem_resp_32_init;
     signal mem_req_32_wifi       : t_mem_req_32 := c_mem_req_32_init;
     signal mem_resp_32_wifi      : t_mem_resp_32 := c_mem_resp_32_init;
-    signal mem_reqs_inhibit      : std_logic;
+    signal mem_reqs_inhibit_i    : std_logic := '0';
     
     -- IO Bus
     signal io_req_1541      : t_io_req;
@@ -944,7 +945,7 @@ begin
 
             -- master on memory bus
             mem_refr_inhibit => mem_refr_inhibit,
-            mem_reqs_inhibit => mem_reqs_inhibit,
+            mem_reqs_inhibit => mem_reqs_inhibit_i,
             mem_req          => mem_req_32_cart,
             mem_resp         => mem_resp_32_cart,
 
@@ -1347,7 +1348,7 @@ begin
         clock       => sys_clock,
         reset       => sys_reset,
         
-        inhibit     => mem_reqs_inhibit,
+        inhibit     => mem_reqs_inhibit_i,
 
         reqs(0)     => mem_req_32_cart,
         reqs(1)     => mem_req_32_1541,
@@ -1367,6 +1368,8 @@ begin
         
         req         => mem_req,
         resp        => mem_resp );        
+
+    mem_reqs_inhibit <= mem_reqs_inhibit_i;
 
 
     i_aud_select: entity work.audio_select
