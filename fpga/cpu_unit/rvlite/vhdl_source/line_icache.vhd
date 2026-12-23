@@ -38,7 +38,7 @@ entity line_icache is
 generic (
     g_size_bits         : natural := 11;    -- 2**11 = 2 KB of instructions
     g_line_bits         : natural := 5;     -- 2**5 = 32 bytes per line
-    g_cacheable_bits    : natural := 25;    -- cache addresses below 32 MB
+    g_cacheable_bits    : natural := 26;    -- cache addresses below 64 MB, all of the memory bus
     g_mem_64            : boolean := false; -- memory port width 64 (else 32)
     g_tag               : std_logic_vector(7 downto 0) := X"20";
     g_bootrom           : boolean := true;

@@ -112,7 +112,7 @@ entity line_dcache is
 generic (
     g_size_bits         : natural := 11;    -- 2**11 = 2 KB of data
     g_line_bits         : natural := 5;     -- 2**5 = 32 bytes per line
-    g_cacheable_bits    : natural := 25;    -- cache addresses below 32 MB
+    g_cacheable_bits    : natural := 26;    -- cache addresses below 64 MB, all of the memory bus
     g_early_restart     : boolean := false; -- critical word first; the CPU continues after the first beat
     g_posted_stores     : boolean := true;  -- cacheable stores do not wait until memory accepts them
     g_tag               : std_logic_vector(7 downto 0) := X"21" );

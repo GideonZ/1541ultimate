@@ -397,7 +397,13 @@ begin
     
     i_riscv: entity work.rvlite_wrapper
     generic map (
-        g_mult      => false
+        g_mult           => false,
+        g_line_icache    => true,
+        g_dcache         => true,
+        g_forwarding     => true,
+        g_field_engine   => true,
+        g_fe_word        => 16,
+        g_fe_stride_bits => 5
     )
     port map (
         clock       => sys_clock,
