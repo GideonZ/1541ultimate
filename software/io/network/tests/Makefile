@@ -14,6 +14,7 @@ NETWORK_TARGET_TEST := $(OUTPUT_DIR)/networkTargetTest
 TCP_BACKLOG_TEST := $(OUTPUT_DIR)/tcpBacklogTest
 TCP_BACKLOG_RED := $(OUTPUT_DIR)/tcpBacklogTestOff
 NETWORK_TARGET_SRC := ../network_target.cc
+FTP_LIST_TEST := $(OUTPUT_DIR)/ftpListTest
 # One case of the test, by name, for udp_mutants.py; empty runs them all.
 NETWORK_TARGET_CASE :=
 # The sanitizers; udp_mutants.py turns them off, so that a mutant dies of a failed check, not of a crash.
@@ -43,9 +44,9 @@ POOL_C := core/init.c core/def.c core/inet_chksum.c core/ip.c core/mem.c core/me
 	core/netif.c core/pbuf.c core/stats.c core/sys.c core/timeouts.c core/udp.c \
 	core/ipv4/ip4.c core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c
 
-.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
+.PHONY: all lwip-objs eth-tx-frame eth-tx-frame-red fw-hook-opts route-select route-select-red send-all send-all-red fw-pool-opts ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red clean timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target ftp-list
 
-all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target
+all: eth-tx-frame eth-tx-frame-red route-select route-select-red send-all send-all-red ref-pool ref-pool-red sys-arch sys-arch-red uart-isr uart-isr-red wifi-tx-nowait wifi-tx-nowait-red wifi-tx-sim wifi-tx-sim-red timeout-pool timeout-pool-red tcp-backlog tcp-backlog-red fw-listen-check network-target ftp-list
 
 eth-tx-frame:
 	mkdir -p $(OUTPUT_DIR)
@@ -502,6 +503,14 @@ fw-listen-check:
 	echo "fw-listen-check: ok"
 
 # Target 3 on its worker task, against loopback peers.
+# The FTP client's directory listing, on the host's sockets
+ftp-list:
+	mkdir -p $(OUTPUT_DIR)
+	$(CXX) -std=c++11 -g -Wall -fsanitize=address,undefined -Iftp_client_host -I../../../network \
+	    ftp_list_test.cpp ../../../network/ftp_client.cc -lpthread -o $(FTP_LIST_TEST)
+	env -u LD_PRELOAD timeout 60s $(FTP_LIST_TEST) > $(OUTPUT_DIR)/ftp_list.log || { tail -5 $(OUTPUT_DIR)/ftp_list.log; exit 1; }
+	@tail -1 $(OUTPUT_DIR)/ftp_list.log
+
 network-target:
 	mkdir -p $(OUTPUT_DIR)
 	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) -lpthread -o $(NETWORK_TARGET_TEST) \

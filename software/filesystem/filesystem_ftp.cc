@@ -332,6 +332,28 @@ static bool parse_ftp_list_line(const char *line, char *name, int namesize, uint
     return false;
 }
 
+void DirectoryOnFTP::add_line(const char *line, void *context)
+{
+    DirectoryOnFTP *dir = (DirectoryOnFTP *)context;
+    char name[128];
+    uint32_t size;
+    bool is_dir;
+
+    if (!parse_ftp_list_line(line, name, sizeof(name), &size, &is_dir)) {
+        return;
+    }
+    // Skip . and ..
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return;
+    }
+    FileInfo *inf = new FileInfo(name);
+    inf->attrib = (is_dir) ? AM_DIR : 0;
+    inf->size   = size;
+    inf->fs     = dir->ftpfs;
+    get_extension(name, inf->extension, true);
+    dir->children.append(inf);
+}
+
 FRESULT DirectoryOnFTP::list(const char *ftp_path)
 {
     if (ftpfs->connect_if_needed() < 0) {
@@ -339,49 +361,11 @@ FRESULT DirectoryOnFTP::list(const char *ftp_path)
         return FR_NO_FILESYSTEM;
     }
 
-    static const int kListBufSize = 16384;
-    char *buf = new char[kListBufSize];
-    if (!buf) {
-        return FR_NOT_ENOUGH_CORE;
-    }
-
-    int bytes_read = 0;
-    FTPClient *client = ftpfs->get_client();
-    if (client->list(ftp_path, buf, kListBufSize, &bytes_read) < 0) {
+    if (ftpfs->get_client()->list(ftp_path, add_line, this) < 0) {
         printf("[FTP-FS] LIST '%s' failed\n", ftp_path);
-        delete[] buf;
         return FR_NO_PATH;
     }
 
-    printf("[FTP-FS] LIST '%s': %d bytes\n", ftp_path, bytes_read);
-
-    // Parse line by line
-    char name[128];
-    uint32_t size;
-    bool is_dir;
-    char *line = buf;
-    while (line && *line) {
-        char *next = strchr(line, '\n');
-        if (next) {
-            *next = '\0';
-            next++;
-        }
-
-        if (parse_ftp_list_line(line, name, sizeof(name), &size, &is_dir)) {
-            // Skip . and ..
-            if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                FileInfo *inf = new FileInfo(name);
-                inf->attrib = (is_dir) ? AM_DIR : 0;
-                inf->size   = size;
-                inf->fs     = ftpfs;
-                get_extension(name, inf->extension, true);
-                children.append(inf);
-            }
-        }
-        line = next;
-    }
-
-    delete[] buf;
     printf("[FTP-FS] '%s': %d entries\n", ftp_path, children.get_elements());
     return FR_OK;
 }

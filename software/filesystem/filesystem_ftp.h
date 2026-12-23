@@ -158,6 +158,7 @@ class DirectoryOnFTP : public Directory
     FileSystemFTP *ftpfs;
     IndexedList<FileInfo *> children;
 
+    static void add_line(const char *line, void *context); // FTPListLine
 public:
     DirectoryOnFTP(FileSystemFTP *fs) : ftpfs(fs), index(0), children(16, NULL) { }
     ~DirectoryOnFTP() {
