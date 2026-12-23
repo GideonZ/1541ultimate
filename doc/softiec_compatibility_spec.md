@@ -1585,6 +1585,38 @@ code that does not run. IDEDOS itself, with the mode off, finds no 1581 and uses
 standard protocol, or JiffyDOS with a JiffyDOS KERNAL. Tests: `Suite11-SI116-IDE64Mode`,
 `parse`.
 
+**SI-116a.** With "IDE64 Mode" on, a host file whose extension is not a CBM type lists with the
+extension as its type, as the IDE64's PC server `ideservd` lists it: `GAME.D64` is `"GAME"`
+`D64`, where it is `"GAME.D64"` `SEQ` with the mode off. IDEDOS has types of any three
+characters, and its file manager copies a file under the name and type it lists with. The rules
+are those of `fillname()` in ideservd 0.35i:
+
+* The type starts behind the last dot and is cut to three characters (`PIC.JPEG` is `JPE`). A
+  type of one character is followed by two shifted spaces, so that it is not one of the letters
+  that stand for a CBM type. A character a type cannot have shows as `$A4`.
+* A file without an extension has a blank type. A dot at the start of a name is part of it.
+* `PRG`, `SEQ`, `USR`, `REL`, x00 files, directories and the entries of a disk image list as
+  they always do. A name longer than 16 characters is cut (SI-141), where ideservd leaves
+  vowels out.
+
+The type can be given with the name, in the forms IDEDOS and its file manager send:
+
+* `NAME,D64` in an `OPEN`, followed by `,R`, `,W` or `,A` where wanted, reads that file or
+  creates `NAME.d64`. `NAME,` is a file without a type. Only a first modifier of no, two or
+  three characters is such a type, so `,P`, `,W` and `,WRITE` mean what they always do. A type
+  a host name cannot carry answers `33` when the file is to be created.
+* `S:NAME=D64` scratches that file, and `S:NAME=PRG` or `=P` a program.
+* `R:NEW,D64=OLD,D64` renames it; the type can change, and is kept when the new name has none. A
+  directory, an x00 file and a file in a disk image keep their type.
+* A disk image has the CBM types only, so `NAME,TXT` written into one becomes a PRG `NAME.TXT`.
+* `$:*=D64` lists the files of a type.
+
+A name without a type means what it does with the mode off, so `GAME.D64` still works in every
+command, and `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64` that lists as `GAME`. A name
+is taken for a new PRG, SEQ, USR or REL file as SI-035 has it, and for a file of another type
+only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type. Tests:
+`Suite11-SI116a-IDE64Types`, `parse`.
+
 ---
 
 ## 12. Real time clock
@@ -2744,6 +2776,7 @@ which section 1.3 allows and names.
 | SI-114 | Suite11-SI105-MemoryCommands |
 | SI-115 | *(none: see section 1.3)* |
 | SI-116 | Suite11-SI116-IDE64Mode, parse |
+| SI-116a | Suite11-SI116a-IDE64Types, parse |
 | SI-120 | Suite8-T-RA, iec-dos-commands, parse |
 | SI-121 | parse |
 | SI-122 | parse |

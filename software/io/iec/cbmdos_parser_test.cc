@@ -607,6 +607,49 @@ static int ide64_speeder_command(uint8_t *cmd, bool save, uint8_t sa)
     return sizeof(start) + 17;
 }
 
+static void test_ide64_types(void)
+{
+    // SI-116a: name as sent, the mode, and what parse_open() makes of it.
+    static const struct {
+        const char *buf; bool mode; int err; const char *name; bool typed; const char *type;
+        filetype_t filetype; fileaccess_t access;
+    } opens[] = {
+        { "GAME,D64",      false, ERR_SYNTAX, NULL, false, "", e_any, e_not_set },
+        { "GAME,D64",      true,  0, "GAME", true,  "D64", e_any, e_not_set },
+        { "GAME,D64,R",    true,  0, "GAME", true,  "D64", e_any, e_read },
+        { "GAME,D64,W",    true,  0, "GAME", true,  "D64", e_any, e_write },
+        { "GAME,WAV",      false, 0, "GAME", false, "", e_any, e_write },
+        { "GAME,WAV",      true,  0, "GAME", true,  "WAV", e_any, e_not_set },
+        { "GAME,SID",      true,  0, "GAME", true,  "SID", e_any, e_not_set },
+        { "GAME,",         true,  0, "GAME", true,  "", e_any, e_not_set },
+        { "GAME,,W",       true,  0, "GAME", true,  "", e_any, e_write },
+        { "GAME,C\xA0\xA0", true, 0, "GAME", true, "C\xA0\xA0", e_any, e_not_set },
+        { "GAME,PRG,W",    true,  0, "GAME", false, NULL, e_prg, e_write },
+        { "GAME,SEQ",      true,  0, "GAME", false, NULL, e_seq, e_not_set },
+        { "GAME,REL",      true,  0, "GAME", false, NULL, e_rel, e_not_set },
+        { "GAME,P,R",      true,  0, "GAME", false, NULL, e_prg, e_read },
+        { "GAME,W",        true,  0, "GAME", false, NULL, e_any, e_write },
+        { "GAME,WRITE",    true,  0, "GAME", false, NULL, e_any, e_write },
+        { "GAME,D",        true,  ERR_SYNTAX, NULL, false, "", e_any, e_not_set },
+        { "$:*=D64",       true,  0, "*", true, "D64", e_any, e_not_set },
+        { "$:*=PRG",       true,  0, "*", false, NULL, e_any, e_not_set },
+    };
+    for (unsigned i = 0; i < sizeof(opens) / sizeof(opens[0]); i++) {
+        open_t o;
+        int err = parse_open(opens[i].buf, o, opens[i].mode);
+        bool ok = (err == opens[i].err);
+        if (ok && !err) {
+            ok = !strcmp(o.file.filename.c_str(), opens[i].name) && (o.file.typed == opens[i].typed) &&
+                 (!opens[i].typed || !strcmp(o.file.type, opens[i].type)) &&
+                 (o.filetype == opens[i].filetype) && (o.access == opens[i].access);
+        }
+        printf("SI-116a: '%s' in mode %d => %s\n", opens[i].buf, opens[i].mode, ok ? "OK!" : "FAIL");
+        if (!ok) {
+            failures++;
+        }
+    }
+}
+
 // SI-116: IDE64 mode. With the setting on, M-R of the 1581 reset vector at $FFFC answers
 // $24 $AF and the $0D a 1581 sends after the bytes asked for, which is how IDEDOS tells a
 // 1581 and picks its speeder; IDEDOS's speeder M-E is accepted and passed on with the
@@ -1132,6 +1175,7 @@ int main(int argc, const char *argv[])
 {
     test_rel_record_length_bytes();
     test_ide64_mode();
+    test_ide64_types();
     test_stamp_filter_forms();
     test_log_formatters();
     test_pattern_match();

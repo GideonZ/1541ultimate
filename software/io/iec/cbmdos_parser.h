@@ -28,6 +28,10 @@ typedef struct {
     mstring path;
     mstring filename;
     bool has_wildcard;
+    // IDE64 mode (SI-116a): the name was given with a type as IDEDOS writes it, NAME,D64 or
+    // NAME=D64, and names only an entry that lists with that type. Empty is a file without one.
+    bool typed;
+    char type[4];
 } filename_t;
 
 typedef enum {
@@ -167,7 +171,8 @@ public:
     int execute_command(const uint8_t *buffer, int len);
 };
 
-int parse_open(const char *buf, open_t& fn);
+int parse_open(const char *buf, open_t& fn, bool ide64_types = false);
+bool is_cbm_type(const char *type); // PRG, SEQ, USR or REL
 int parse_full_path(const char *buf, filename_t& name, bool *replace, bool path_only);
 int parse_dir_option(const char *buf, dir_options_t &opt);
 int parse_partition_option(const char *buf, dir_options_t &opt);

@@ -2884,6 +2884,188 @@ static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
     REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
 }
 
+// The type column of a file's line in a listing, or NULL when the listing has no such line.
+static const uint8_t *s11_listed_type(const uint8_t *listing, int len, const char *name, const char *type)
+{
+    char quoted[24];
+    int n = snprintf(quoted, sizeof(quoted), "\"%s\"", name);
+    for (int i = 0; i + 24 <= len; i++) {
+        if (!memcmp(listing + i, quoted, n) && !memcmp(listing + i + 19, type, 3)) {
+            return listing + i + 19;
+        }
+    }
+    return NULL;
+}
+
+static void s11_host_file(FileManager *fm, const char *dir, const char *host, const char *cbm_name,
+                          uint8_t record_length, const uint8_t *data, int len);
+static int s11_read_host_file(FileManager *fm, const char *dir, const char *host, uint8_t *out, int size);
+
+// SI-116a: in IDE64 mode an extension that is not a CBM type lists as the type, as the IDE64's
+// PC server ideservd shows it, and a name may carry such a type in an open, a scratch and a
+// rename. A name without a type means what it does with the mode off.
+static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-SI116a-IDE64Types";
+    const char *path = s11_partition(fm, dr, "si116a");
+    ConfigStore *cfg = s11_softiec_settings();
+    REQUIRE(cfg->get_value(0x57) == 0);
+    static const uint8_t data[] = { 'D', 'A', 'T', 'A' };
+    // Host name, and the name and type in the mode, as ideservd's fillname() gives them.
+    static const struct { const char *host; const char *name; const char *type; } files[] = {
+        { "GAME.D64", "GAME", "D64" },
+        { "GAME.PRG", "GAME", "PRG" },
+        { "GAME.TXT", "GAME", "TXT" },
+        { "PIC.JPEG", "PIC", "JPE" },
+        { "MAIN.C", "MAIN", "C\xA0\xA0" },
+        { "CODE.JS", "CODE", "JS " },
+        { "README", "README", "   " },
+        { ".CONFIG", ".CONFIG", "   " },
+        { "A.B.CRT", "A.B", "CRT" },
+        { "TUNE.SID", "TUNE", "SID" },
+        { "NOTES.SEQ", "NOTES", "SEQ" },
+        { "FAKE.P00", "FAKE", "P00" },
+        { "AVERYLONGNAMEFORAGAME.D81", "AVERYLONGNAMEFOR", "D81" },
+    };
+    const int count = sizeof(files) / sizeof(files[0]);
+    for (int i = 0; i < count; i++) {
+        s11_host_file(fm, path, files[i].host, NULL, 0, data, sizeof(data));
+    }
+    s11_host_file(fm, path, "WRAPPED.P00", "INNER", 0, data, sizeof(data));
+    expect_command_ok(testname, dr, "MD:SUB.DIR\r");
+
+    uint8_t off[4096], on[4096];
+    int n = read_directory_stream(testname, dr, "$", off, sizeof(off));
+    REQUIRE(s11_listed_type(off, n, "GAME.D64", "SEQ"));
+    REQUIRE(s11_listed_type(off, n, "MAIN.C", "SEQ"));
+    REQUIRE(s11_listed_type(off, n, "README", "SEQ"));
+    REQUIRE(!s11_listed_type(off, n, "GAME", "D64"));
+    expect_iec_open_status_prefix(testname, dr, 2, "GAME,D64,R", "30,");
+    close_file(dr, 2);
+
+    cfg->set_value(0x57, 1);
+    dr->effectuate_settings();
+    int n_on = read_directory_stream(testname, dr, "$", on, sizeof(on));
+    REQUIRE(n_on == n);
+    for (int i = 0; i < count; i++) {
+        printf("%s: %s lists as \"%s\" %s\n", testname, files[i].host, files[i].name, files[i].type);
+        REQUIRE(s11_listed_type(on, n_on, files[i].name, files[i].type));
+    }
+    REQUIRE(s11_listed_type(on, n_on, "INNER", "PRG"));
+    REQUIRE(s11_listed_type(on, n_on, "SUB.DIR", "DIR"));
+
+    // Filters: by type, by a CBM type, and by the short and the full name.
+    n = read_directory_stream(testname, dr, "$:*=D64", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "GAME", "D64"));
+    REQUIRE(!s11_listed_type(on, n, "GAME", "PRG") && !s11_listed_type(on, n, "GAME", "TXT"));
+    n = read_directory_stream(testname, dr, "$:*=S", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "NOTES", "SEQ") && !s11_listed_type(on, n, "GAME", "TXT"));
+    n = read_directory_stream(testname, dr, "$:GAME", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "GAME", "D64") && s11_listed_type(on, n, "GAME", "PRG"));
+    n = read_directory_stream(testname, dr, "$:*.D64", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "GAME", "D64") && !s11_listed_type(on, n, "GAME", "PRG"));
+
+    // Every file opens under the name and type it lists with, and under its full name.
+    for (int i = 0; i < count; i++) {
+        char name[32];
+        int len = snprintf(name, sizeof(name), "%s,%s", files[i].name, files[i].type);
+        while (name[len - 1] == ' ') { // the file manager sends the type up to a space
+            name[--len] = 0;
+        }
+        expect_iec_file(testname, dr, 2, name, "DATA");
+    }
+    expect_iec_file(testname, dr, 2, "GAME.D64", "DATA");
+    expect_iec_file(testname, dr, 2, "TUNE,SID,R", "DATA"); // not SEQ
+    expect_iec_file(testname, dr, 2, "NOTES,S,R", "DATA");
+    expect_iec_open_status_prefix(testname, dr, 2, "GAME,CRT,R", "62,");
+    close_file(dr, 2);
+    expect_iec_open_status_prefix(testname, dr, 2, "WRAPPED,P00", "62,");
+    close_file(dr, 2);
+
+    // Creating: the type becomes the extension, beside a file of the name with another type.
+    uint8_t back[16];
+    expect_iec_write_ok(testname, dr, 1, "GAME,CRT", "NEW");
+    REQUIRE(s11_read_host_file(fm, path, "GAME.CRT", back, sizeof(back)) == 3);
+    expect_iec_write_ok(testname, dr, 2, "MAKE,C\xA0\xA0,W", "NEW");
+    REQUIRE(s11_read_host_file(fm, path, "MAKE.C", back, sizeof(back)) == 3);
+    expect_iec_write_ok(testname, dr, 1, "PLAIN,", "NEW");
+    REQUIRE(s11_read_host_file(fm, path, "PLAIN", back, sizeof(back)) == 3);
+    expect_iec_write_ok(testname, dr, 1, "V1.2,", "NEW");
+    n = read_directory_stream(testname, dr, "$", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "V1.2", "   "));
+    expect_iec_file(testname, dr, 2, "V1.2,", "NEW");
+    // The bare name of a program is free although GAME.D64 lists as GAME too.
+    expect_iec_write_ok(testname, dr, 1, "TUNE", "NEW");
+    REQUIRE(s11_read_host_file(fm, path, "TUNE.PRG", back, sizeof(back)) == 3);
+    expect_iec_open_status_prefix(testname, dr, 1, "GAME,D64", "63,");
+    close_file(dr, 1);
+    expect_iec_open_status_prefix(testname, dr, 1, "PIC,JPE", "63,");
+    close_file(dr, 1);
+    expect_iec_open_status_prefix(testname, dr, 1, "BAD,A/B", "33,");
+    close_file(dr, 1);
+    expect_iec_write_ok(testname, dr, 1, "@:PIC,JPE", "NEWER");
+    REQUIRE(s11_read_host_file(fm, path, "PIC.JPEG", back, sizeof(back)) == 5);
+    REQUIRE(s11_read_host_file(fm, path, "PIC.JPE", back, sizeof(back)) == -1);
+
+    // Scratch, as the file manager sends it. A bare name takes only what it did before.
+    expect_command_response(testname, dr, "S:GAME=TXT\r", "01, FILES SCRATCHED,01,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "GAME.TXT", back, sizeof(back)) == -1);
+    expect_command_response(testname, dr, "S:GAME\r", "01, FILES SCRATCHED,01,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "GAME.PRG", back, sizeof(back)) == -1);
+    REQUIRE(s11_read_host_file(fm, path, "GAME.D64", back, sizeof(back)) == 4);
+    REQUIRE(s11_read_host_file(fm, path, "GAME.CRT", back, sizeof(back)) == 3);
+    expect_command_response(testname, dr, "S:TUNE=PRG,NOTES=S\r", "01, FILES SCRATCHED,02,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "TUNE.SID", back, sizeof(back)) == 4);
+    expect_command_response(testname, dr, "S:README=\r", "01, FILES SCRATCHED,01,00\r");
+    expect_command_response(testname, dr, "S:INNER=PRG\r", "01, FILES SCRATCHED,01,00\r");
+
+    // Rename, as the file manager sends it.
+    expect_command_ok(testname, dr, "R:DISK,D64=GAME,D64\r");
+    REQUIRE(s11_read_host_file(fm, path, "DISK.D64", back, sizeof(back)) == 4);
+    REQUIRE(s11_read_host_file(fm, path, "GAME.D64", back, sizeof(back)) == -1);
+    expect_command_ok(testname, dr, "R:DISK,IMG=DISK,D64\r"); // the type alone
+    REQUIRE(s11_read_host_file(fm, path, "DISK.IMG", back, sizeof(back)) == 4);
+    expect_command_ok(testname, dr, "R:OTHER=DISK,IMG\r"); // which is kept when not given
+    REQUIRE(s11_read_host_file(fm, path, "OTHER.IMG", back, sizeof(back)) == 4);
+    expect_command_ok(testname, dr, "R:OTHER,PRG=OTHER,IMG\r");
+    REQUIRE(s11_read_host_file(fm, path, "OTHER.PRG", back, sizeof(back)) == 4);
+    expect_command_ok(testname, dr, "R:FOLDER,DIR=SUB.DIR,DIR\r");
+    n = read_directory_stream(testname, dr, "$", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "FOLDER", "DIR"));
+    expect_command_response(testname, dr, "R:MAIN,C\xA0\xA0=MAKE,C\xA0\xA0\r", "63,FILE EXISTS,00,00\r");
+    expect_command_response(testname, dr, "R:X,D64=NOFILE,D64\r", "62,FILE NOT FOUND,00,00\r");
+
+    // Inside a disk image the types are the entries' own.
+    create_formatted_image(fm, "/Fat/s11_si116a.d64", "TYPES", 683, e_image_d64);
+    dr->add_partition(49, "/Fat/s11_si116a.d64", "TYPES");
+    expect_command_response(testname, dr, "CP49\r", "02,PARTITION SELECTED,49,00\r");
+    expect_iec_write_ok(testname, dr, 1, "A.B,PRG", "NEW");
+    n = read_directory_stream(testname, dr, "$", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "A.B", "PRG"));
+    expect_command_ok(testname, dr, "R:NEW,PRG=A.B,PRG\r");
+    expect_iec_file(testname, dr, 2, "NEW,P,R", "NEW");
+    // A copied file of another type.
+    expect_iec_write_ok(testname, dr, 1, "NOTE,TXT", "NEW");
+    n = read_directory_stream(testname, dr, "$", on, sizeof(on));
+    for (int i = 0; i + 24 <= n; i++) {
+        if (!memcmp(on + i, "\"NOTE", 5)) {
+            printf("%s: NOTE,TXT in a D64 lists as ", testname);
+            fwrite(on + i, 1, 24, stdout);
+            printf("\n");
+        }
+    }
+    expect_command_response(testname, dr, "S:NEW=PRG\r", "01, FILES SCRATCHED,01,00\r");
+
+    // The FAT file is small, and the cases after this one need room for their own images.
+    s11_partition(fm, dr, "si116a");
+    dr->add_partition(49, path, "DONE");
+    fm->delete_file("/Fat/s11_si116a.d64");
+    cfg->set_value(0x57, 0);
+    dr->effectuate_settings();
+    n = read_directory_stream(testname, dr, "$", off, sizeof(off));
+    REQUIRE(s11_listed_type(off, n, "MAIN.C", "SEQ"));
+}
+
 // SI-021: a command, and the name of a file opened on a data channel, can be longer
 // than 64 bytes. C64 OS paths reach 232 characters.
 static void s11_si021_long_names(FileManager *fm, IecDrive *dr)
@@ -7429,6 +7611,7 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI105-MemoryCommands",    s11_si105_memory_commands },
     { "Suite11-SI107-SettingModes",      s11_si107_setting_modes },
     { "Suite11-SI116-IDE64Mode",         s11_si116_ide64_mode },
+    { "Suite11-SI116a-IDE64Types",       s11_si116a_ide64_types },
     { "Suite11-LoadPartitionsReplaces",  s11_load_partitions_replaces },
     { "Suite11-PartitionFileContents",   s11_partition_file_contents },
     { "Suite11-SI021-LongNames",         s11_si021_long_names },
