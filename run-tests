@@ -661,9 +661,10 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "magicdesk-plus-cartridge",
           "tests/e2e/io/c64/magicdesk_plus_cartridge_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
-    # A transfer of the REU has to take the cycles of a 17xx and leave its
-    # registers. The suite has a small program run eight transfers of 16 bytes,
-    # time each with a timer of CIA 2 and read the registers afterwards. The
+    # A transfer of the REU has to start in the cycle, take the cycles and leave
+    # the registers of a 17xx. The suite has a small program run eight transfers
+    # of 16 bytes, time each with a timer of CIA 2 and read the registers
+    # afterwards, and then has the REU read that timer as its first byte. The
     # behaviour is the REU's in the FPGA. Sets the RAM expansion for the run,
     # puts it back, and reboots the machine twice.
     Suite("e2e", "reu-transfer", "tests/e2e/io/c64/reu_transfer_test.py",

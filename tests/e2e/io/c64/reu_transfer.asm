@@ -9,6 +9,11 @@
 ;
 ; For every transfer eight bytes go to the mailbox: the cycles, then status,
 ; command, C64 address low and high, REU address low, length low and high.
+;
+; Then the start: the REU takes the timer's low byte as the one byte of a
+; transfer, and the CPU reads the same register four cycles after a write that
+; stands in for the command. The two differ by three if the REU read in the
+; cycle after the command.
 
 REU_STATUS   = $df00
 REU_COMMAND  = $df01
@@ -29,6 +34,9 @@ SCREEN_CTRL  = $d011
 SPRITES      = $d015
 
 done         = $c000            ; DONE_MARK once the results below are valid
+start_reu    = $c001            ; the timer as the REU read it
+start_cpu    = $c002            ; the timer as the CPU read it
+scratch      = $c00f            ; written in the place of the command
 results      = $c010            ; RESULT_BYTES for each transfer
 DONE_MARK    = $a5
 RESULT_BYTES = 8
@@ -162,6 +170,54 @@ the_command:
         beq +
         jmp next_case
 +
+        ; the start of a transfer
+        lda #<TIMER_LOW
+        sta REU_C64_LOW
+        lda #>TIMER_LOW
+        sta REU_C64_HIGH
+        lda #0
+        sta REU_REU_LOW
+        sta REU_REU_MID
+        sta REU_REU_HIGH
+        sta REU_LEN_HIGH
+        lda #1
+        sta REU_LEN_LOW
+        lda #$ff
+        sta TIMER_LOW
+        sta TIMER_HIGH
+        lda #%00010001
+        sta TIMER_CTRL
+        lda #TO_REU
+        sta REU_COMMAND
+        lda #0
+        sta TIMER_CTRL
+
+        lda #<start_reu         ; and back from the REU
+        sta REU_C64_LOW
+        lda #>start_reu
+        sta REU_C64_HIGH
+        lda #0
+        sta REU_REU_LOW
+        sta REU_REU_MID
+        sta REU_REU_HIGH
+        sta REU_LEN_HIGH
+        lda #1
+        sta REU_LEN_LOW
+        lda #TO_C64
+        sta REU_COMMAND
+
+        lda #$ff
+        sta TIMER_LOW
+        sta TIMER_HIGH
+        lda #%00010001
+        sta TIMER_CTRL
+        lda #TO_REU
+        sta scratch
+        lda TIMER_LOW
+        sta start_cpu
+        lda #0
+        sta TIMER_CTRL
+
         pla
         sta SCREEN_CTRL
         lda #DONE_MARK

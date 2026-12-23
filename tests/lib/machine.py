@@ -341,6 +341,15 @@ REU_VERIFY_ERROR_REGISTERS = _fix(
     "and reports the end of the block as a 17xx does",
     (U64, U2, C64U))
 
+# What tests/e2e/io/c64/reu_transfer_test.py asserts of the start. In the REU of
+# the FPGA image as well. The U64 kinds stay listed: their REU has a delay that
+# can be programmed, and the change leaves it as it is.
+REU_START_CYCLE = _fix(
+    "reu-start-cycle",
+    "a REU transfer moves its first byte in the cycle after the write of the "
+    "command",
+    (U64, U2, C64U))
+
 # What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
 # FPGA core rather than in the firmware. Measured by the reporter on a C64
 # Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge

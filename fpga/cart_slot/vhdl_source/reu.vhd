@@ -288,11 +288,11 @@ begin
                         verify_error <= '0';
                         trans_done   <= '0';
                         command.execute <= '0';
-                        -- patch 2026-05-07:
-                        -- Even when g_extended is false; one cycle should be inserted. 
-                        -- start_delay is 1 when g_extended is false, so going to the delay
-                        -- state will insert one cycle of delay
-                        if g_extended or true then
+                        -- A 17xx moves its first byte in the cycle after the command.
+                        -- The command arrives with the I/O event at the end of its own
+                        -- cycle, so a cycle of delay here makes it the second (#895).
+                        -- The extended REU keeps the delay it can be programmed with.
+                        if g_extended then
                             if g_no_dma_delay then
                                 -- 2026-08-27: Setting DMA immedately will stop the CPU, avoiding execution of program code at higher speeds than 1 MHz
                                 -- Only applies to U64/U64E2

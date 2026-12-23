@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""E2E: a transfer of the REU takes the cycles, and leaves the registers, of a 17xx.
+"""E2E: a transfer of the REU starts in the cycle, takes the cycles and leaves the registers of a 17xx.
 
 `reu_transfer.asm` runs eight transfers of 16 bytes and for each stores how
 many cycles it took from the CPU, by a timer of CIA 2, and what the REU's
-registers read afterwards.
+registers read afterwards. Then it has the REU and the CPU read that timer.
 
   the cycles     A 17xx takes one cycle for each byte, two in a swap, and one
                  more where a verify fails before the last byte. Master takes
@@ -14,6 +14,8 @@ registers read afterwards.
                  end of the block as well; on the byte before the last it does
                  so if the last one is equal. Master stops on the byte, counts
                  nothing and reports no end.
+  the start      A 17xx moves its first byte in the cycle after the write of
+                 the command. Master lets one cycle pass before it.
 
 A transfer from the REU and a swap end on a write and are right on master: they
 are the control, checked on every machine.
@@ -60,6 +62,7 @@ DONE = 0xC000
 DONE_MARK = 0xA5
 RESULTS = 0xC010
 RESULT_BYTES = 8
+START = 0xC001                  # the timer as the REU read it, then as the CPU did
 LENGTH = 16
 BUFFER_PAGE = 0xC1
 
@@ -70,6 +73,11 @@ VERIFY_ERROR = 0x20
 STATUS_MASK = END_OF_BLOCK | VERIFY_ERROR
 # Command of a verify once it is over: not armed, $FF00 not awaited, verify.
 VERIFY_DONE = 0x13
+
+# The CPU reads the timer four cycles after the write that stands in for the
+# command, and the timer counts down.
+CPU_READ_AFTER = 4
+FIRST_ACCESS_AFTER = 1          # a 17xx
 
 # name, cycles of a 17xx, and for a verify: status, bytes stepped, bytes left
 TRANSFERS = (
@@ -110,8 +118,8 @@ def reboot_to_basic(device: UltimateApi) -> None:
                "BASIC to say READY. after the reboot", timeout=READY_TIMEOUT_SECONDS)
 
 
-def measure(device: UltimateApi, image: bytes) -> dict[str, bytes]:
-    """Start the program without the loader and return its eight bytes for each transfer."""
+def measure(device: UltimateApi, image: bytes) -> tuple[dict[str, bytes], bytes]:
+    """Start the program without the loader; its eight bytes for each transfer, and the start."""
     address = int.from_bytes(image[:2], "little")
     if address != BASIC_START:
         raise Failure(f"the program loads to ${address:04X}, not to the start of BASIC")
@@ -124,8 +132,9 @@ def measure(device: UltimateApi, image: bytes) -> dict[str, bytes]:
     wait_until(lambda: device.machine.readmem(DONE, 1)[0] == DONE_MARK,
                "the program to finish", timeout=PROGRAM_TIMEOUT_SECONDS)
     raw = device.machine.readmem(RESULTS, RESULT_BYTES * len(TRANSFERS))
-    return {name: raw[i * RESULT_BYTES:(i + 1) * RESULT_BYTES]
-            for i, (name, _, _) in enumerate(TRANSFERS)}
+    return ({name: raw[i * RESULT_BYTES:(i + 1) * RESULT_BYTES]
+             for i, (name, _, _) in enumerate(TRANSFERS)},
+            device.machine.readmem(START, 2))
 
 
 def wrong_cycles(measured: dict[str, bytes], names) -> list[str]:
@@ -159,6 +168,17 @@ def wrong_registers(measured: dict[str, bytes]) -> list[str]:
     return wrong
 
 
+def wrong_start(start: bytes) -> list[str]:
+    by_reu, by_cpu = start
+    after = CPU_READ_AFTER - ((by_reu - by_cpu) & 0xFF)
+    detail(f"the REU reads the timer as ${by_reu:02X}, the CPU as ${by_cpu:02X}: "
+           f"cycle {after} after the command")
+    if after != FIRST_ACCESS_AFTER:
+        return [f"the first byte moves in cycle {after} after the command, "
+                f"not in cycle {FIRST_ACCESS_AFTER}"]
+    return []
+
+
 def run(args) -> str | None:
     """Run the suite, or answer why this machine cannot run it."""
     password = args.password or None
@@ -176,11 +196,11 @@ def run(args) -> str | None:
             device.configs.set(STORE, EXPANSION, ENABLED)
             device.configs.set(STORE, SIZE, REU_SIZE)
             reboot_to_basic(device)
-            measured = measure(device, image)
+            measured, start = measure(device, image)
             wrong = wrong_cycles(measured, CONTROL)
             if wrong:
                 raise Failure("; ".join(wrong))
-        # Both are checked, whatever the first one finds: they are two faults.
+        # Each is checked, whatever the one before finds: they are three faults.
         failed = []
         for fix, label, verdict in (
                 (machine_lib.REU_LAST_READ_CYCLE,
@@ -188,7 +208,10 @@ def run(args) -> str | None:
                  lambda: wrong_cycles(measured, others)),
                 (machine_lib.REU_VERIFY_ERROR_REGISTERS,
                  "a verify leaves the registers of a 17xx",
-                 lambda: wrong_registers(measured))):
+                 lambda: wrong_registers(measured)),
+                (machine_lib.REU_START_CYCLE,
+                 "the first byte moves in the cycle after the command",
+                 lambda: wrong_start(start))):
             if tested.skip_without_fix(fix, label):
                 continue
             try:
@@ -212,8 +235,8 @@ def run(args) -> str | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Check that a transfer of the REU takes the cycles and leaves the "
-                    "registers of a 17xx.")
+        description="Check that a transfer of the REU starts in the cycle, takes the "
+                    "cycles and leaves the registers of a 17xx.")
     cli.add_device_arguments(parser)
     args = parser.parse_args()
     try:
