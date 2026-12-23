@@ -2,7 +2,7 @@
 #ifndef FILEMANAGER_H
 #define FILEMANAGER_H
 #include <stdint.h>
-enum FRESULT { FR_OK };
+#include "fs_errors_flags.h"
 class File
 {
 public:

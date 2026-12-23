@@ -502,15 +502,17 @@ fw-listen-check:
 	chk network/socket_gui.cc '^#define TELNET_MAX_SESSIONS 4$$'; \
 	echo "fw-listen-check: ok"
 
-# Target 3 on its worker task, against loopback peers.
-# The FTP client's directory listing, on the host's sockets
+# The FTP client's directory listing and the directory made from it, on the host's sockets
 ftp-list:
 	mkdir -p $(OUTPUT_DIR)
-	$(CXX) -std=c++11 -g -Wall -fsanitize=address,undefined -Iftp_client_host -I../../../network \
-	    ftp_list_test.cpp ../../../network/ftp_client.cc -lpthread -o $(FTP_LIST_TEST)
+	$(CXX) -std=c++11 -g -Wall -fsanitize=address,undefined -DENTER_SAFE_SECTION= -DLEAVE_SAFE_SECTION= \
+	    -Iftp_client_host -I../../../network -I../../../filesystem -I../../../components -I../../../infra \
+	    ftp_list_test.cpp ../../../network/ftp_client.cc ../../../filesystem/ftp_directory.cc ../../../filesystem/directory.cc \
+	    ../../../components/pattern.cc ../../../components/mystring.cc -lpthread -o $(FTP_LIST_TEST)
 	env -u LD_PRELOAD timeout 60s $(FTP_LIST_TEST) > $(OUTPUT_DIR)/ftp_list.log || { tail -5 $(OUTPUT_DIR)/ftp_list.log; exit 1; }
 	@tail -1 $(OUTPUT_DIR)/ftp_list.log
 
+# Target 3 on its worker task, against loopback peers.
 network-target:
 	mkdir -p $(OUTPUT_DIR)
 	$(CXX) $(NETWORK_TARGET_FLAGS) network_target_test.cpp $(NETWORK_TARGET_SRC) -lpthread -o $(NETWORK_TARGET_TEST) \

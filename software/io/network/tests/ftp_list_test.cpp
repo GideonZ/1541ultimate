@@ -1,15 +1,40 @@
-// FTPClient::list() of the firmware, against a small FTP server in this process.
+// FTPClient::list() and DirectoryOnFTP of the firmware, against a small FTP server in this process.
+#include <algorithm>
 #include <arpa/inet.h>
+#include <malloc.h>
+#include <new>
 #include <stdio.h>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "ftp_client.h"
+#include "ftp_directory.h"
 #include "lwip/sockets.h"
 
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+// What the calling thread has allocated with new, and the most it had at once
+static thread_local size_t live, peak;
+
+void *operator new(size_t size)
+{
+    void *p = malloc(size);
+    if (!p) {
+        throw std::bad_alloc();
+    }
+    live += malloc_usable_size(p);
+    peak = std::max(peak, live);
+    return p;
+}
+void *operator new[](size_t size) { return operator new(size); }
+void operator delete(void *p) noexcept
+{
+    live -= malloc_usable_size(p);
+    free(p);
+}
+void operator delete[](void *p) noexcept { operator delete(p); }
 
 static int listen_any(uint16_t &port)
 {
@@ -36,9 +61,10 @@ static void put(int fd, const std::string &s)
     }
 }
 
-// One session: LIST sends `listing`, `piece` bytes at a time, then `reply`.
-static void serve(int listener, std::string listing, size_t piece, std::string reply)
+// One session: LIST sends `listing`, or `second` in the directory /second, `piece` bytes at a time, then `reply`.
+static void serve(int listener, std::string listing, size_t piece, std::string reply, std::string second)
 {
+    bool in_second = false;
     int ctrl = accept(listener, NULL, NULL);
     int data_listener = -1;
     std::string line;
@@ -52,6 +78,7 @@ static void serve(int listener, std::string listing, size_t piece, std::string r
         if (line.compare(0, 3, "PWD") == 0) {
             put(ctrl, "257 \"/\"\r\n");
         } else if (line.compare(0, 3, "CWD") == 0) {
+            in_second = (line == "CWD /second\r\n");
             put(ctrl, "250 ok\r\n");
         } else if (line.compare(0, 4, "PASV") == 0) {
             uint16_t port;
@@ -62,8 +89,9 @@ static void serve(int listener, std::string listing, size_t piece, std::string r
         } else if (line.compare(0, 4, "LIST") == 0) {
             int data = accept(data_listener, NULL, NULL);
             put(ctrl, "150 here it comes\r\n");
-            for (size_t i = 0; i < listing.size(); i += piece) {
-                put(data, listing.substr(i, piece));
+            const std::string &text = in_second ? second : listing;
+            for (size_t i = 0; i < text.size(); i += piece) {
+                put(data, text.substr(i, piece));
             }
             close(data);
             close(data_listener);
@@ -87,7 +115,7 @@ static int run(const std::string &listing, size_t piece, std::vector<std::string
 {
     uint16_t port;
     int listener = listen_any(port);
-    std::thread server(serve, listener, listing, piece, reply);
+    std::thread server(serve, listener, listing, piece, reply, std::string());
     int result = -2;
     {
         FTPClient client;
@@ -107,8 +135,63 @@ static std::string entry(int i)
     return text;
 }
 
+static std::vector<std::string> names_in(DirectoryOnFTP &dir)
+{
+    std::vector<std::string> names;
+    FileInfo info(128);
+    while (dir.get_entry(info) == FR_OK) {
+        names.push_back(info.lfname);
+    }
+    return names;
+}
+
+// The directory made from a listing: what fits in its budget, or an error
+static void directory_tests()
+{
+    const int count = 2000;
+    const size_t budget = 64 * 1024;
+    std::string big, small;
+    for (int i = 0; i < count; i++) {
+        big += entry(i) + "\n";
+    }
+    small = "total 2\r\ndrwxr-xr-x 2 a b 4096 Dec 23 12:00 .\r\n" + entry(1) + "\n" + entry(2) + "\n";
+
+    uint16_t port;
+    int listener = listen_any(port);
+    std::thread server(serve, listener, big, 1460, "226 done\r\n", small);
+    {
+        FTPClient client;
+        CHECK(client.open("127.0.0.1", port) == 0);
+
+        // Too big: an error, within the budget (and the client's own buffers), nothing kept
+        size_t before = live;
+        peak = live;
+        DirectoryOnFTP *dir = new DirectoryOnFTP(NULL, budget);
+        CHECK(dir->list(&client, "/games") == FR_NOT_ENOUGH_CORE);
+        CHECK(peak - before <= budget + 4096);
+        CHECK(peak - before >= budget / 2);
+        delete dir;
+        CHECK(live == before);
+
+        // The rest of the transfer was read, so the same connection goes on
+        DirectoryOnFTP second(NULL, budget);
+        CHECK(second.list(&client, "/second") == FR_OK);
+        CHECK((names_in(second) == std::vector<std::string>{ "file0001.prg", "file0002.prg" }));
+
+        // The same big directory fits in the firmware's budget
+        DirectoryOnFTP whole(NULL);
+        CHECK(whole.list(&client, "/games") == FR_OK);
+        std::vector<std::string> names = names_in(whole);
+        CHECK(names.size() == (size_t)count && names.front() == "file0000.prg" && names.back() == "file1999.prg");
+    }
+    server.join();
+    close(listener);
+}
+
 int main()
 {
+    directory_tests();
+
     // A listing far longer than the buffer, cut in different places
     const int count = 2000;
     std::string listing;

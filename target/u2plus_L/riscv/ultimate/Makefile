@@ -183,6 +183,7 @@ SRCS_CC	 =  u2pl_init.cc \
 			ftp_client.cc \
 			filesystem_a64.cc \
 			filesystem_ftp.cc \
+			ftp_directory.cc \
 			dma_uart.cc \
 			esp32.cc \
 			wifi_cmd.cc \
