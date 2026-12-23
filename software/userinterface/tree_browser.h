@@ -111,6 +111,7 @@ public:
 
     // Member functions
     TreeBrowser(UserInterface *ui, Browsable *);
+    bool reload_on_init(void);
     virtual ~TreeBrowser();
 
     virtual void init();
