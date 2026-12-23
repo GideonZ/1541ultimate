@@ -1596,8 +1596,13 @@ are those of `fillname()` in ideservd 0.35i:
   that stand for a CBM type. A character a type cannot have shows as `$A4`.
 * A file without an extension has a blank type. A dot at the start of a name is part of it.
 * `PRG`, `SEQ`, `USR`, `REL`, x00 files, directories and the entries of a disk image list as
-  they always do. A name longer than 16 characters is cut (SI-141), where ideservd leaves
-  vowels out.
+  types they always do.
+* A host name longer than 16 characters, also of a PRG or a directory, is shortened as
+  ideservd's `shorten()` does it, where it is cut with the mode off (SI-141). It leaves out
+  spaces and punctuation, then vowels, then doubled characters, then any, no more than needed
+  and spread over the whole name; a letter behind a left out space becomes a shifted one. Names
+  that differ at the end only, such as the parts of a game, so list apart, and the file manager,
+  which starts a program under the name it read, can start each of them.
 
 The type can be given with the name, in the forms IDEDOS and its file manager send:
 
@@ -1611,11 +1616,16 @@ The type can be given with the name, in the forms IDEDOS and its file manager se
 * A disk image has the CBM types only, so `NAME,TXT` written into one becomes a PRG `NAME.TXT`.
 * `$:*=D64` lists the files of a type.
 
+A shortened name is accepted wherever a listed name is. A pattern in a listing or an `OPEN` also
+matches the start of the host name, so `LOAD"THE LAST*"` still works. Two names can come out
+alike: the first is opened, as ideservd does it, but a scratch of that name without wildcards
+answers `33` and scratches neither.
+
 A name without a type means what it does with the mode off, so `GAME.D64` still works in every
 command, and `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64` that lists as `GAME`. A name
 is taken for a new PRG, SEQ, USR or REL file as SI-035 has it, and for a file of another type
 only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type. Tests:
-`Suite11-SI116a-IDE64Types`, `parse`.
+`Suite11-SI116a-IDE64Types`, `Suite11-SI116a-LongNames`, `parse`.
 
 ---
 
@@ -2776,7 +2786,7 @@ which section 1.3 allows and names.
 | SI-114 | Suite11-SI105-MemoryCommands |
 | SI-115 | *(none: see section 1.3)* |
 | SI-116 | Suite11-SI116-IDE64Mode, parse |
-| SI-116a | Suite11-SI116a-IDE64Types, parse |
+| SI-116a | Suite11-SI116a-IDE64Types, Suite11-SI116a-LongNames, parse |
 | SI-120 | Suite8-T-RA, iec-dos-commands, parse |
 | SI-121 | parse |
 | SI-122 | parse |

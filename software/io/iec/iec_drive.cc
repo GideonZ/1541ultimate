@@ -334,6 +334,7 @@ void IecDrive :: effectuate_settings(void)
 
     enable = enabled;
     uci_enable = uci;
+    iec_ide64_names = ide64_mode();
     if (announce) {
         announce_kernal_device();
     }

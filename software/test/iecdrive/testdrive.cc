@@ -2925,7 +2925,7 @@ static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
         { "TUNE.SID", "TUNE", "SID" },
         { "NOTES.SEQ", "NOTES", "SEQ" },
         { "FAKE.P00", "FAKE", "P00" },
-        { "AVERYLONGNAMEFORAGAME.D81", "AVERYLONGNAMEFOR", "D81" },
+        { "AVERYLONGNAMEFORAGAME.D81", "AVRYLONGNMFORGAM", "D81" },
     };
     const int count = sizeof(files) / sizeof(files[0]);
     for (int i = 0; i < count; i++) {
@@ -3064,6 +3064,120 @@ static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
     dr->effectuate_settings();
     n = read_directory_stream(testname, dr, "$", off, sizeof(off));
     REQUIRE(s11_listed_type(off, n, "MAIN.C", "SEQ"));
+}
+
+// SI-116a: in IDE64 mode a long name is shortened as ideservd shortens it, so that names which
+// differ at the end only list apart, and each opens under the name it lists with, which is how
+// the IDE64's file manager starts a program.
+static void s11_si116a_long_names(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-SI116a-LongNames";
+    const char *path = s11_partition(fm, dr, "si116l");
+    ConfigStore *cfg = s11_softiec_settings();
+    // The names on the right are those ideservd 0.35i makes.
+    static const struct { const char *host; const char *name; const char *type; } files[] = {
+        { "THE LAST NINJA REMIX PART 1.PRG", "TH" "\xCC" "ST" "\xCE" "NJA" "\xD2" "MX" "\xD0" "RT1", "PRG" },
+        { "THE LAST NINJA REMIX PART 2.PRG", "TH" "\xCC" "ST" "\xCE" "NJA" "\xD2" "MX" "\xD0" "RT2", "PRG" },
+        { "THE LAST NINJA REMIX PART 3.PRG", "TH" "\xCC" "ST" "\xCE" "NJA" "\xD2" "MX" "\xD0" "RT3", "PRG" },
+        { "COMMODORE 64 DEMO COLLECTION DISK 1.D64", "CMDR64" "\xC4" "MLCTN" "\xC4" "SK1", "D64" },
+        { "COMMODORE 64 DEMO COLLECTION DISK 2.D64", "CMDR64" "\xC4" "MLCTN" "\xC4" "SK2", "D64" },
+        { "BCDFGHJKLMNPQRSTVWXZ1.SEQ", "BCFGHKLMPQRTVWZ1", "SEQ" },
+        { "BCDFGHJKLMNPQRSTVWXZ2.SEQ", "BCFGHKLMPQRTVWZ2", "SEQ" },
+        { "AVERYLONGNAMEFORAGAME.D81", "AVRYLONGNMFORGAM", "D81" },
+    };
+    const int count = sizeof(files) / sizeof(files[0]);
+    for (int i = 0; i < count; i++) { // every file holds its own number
+        uint8_t content[4] = { 'F', 'I', 'L', (uint8_t)('0' + i) };
+        s11_host_file(fm, path, files[i].host, NULL, 0, content, sizeof(content));
+    }
+    uint8_t list[4096];
+    int n = read_directory_stream(testname, dr, "$", list, sizeof(list));
+    REQUIRE(s11_listed_type(list, n, "THE LAST NINJA R", "PRG")); // cut with the mode off
+    REQUIRE(!s11_listed_type(list, n, files[0].name, "PRG"));
+
+    cfg->set_value(0x57, 1);
+    dr->effectuate_settings();
+    n = read_directory_stream(testname, dr, "$", list, sizeof(list));
+    char name[64], expected[5] = "FIL0";
+    for (int i = 0; i < count; i++) {
+        REQUIRE(s11_listed_type(list, n, files[i].name, files[i].type));
+        expected[3] = '0' + i;
+        snprintf(name, sizeof(name), "%s,%s", files[i].name, files[i].type);
+        expect_iec_file(testname, dr, 2, name, expected); // a copy
+        if (i < 3) {
+            expect_iec_file(testname, dr, 0, name, expected); // a LOAD, with the type
+            expect_iec_file(testname, dr, 0, files[i].name, expected); // and without
+        }
+    }
+    expect_iec_file(testname, dr, 0, "THE LAST NINJA REMIX PART 3", "FIL2"); // the full name
+    expect_iec_file(testname, dr, 0, "THE LAST*", "FIL0"); // and a pattern on its start
+    n = read_directory_stream(testname, dr, "$:THE LAST*", list, sizeof(list));
+    REQUIRE(s11_listed_type(list, n, files[2].name, "PRG"));
+
+    // A save meets the file that lists under the name, and @ replaces that one.
+    uint8_t back[16];
+    expect_iec_open_status_prefix(testname, dr, 1, files[1].name, "63,");
+    close_file(dr, 1);
+    snprintf(name, sizeof(name), "@:%s", files[1].name);
+    expect_iec_write_ok(testname, dr, 1, name, "NEWER");
+    REQUIRE(s11_read_host_file(fm, path, files[1].host, back, sizeof(back)) == 5);
+    REQUIRE(s11_read_host_file(fm, path, files[0].host, back, sizeof(back)) == 4);
+
+    // A scratch and a rename take the one file.
+    snprintf(name, sizeof(name), "S:%s=PRG\r", files[1].name);
+    expect_command_response(testname, dr, name, "01, FILES SCRATCHED,01,00\r");
+    REQUIRE(s11_read_host_file(fm, path, files[0].host, back, sizeof(back)) == 4);
+    REQUIRE(s11_read_host_file(fm, path, files[1].host, back, sizeof(back)) == -1);
+    REQUIRE(s11_read_host_file(fm, path, files[2].host, back, sizeof(back)) == 4);
+    snprintf(name, sizeof(name), "R:NINJA3,PRG=%s,PRG\r", files[2].name);
+    expect_command_ok(testname, dr, name);
+    REQUIRE(s11_read_host_file(fm, path, "NINJA3.PRG", back, sizeof(back)) == 4);
+    REQUIRE(back[3] == '2');
+
+    // Two names that still come out alike: the first opens, and neither is scratched.
+    static const uint8_t data[] = { 'A' };
+    s11_host_file(fm, path, "THE LONG NAME OF A GAME.PRG", NULL, 0, data, 1);
+    s11_host_file(fm, path, "THE LONG-NAME OF A GAME.PRG", NULL, 0, data, 1);
+    n = read_directory_stream(testname, dr, "$:THE LONG*", list, sizeof(list));
+    char twin[17] = "";
+    for (int i = 32; i + 20 < n; i++) { // behind the header line
+        if (list[i] == '"') {
+            memcpy(twin, list + i + 1, 16);
+            break;
+        }
+    }
+    printf("%s: the twins list as %s\n", testname, twin);
+    expect_iec_file(testname, dr, 0, twin, "A");
+    snprintf(name, sizeof(name), "S:%s=PRG\r", twin);
+    expect_command_response(testname, dr, name, "33,SYNTAX ERROR,00,00\r");
+    snprintf(name, sizeof(name), "S:%s\r", twin);
+    expect_command_response(testname, dr, name, "33,SYNTAX ERROR,00,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG NAME OF A GAME.PRG", back, sizeof(back)) == 1);
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG-NAME OF A GAME.PRG", back, sizeof(back)) == 1);
+
+    // A directory: into it by the name it lists with.
+    REQUIRE(fm->create_dir("/Fat/s11_si116l/GAMES COLLECTION VOLUME 1") == FR_OK);
+    REQUIRE(fm->create_dir("/Fat/s11_si116l/GAMES COLLECTION VOLUME 2") == FR_OK);
+    s11_host_file(fm, "/Fat/s11_si116l/GAMES COLLECTION VOLUME 2", "INSIDE.PRG", NULL, 0, data, 1);
+    n = read_directory_stream(testname, dr, "$:GAMES*=B", list, sizeof(list));
+    char folder[17] = "";
+    for (int i = 32; i + 20 < n; i++) { // the last of the two
+        if ((list[i] == '"') && (list[i + 17] == '"')) {
+            memcpy(folder, list + i + 1, 16);
+            i += 17;
+        }
+    }
+    printf("%s: the last folder lists as %s\n", testname, folder);
+    REQUIRE(folder[15] == '2');
+    snprintf(name, sizeof(name), "CD:%s\r", folder);
+    expect_command_ok(testname, dr, name);
+    expect_iec_file(testname, dr, 0, "INSIDE", "A");
+    n = read_directory_stream(testname, dr, "$", list, sizeof(list));
+    REQUIRE(!memcmp(list + 8, folder, 16)); // the header has the same name
+
+    s11_partition(fm, dr, "si116l");
+    cfg->set_value(0x57, 0);
+    dr->effectuate_settings();
 }
 
 // SI-021: a command, and the name of a file opened on a data channel, can be longer
@@ -7612,6 +7726,7 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI107-SettingModes",      s11_si107_setting_modes },
     { "Suite11-SI116-IDE64Mode",         s11_si116_ide64_mode },
     { "Suite11-SI116a-IDE64Types",       s11_si116a_ide64_types },
+    { "Suite11-SI116a-LongNames",        s11_si116a_long_names },
     { "Suite11-LoadPartitionsReplaces",  s11_load_partitions_replaces },
     { "Suite11-PartitionFileContents",   s11_partition_file_contents },
     { "Suite11-SI021-LongNames",         s11_si021_long_names },

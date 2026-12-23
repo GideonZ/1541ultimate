@@ -171,7 +171,7 @@ through the ATN acknowledge logic, so its wait for DATA low ends and it sees ATN
   such a type. IDEDOS's file manager (`man.asm`) sends the type it read from the listing: a copy
   opens `NAME,D64`, a delete sends `S:NAME=D64` and a rename `R:NEW,D64=OLD,D64`, also for a
   `PRG`. It leaves the types out only for a drive whose `UI` message names a 1541, 1570, 1571 or
-  1581. See SI-116a in `softiec_compatibility_spec.md`.
+  1581. Names over 16 characters are shortened as `ideservd` does it. See SI-116a in `softiec_compatibility_spec.md`.
 
 With the mode off nothing changes: M-R answers zeros, so IDEDOS never starts its speeder.
 
