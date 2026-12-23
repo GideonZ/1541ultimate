@@ -48,7 +48,7 @@ void isr_write_reg(uint32_t addr, uint32_t value)
     }
 }
 
-uint32_t uart_hal_get_intsts_mask(uart_hal_context_t *hal) { return pending | (raw_only & enabled); }
+uint32_t uart_hal_get_intsts_mask(uart_hal_context_t *hal) { return (pending | raw_only) & enabled; }
 uint32_t uart_hal_get_intraw_mask(uart_hal_context_t *hal) { return pending | raw_only; }
 void uart_hal_disable_intr_mask(uart_hal_context_t *hal, uint32_t mask) { enabled &= ~mask; }
 void uart_hal_ena_intr_mask(uart_hal_context_t *hal, uint32_t mask)
@@ -97,7 +97,7 @@ void isr_interrupt(const uint8_t *bytes, int n, uint32_t extra)
     memcpy(fifo + left, bytes, (size_t)n);
     fifo_n = left + n;
     fifo_at = 0;
-    pending = (n ? UART_INTR_RXFIFO_FULL : 0) | extra;
+    pending |= (n ? UART_INTR_RXFIFO_FULL : 0) | extra;
     my_uart_intr_handler(&uart_obj);
 }
 
@@ -176,7 +176,7 @@ int isr_received(int *size, int *dropped, int keep)
     *size = b->size;
     *dropped = b->dropped;
     if (!keep) {
-        cmd_buffer_free(&ctx, b); // the dispatcher is done with it
+        my_uart_free_buffer(UART_NUM_1, b); // the dispatcher is done with it
     }
     return 1;
 }
@@ -193,4 +193,32 @@ int isr_tx_settle(int max_rounds)
         }
     }
     return max_rounds;
+}
+
+int isr_rx_left(void) { return fifo_n - fifo_at; }
+int isr_rx_enabled(void) { return (enabled & (UART_INTR_RXFIFO_FULL | UART_INTR_RXFIFO_TOUT)) != 0; }
+void isr_clear_rx_status(void)
+{
+    pending &= ~(UART_INTR_RXFIFO_FULL | UART_INTR_RXFIFO_TOUT);
+}
+
+int isr_reply_received(void)
+{
+    command_buf_t *b;
+    if (cmd_buffer_received(&ctx, &b, 0) != pdTRUE) {
+        return 0;
+    }
+    return my_uart_transmit_packet(UART_NUM_1, b) == pdTRUE;
+}
+
+int isr_read_received(uint8_t *data, int capacity)
+{
+    command_buf_t *b;
+    if (cmd_buffer_received(&ctx, &b, 0) != pdTRUE) {
+        return -1;
+    }
+    int size = b->size;
+    memcpy(data, b->data, (size_t)(size < capacity ? size : capacity));
+    my_uart_free_buffer(UART_NUM_1, b);
+    return size;
 }

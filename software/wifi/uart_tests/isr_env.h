@@ -55,6 +55,7 @@ uint16_t uart_hal_get_txfifo_len(uart_hal_context_t *hal);
 uint32_t uart_hal_get_rxfifo_len(uart_hal_context_t *hal);
 void uart_hal_rxfifo_rst(uart_hal_context_t *hal);
 UBaseType_t uxQueueMessagesWaitingFromISR(QueueHandle_t q);
+BaseType_t my_uart_free_buffer(uint8_t uart_num, command_buf_t *buf);
 #define UART_DEBUG_TX 0
 
 #endif /* ISR_ENV_H_ */

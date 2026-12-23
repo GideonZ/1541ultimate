@@ -24,8 +24,9 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.16"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.17"
 #define IDENT_MAJOR   1
+// 1.17: preserve UART reception and retry WiFi transmission during short radio stalls.
 // 1.16: the module sends the frames it has queued into the UART's TX FIFO itself, as many as fit, instead
 // of one per TX interrupt, so that replies queued together do not wait for the next frame to be sent.
 // 1.15: a bytes-lost overflow of the UART RX FIFO throws away the frame it hit and skips to the next frame
@@ -46,7 +47,7 @@ void send_keepalive();
 // Disconnected forever. The Ultimate's updater only reflashes the module
 // when this differs from what the module reports, so a module change that
 // does not bump it is silently never installed.
-#define IDENT_MINOR   16
+#define IDENT_MINOR   17
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072
 
