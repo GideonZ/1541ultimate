@@ -338,10 +338,6 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
     }
 
     int len = strlen(dest_host);
-    if (!len) {
-        return SSRET_INVALID_PARAMETER;
-    }
-
     char *behind_colon = NULL;
     for(int i=0;i<len;i++) {
         if (dest_host[i] == ':') {
@@ -349,6 +345,9 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
             dest_host[i] = 0;
             break;
         }
+    }
+    if (!*dest_host) {
+        return SSRET_INVALID_PARAMETER;
     }
 
     int error;
