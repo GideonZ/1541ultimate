@@ -17,6 +17,7 @@ import io
 import os
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -211,6 +212,21 @@ def repeated_packets() -> None:
         sb.expect((len(sink.log), sink.repeated) == (kept, 3 - kept), f"{interface}: {sink.log}, {sink.repeated}")
 
 
+def two_restarts() -> None:
+    """Two changes of the standard at once start the Wi-Fi video twice, and the first may send packet 0 only.
+    The frame number, which may have a high byte, does not make the second packet 0 a repeat of the first."""
+    for frame in (5, 0x305):
+        rig = sb.Rig(SimpleNamespace(now=lambda: 1.0))
+        running = sb.Running(sb.VIDEO, sb.WIFI, "192.0.2.1:11000")
+        sink = rig.sinks["test"] = sb.Sink(running.ip, sb.WIFI)
+        rig.sink_of = lambda _: sink
+        rig.restarted.add(running.key)
+        for at, (number, shown) in enumerate(((7, frame - 1), (0, frame), (0, frame + 1), (1, frame + 1), (2, frame + 2))):
+            sink.feed(struct.pack("<HH", number, shown) + bytes(12), at / 100)
+        kept = rig.check_numbers(running, 0.0, fresh=False)
+        sb.expect([sb.number_of(d) for d in kept] == [0, 1, 2], f"frame {frame}: {len(kept)} packets kept")
+
+
 def device_bench_parts() -> None:
     """What DeviceBench itself does, which the stand-in replaces."""
     def bench_with(code: int, body: bytes):
@@ -280,6 +296,7 @@ def main() -> int:
             with check("settings are read and receivers bound as they have to be"):
                 device_bench_parts()
                 repeated_packets()
+                two_restarts()
             if deep:
                 with check("what the deep level and the quick core suite find"):
                     for label, suites, level in (("deep", [d[1] for d in defects], "deep"),

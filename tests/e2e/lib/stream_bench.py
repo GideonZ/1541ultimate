@@ -453,13 +453,15 @@ class DeviceBench(Bench):
                 browser.press("ESC" if cancel else "ENTER")
 
     def menu_offers(self, transport: str = "overlay") -> dict[tuple[str, str], str]:
-        with self._streams_menu(transport, "Streams") as (_, choices):
+        with self._streams_menu(transport, "Streams") as (browser, choices):
             offers = {}
             for stream, interface in FOUR:
                 label = menu_label(stream, interface)
                 for choice in choices:
                     if choice.endswith(label):
                         offers[stream, interface] = "start" if choice.strip() == label else "stop"
+            for _ in ("Streams", "tasks"):      # a menu that closes under them would open again with them
+                browser.press("ESC")
             return offers
 
     @contextlib.contextmanager
@@ -797,8 +799,9 @@ class Rig:
         data = [d for _, d in timed]
         if fresh and running.interface == WIFI:
             numbers = [number_of(d) for d in data]
+            half = [running.stream == AUDIO and d[3] for d in data]     # the second packet of a divided block
             starts = [i for i, n in enumerate(numbers) if n <= LOSS_FLOOR
-                      and (i == 0 or numbers[i - 1] > n or (numbers[i - 1] == n and not data[i][3]))]
+                      and (i == 0 or numbers[i - 1] > n or (numbers[i - 1] == n and not half[i]))]
             expect(starts, f"{NAMES[key]}: no packet 0 after the start, so the stream did not start again")
             data = data[starts[-1]:]
         elif fresh:
