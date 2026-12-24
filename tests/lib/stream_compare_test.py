@@ -51,15 +51,15 @@ def frame_picture(number: int) -> bytes:
     return bytes(pixels)
 
 
-def wired_video(numbers, renumber: int | None = None) -> list[bytes]:
+def wired_video(numbers, renumber: int | None = None, lines: int = 240) -> list[bytes]:
     """The wired packets of the pictures of `numbers`, as frame `renumber` when that is given."""
     packets = []
     for number in numbers:
-        pixels = frame_picture(number)
-        for line in range(0, 240, 4):
+        pixels = frame_picture(number) + bytes(384 * (lines - 240))
+        for line in range(0, lines, 4):
             packed = bytes(a | b << 4 for a, b in zip(pixels[line * 384:(line + 4) * 384:2],
                                                      pixels[line * 384 + 1:(line + 4) * 384:2], strict=True))
-            packets.append(struct.pack("<HHHHBBH", len(packets), number if renumber is None else renumber, line | (0x8000 if line == 236 else 0),
+            packets.append(struct.pack("<HHHHBBH", len(packets), number if renumber is None else renumber, line | (0x8000 if line == lines - 4 else 0),
                                        384, 4, 4, 0) + packed)
     return packets
 
@@ -90,6 +90,22 @@ def case_video() -> None:
     found(sc.compare_video(wired, []), "nothing was compared")
     found(sc.compare_video([], wifi_video((11,))), "nothing was compared")
     found(sc.compare_video(wired_video((100,)), wifi_video((11,))), "1 wrong of 1 compared")
+
+
+def case_video_cut_by_the_stop() -> None:
+    """A stop cuts the picture under way after any line. Cut at 240 lines, it looks like a whole one of NTSC."""
+    wired = wired_video(range(10, 24), lines=272)
+    for cut in (23, 13):
+        wifi: list[bytes] = []
+        for number in range(11, 24):
+            wifi += se.picture_packets(coded(frame_picture(number) + bytes(384 * 32)), number, len(wifi),
+                                       240 if number == cut else 272)
+        result = sc.compare_video(wired, wifi)
+        if cut == 13:
+            found(result, "frame 13: 240 lines, wired 272")
+        else:
+            result.check()
+            expect((result.compared, result.incomplete, result.received) == (12, 1, 13), f"{result}")
 
 
 def case_video_unreadable() -> None:
@@ -258,6 +274,7 @@ def case_audio_nothing() -> None:
 
 CASES = (
     ("pictures: equal ones pass, one wrong pixel is found, nothing compared fails", case_video),
+    ("the last picture of a stream, cut by its stop", case_video_cut_by_the_stop),
     ("pictures: a malformed packet fails, and so does comparing fewer than 90% of them", case_video_unreadable),
     ("stereo sound: equal samples pass, one wrong sample is found", case_audio_stereo),
     ("mono sound: the mean passes; a wrong mean or too wide a mono block is found", case_audio_mono),

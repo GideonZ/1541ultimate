@@ -90,6 +90,10 @@ def compare_video(wired: list[bytes], wifi: list[bytes]) -> Comparison:
     references = {frame.number: frame for frame in pictures(wired, result, "wired")[0]}
     received, result.incomplete = pictures(wifi, result, "Wi-Fi")
     result.received = len(received) + result.incomplete
+    # The stop of the stream cuts its last picture after any line, also after 240, the height of NTSC.
+    if len(received) > 1 and received[-1].height < received[-2].height:
+        received.pop()
+        result.incomplete += 1
     sr.decode_frames(received)
     # Each stream counts its frames from a number of its own: the distance is the one most pictures agree on.
     numbers: dict[bytes, list[int]] = {}
