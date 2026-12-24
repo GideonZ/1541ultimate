@@ -19,6 +19,7 @@ generic (
     g_hart_id   : natural := 0;
     g_mult      : boolean := true;
     g_forwarding: boolean := false;
+    g_trng      : boolean := false; -- 'seed' CSR (Zkr)
     g_start_addr: std_logic_vector(31 downto 0) := X"00000000";
     g_version   : std_logic_vector(31 downto 0) := X"475A0001"
 );
@@ -130,7 +131,8 @@ begin
 
     i_decode: entity work.decode
     generic map (
-        g_mult   => g_mult
+        g_mult   => g_mult,
+        g_trng   => g_trng
     )
     port map (
         clock    => clock,
@@ -178,6 +180,7 @@ begin
     i_csr: entity work.csr
     generic map (
         g_hart_id => g_hart_id,
+        g_trng    => g_trng,
         g_version => g_version
     )
     port map (

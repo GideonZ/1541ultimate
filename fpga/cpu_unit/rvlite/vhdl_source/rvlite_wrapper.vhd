@@ -18,6 +18,7 @@ entity rvlite_wrapper is
 generic (
     g_mult          : boolean := true;
     g_forwarding    : boolean := false; -- operand forwarding in the core
+    g_trng          : boolean := false; -- true random number generator; 'seed' CSR (Zkr)
     g_gprf_ram      : string := "auto";
     g_start_addr    : std_logic_vector(31 downto 0) := X"80000000";
     g_bootrom       : boolean := true;
@@ -90,6 +91,7 @@ begin
     generic map (
         g_mult       => g_mult,
         g_forwarding => g_forwarding,
+        g_trng       => g_trng,
         g_gprf_ram   => g_gprf_ram,
         g_start_addr => g_start_addr )
     port map (

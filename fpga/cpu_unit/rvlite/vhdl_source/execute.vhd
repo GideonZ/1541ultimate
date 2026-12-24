@@ -154,6 +154,8 @@ begin
     end process;
 
     exec_o <= exec_r;
-    rdy_o <= rdy_i; -- also with a bubble in writeback: the data port may be busy without a request
+    -- Also wait when there is no valid instruction in writeback: the data cache can be
+    -- busy by itself (invalidation), and does not accept a load or store in that cycle.
+    rdy_o <= rdy_i;
 
 end architecture;
