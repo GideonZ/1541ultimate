@@ -459,6 +459,7 @@ set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/field_engine.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/gprf.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/fetch.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/multiply.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/execute.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/dsram.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/decode_comb.vhd
