@@ -97,7 +97,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         if (cmd->user_interface) cmd->user_interface->popup("Invalid Stream ID", BUTTON_OK);
         return SSRET_INVALID_PARAMETER;
     }
-    stream_config_t *stream = &streams[streamID];
+    // Resolved into a copy, so a start that fails leaves the running stream as it is.
+    stream_config_t next = streams[streamID];
+    stream_config_t *stream = &next;
 
     union {
         uint32_t ipaddr32[3];
@@ -213,7 +215,8 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             return SSRET_NETWORK_RESOLVE_ERROR;
         }
     }
-    stream->enable = 1;
+    next.enable = 1;
+    streams[streamID] = next;
 
     // start stream!
     calculate_udp_headers(streamID);
