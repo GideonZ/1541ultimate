@@ -277,6 +277,12 @@ def sound_divided() -> list[tuple[int, int]]:
     return [(rng.randint(-32767, 32767), rng.randint(-32767, 32767)) for _ in range(SOUND_PAIRS)]
 
 
+def sound_exact() -> list[tuple[int, int]]:
+    """One block of noise whose first packet has exactly 1,424 bytes, the least at which it ends."""
+    rng = random.Random(60)
+    return [(rng.randint(-32767, 32767), rng.randint(-32767, 32767)) for _ in range(SOUND_PAIRS)]
+
+
 def sound_ramp() -> list[tuple[int, int]]:
     """One block of 48 kHz pairs: both sides fall from 100 to 0 in steps of 5, then silence."""
     return [(max(0, 100 - 5 * (n // 2)),) * 2 for n in range(SOUND_PAIRS)]
@@ -284,4 +290,5 @@ def sound_ramp() -> list[tuple[int, int]]:
 
 # name: (source, channel mode, 24 kHz)
 SOUNDS = {"stereo": (sound_stereo, "auto", False), "mono": (sound_mono, "auto", False),
-          "divided": (sound_divided, "stereo", False), "ramp": (sound_ramp, "auto", False)}
+          "divided": (sound_divided, "stereo", False), "exact": (sound_exact, "stereo", False),
+          "half": (sound_stereo, "stereo", True), "ramp": (sound_ramp, "auto", False)}

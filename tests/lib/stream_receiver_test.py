@@ -162,6 +162,8 @@ def case_sound_vectors():
     divided = vectors("sound")["divided"][1]
     expect(len(divided) == 2 and divided[0][:2] == divided[1][:2] and divided[0][3] == 0 and divided[1][3] > 0,
            "the divided block is not two packets with one number")
+    expect([len(packet) for packet in vectors("sound")["exact"][1]] == [1424, 240],
+           "a packet of exactly 1,424 bytes does not end there")
     prop_sound_vectors()
     with patched(sr, "SOUND_FULL", sr.SOUND_FULL + 1):
         must_fail("a packet that ends one byte later", prop_sound_vectors)
@@ -373,6 +375,15 @@ def case_video_packet_past_the_end():
                f"{stats.malformed} malformed")
         if complete:
             expect(receiver.frames()[0].indices == source, "the picture differs")
+    # The same packet after the last one, while the picture is still open.
+    receiver = sr.VideoReceiver()
+    for packet in [*packets[:2], *packets[3:], stray]:
+        receiver.feed(packet, 0.0)
+    stats = receiver.snapshot()
+    expect(stats.malformed == 1 and receiver.partial_frame().code == b"".join(p[12:] for p in packets[:2]),
+           f"a packet after the last one: {stats.malformed} malformed")
+    receiver.feed(packets[2], 0.0)
+    expect(receiver.frames()[0].code == b"".join(p[12:] for p in packets), "the code holds a packet after the last one")
 
 
 def case_video_rates():
@@ -650,6 +661,15 @@ def case_audio_wifi_divided_and_lost():
     expect(list(receiver.samples) == interleaved(source), "the divided block differs")
 
 
+def case_audio_lost_and_limits():
+    """A half block that is lost after a longer gap, and a gap longer than the samples that are kept."""
+    packets = se.encode_sound(se.sound_divided() * 6, "stereo")
+    receiver = sr.AudioReceiver("wifi", keep_samples=500)
+    stats = feed_all(receiver, [packets[0], packets[1], packets[8], packets[10]])
+    expect((stats.sequence.missing, stats.sequence.largest_gap) == (4, 3), f"{stats.sequence}")
+    expect(len(receiver.samples) == 2 * 500, f"{len(receiver.samples) // 2} pairs kept of 500")
+
+
 def case_audio_block_numbers():
     """The rule of the document for a block number: next or a gap, late, or a stream that starts afresh."""
     packet = silent_block(0, half=False)[2:]
@@ -681,13 +701,19 @@ def case_audio_unknown_format():
     expect(stats.unknown_format == 1 and stats.malformed == 0 and stats.sequence.missing == 0, f"{stats}")
     expect(list(receiver.samples[768:1536]) == [0] * 768 and len(receiver.samples) == 2304,
            "a packet of an unknown format is not one block of silence")
+    # Nothing but the number and the format of such a packet is known: rate and block length stay.
+    packets = se.encode_sound(se.sound_stereo() * 2, "stereo", half=True)
+    receiver = sr.AudioReceiver("wifi", keep_samples=10000)
+    feed_all(receiver, [packets[0], packets[1][:2] + bytes([0x30]) + b"\xff" * 5, packets[2]])
+    expect(receiver.rate_hz == 24000 and len(receiver.samples) == 3 * 2 * 192,
+           f"at 24 kHz: {receiver.rate_hz} Hz, {len(receiver.samples) // 2} pairs")
 
 
 def case_audio_malformed_and_wired():
     receiver = sr.AudioReceiver("wifi")
     good, = se.encode_sound(se.sound_mono()[:384])
     bad = (good[:-2], good + b"\0", good[:2] + bytes([good[2] | 2]) + good[3:], good[:3] + b"\xc0" + good[4:],
-           b"\x00", good[:4], bytes(1441))
+           b"\x00", good[:4], bytes(1441), se.encode_block([(40000, 40000)] * 384, "mono")[0][0])
     for packet in bad:
         receiver.feed(packet, 0.0)
     expect(receiver.snapshot().malformed == len(bad), f"malformed audio: {receiver.snapshot().errors}")
@@ -980,6 +1006,7 @@ CASES = (
     ("Wi-Fi probe skips only unsupported features or link down", case_wifi_probe_errors),
     ("mono and stereo blocks in turn, at 48 and 24 kHz", case_audio_wifi_modes),
     ("a divided block and lost packets leave silence in their place", case_audio_wifi_divided_and_lost),
+    ("lost halves of divided blocks and the limit of the kept samples", case_audio_lost_and_limits),
     ("block numbers: a gap up to 250 ahead, late up to 16 behind, a fresh start otherwise", case_audio_block_numbers),
     ("a sound packet of an unknown format is a block of silence", case_audio_unknown_format),
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
