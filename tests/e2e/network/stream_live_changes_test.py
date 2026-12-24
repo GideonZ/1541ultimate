@@ -93,6 +93,18 @@ def standards(rig: sb.Rig, level: sb.Level) -> None:
     other = "NTSC" if sb.MODE_FAMILY[original] == "PAL" else "PAL"
     for name in (other, original):
         after(rig, f"the change to {name}", lambda n=name: rig.set_standard(n))
+        picture_rate(rig, name)
+
+
+def picture_rate(rig: sb.Rig, name: str) -> None:
+    """Over Ethernet every frame arrives, so their rate is the mode's: 50 and 60 differ well beyond a tenth."""
+    running = rig.model.get((sb.VIDEO, sb.ETHERNET))
+    mark = rig.mark()
+    rig.bench.sleep(0.5)        # a rate needs a span of time
+    times = [t for t, d in rig.sink_of(running).since(mark) if not sb.sr.is_palette_datagram(d) and d[5] >> 7]
+    rate = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 else 0.0
+    sb.expect(abs(rate - sb.MODE_FPS[name]) <= 0.08 * sb.MODE_FPS[name],
+              f"{rate:.1f} pictures a second over Ethernet in {name}")
 
 
 def panning(rig: sb.Rig, level: sb.Level) -> None:

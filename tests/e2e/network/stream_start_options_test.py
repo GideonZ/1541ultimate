@@ -313,6 +313,8 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
         # A port that is no number gives the default port (resolveDestination, data_streamer.cc).
         forms += [f"{forms[0]}:", f"{forms[0]}:text"] if interface == sb.WIFI else []
         forms += [name, f"{name}:{port}"] if name else []
+        if interface == sb.WIFI and not name:
+            detail("left out: a start to a host name, which needs --receiver-name")
         for form in forms:
             mark = rig.mark()
             code, text = rig.bench.call(stream, command, ip=form)
@@ -335,6 +337,10 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
                 if stream == sb.VIDEO and command == "start":
                     continue        # a wired video start ends the debug stream before it resolves
                 refusal(rig, stream, command, f"ip={ip}", status, text)
+        # The device itself does not answer its own ARP question. MEASURE.
+        for entry in rig.bench.listed():
+            if entry["interface"] == sb.WIFI and entry["stream"] == sb.AUDIO:
+                refusal(rig, sb.AUDIO, "start_wifi", f"ip={entry['source_ip']}", 404, "Network Host Resolve Error")
         for stream in (sb.VIDEO, sb.AUDIO):
             for command in ("start", "start_wifi") if rig.wifi else ("start",):
                 refusal(rig, stream, command, "", 400, f"Function {command} requires parameter ip")
