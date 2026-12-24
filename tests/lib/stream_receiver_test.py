@@ -316,6 +316,36 @@ def case_video_early_end():
            and stats.frames_partial == 0 and dict(stats.heights) == {272: 1, 240: 1}, f"{stats}")
 
 
+def case_video_ended_before_its_second_line():
+    bars = vectors("picture")["bars"][1]
+    for height in (0, 1):
+        receiver = sr.VideoReceiver()
+        for packet in se.picture_packets(bars, 1, 0, 272):
+            receiver.feed(packet, 0.0)
+        before = bytes(receiver.canvas)
+        for packet in se.picture_packets(se.encode_picture(b""), 2, 1, height):
+            receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect(stats.frames_ended_early == 1 and bytes(receiver.canvas) == before,
+               f"a picture of {height} lines: {stats.frames_ended_early} ended early, the canvas changed")
+
+
+def case_video_packet_past_the_end():
+    source = noise_picture()
+    packets = se.picture_packets(se.encode_picture(source), 5)
+    stray = packets[1][:4] + struct.pack("<H", len(packets) + 2) + packets[1][6:]
+    for label, sent, complete in (("with a packet missing", packets[:2] + packets[3:], 0), ("whole", packets, 1)):
+        receiver = sr.VideoReceiver()
+        for packet in [stray, *sent]:
+            receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect((stats.frames_complete, stats.malformed) == (complete, 1),
+               f"a picture {label} after a packet past its end: {stats.frames_complete} complete, "
+               f"{stats.malformed} malformed")
+        if complete:
+            expect(receiver.frames()[0].indices == source, "the picture differs")
+
+
 def case_video_rates():
     def run(step, interval_s, count, start=0):
         receiver = sr.VideoReceiver()
@@ -881,6 +911,8 @@ CASES = (
     ("video frames assemble in PAL and NTSC and are decoded when read", case_video_frames_and_lines),
     ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
+    ("a picture that ended before its second line leaves the canvas", case_video_ended_before_its_second_line),
+    ("a packet past the end of a picture is malformed and completes nothing", case_video_packet_past_the_end),
     ("frame rate from arrival times and frame numbers", case_video_rates),
     ("malformed video packets are counted, not raised", case_video_malformed_is_counted),
     ("a picture that the device ended early is counted apart", case_video_early_end),

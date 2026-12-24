@@ -378,6 +378,7 @@ e2e:
   stream-list                       .      .      x      x      x
   stream-receiver                   x      x      x      x      x
   stream-routing                    .      .      x      x      x
+  stream-suites                     x      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
   telnet-drain                      .      x      x      x      x
@@ -437,8 +438,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           18     40    111    136    136
-  suite runs                       18     40    111    272    408
+  suites                           19     41    112    137    137
+  suite runs                       19     41    112    274    411
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
@@ -491,7 +492,8 @@ A frame that the device ended early is counted apart from malformed
 packets and is reported by the acceptance and soak runs. `stream-receiver` runs without a device and checks the receiver library in
 `tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants;
 it also decodes the examples of `doc/stream_formats.md`. `stream-compare` runs without a device and checks that the comparison of
-`wifi-stream-equal` finds one wrong pixel or sample planted in synthetic recordings. The vectors of the two Wi-Fi formats are in
+`wifi-stream-equal` finds one wrong pixel or sample planted in synthetic recordings. `stream-suites` runs without a device
+and checks the menu entries, keys and settings restore of `stream-routing` and `wifi-stream-menu` against fakes. The vectors of the two Wi-Fi formats are in
 `tests/lib/stream_vectors.txt`.
 
 Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of

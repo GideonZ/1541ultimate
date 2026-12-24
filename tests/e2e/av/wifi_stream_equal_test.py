@@ -2,7 +2,7 @@
 """E2E: Wi-Fi carries the pictures and the sound of the wired stream.
 
 Both interfaces stream at the same time and what arrived is compared afterwards: every Wi-Fi picture
-has to equal the wired picture of the same frame, and every Wi-Fi sample has to follow from the wired
+has to equal the wired picture of the same frame, at least 90% of them have to be compared, and every Wi-Fi sample has to follow from the wired
 samples of the same moment, in each channel mode at each sample rate.
 
     ./run-tests --suite wifi-stream-equal u64
@@ -73,7 +73,7 @@ def pictures(api: UltimateApi, address: str, standard: str) -> None:
             show()
             result = sc.compare_video(*both(run, api, "video", VIDEO_SECONDS))
             result.check()
-            detail(f"{result.compared} of {result.received} pictures equal, frame numbers {result.offset} apart")
+            detail(f"{result}, all equal, frame numbers {result.offset} apart")
 
 
 def sound(api: UltimateApi, address: str, standard: str) -> None:
