@@ -235,6 +235,9 @@ architecture rtl of u2p_riscv_lattice is
     signal mem_inhibit_2x   : std_logic;
     signal cpu_mem_req      : t_mem_req_32;
     signal cpu_mem_resp     : t_mem_resp_32;
+    signal logic_mem_req    : t_mem_req_32;
+    signal logic_mem_resp   : t_mem_resp_32;
+    signal mem_reqs_inhibit : std_logic;
     signal mem_req          : t_mem_req_32;
     signal mem_resp         : t_mem_resp_32;
     signal mem_req_2x       : t_mem_req_32;
@@ -394,7 +397,13 @@ begin
     
     i_riscv: entity work.rvlite_wrapper
     generic map (
-        g_mult      => false
+        g_mult           => false,
+        g_line_icache    => true,
+        g_dcache         => true,
+        g_forwarding     => true,
+        g_field_engine   => true,
+        g_fe_word        => 16,
+        g_fe_stride_bits => 5
     )
     port map (
         clock       => sys_clock,
@@ -404,7 +413,9 @@ begin
         io_resp     => io_resp_riscv,
         io_busy     => open,
         mem_req     => cpu_mem_req,
-        mem_resp    => cpu_mem_resp
+        mem_resp    => cpu_mem_resp,
+        snoop_req   => mem_req,
+        snoop_resp  => mem_resp
     );
 
     i_u2p_io_split: entity work.io_bus_splitter
@@ -472,6 +483,21 @@ begin
         resps(0)   => io_resp_mixer,
         resps(1)   => io_resp_debug
     );
+
+    i_mem_arb: entity work.mem_bus_arbiter_pri_32
+    generic map (
+        g_registered => false,
+        g_ports      => 2 )
+    port map (
+        clock        => sys_clock,
+        reset        => sys_reset,
+        inhibit      => mem_reqs_inhibit, -- a pending cart access goes first
+        reqs(0)      => logic_mem_req,
+        reqs(1)      => cpu_mem_req,
+        resps(0)     => logic_mem_resp,
+        resps(1)     => cpu_mem_resp,
+        req          => mem_req,
+        resp         => mem_resp );
 
     i_double_freq_bridge: entity work.memreq_halfrate2
     port map(
@@ -627,8 +653,6 @@ begin
     
         ext_io_req  => io_req,
         ext_io_resp => io_resp,
-        ext_mem_req => cpu_mem_req,
-        ext_mem_resp=> cpu_mem_resp,
         cpu_irq     => io_irq,
         
         -- slot side
@@ -666,8 +690,9 @@ begin
                 
         -- local bus side
         mem_refr_inhibit => mem_inhibit_1x,
-        mem_req     => mem_req,
-        mem_resp    => mem_resp,
+        mem_reqs_inhibit => mem_reqs_inhibit,
+        mem_req     => logic_mem_req,
+        mem_resp    => logic_mem_resp,
                  
         -- Audio outputs
         audio_speaker   => audio_speaker,

@@ -608,6 +608,18 @@
         <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/icache.vhd" type="VHDL" type_short="VHDL">
             <Options/>
         </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/line_icache.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/line_dcache.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/mem_write_snoop.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/field_engine.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
         <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/rvlite_wrapper.vhd" type="VHDL" type_short="VHDL">
             <Options/>
         </Source>

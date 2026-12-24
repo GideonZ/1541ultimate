@@ -165,6 +165,10 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/alu_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/dsram.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/icache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/line_icache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/line_dcache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/mem_write_snoop.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/field_engine.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/fetch.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode_comb.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode.vhd \

@@ -17,10 +17,22 @@ library work;
 entity rvlite_wrapper is
 generic (
     g_mult          : boolean := true;
+    g_forwarding    : boolean := false; -- operand forwarding in the core
     g_gprf_ram      : string := "auto";
     g_start_addr    : std_logic_vector(31 downto 0) := X"80000000";
     g_bootrom       : boolean := true;
     g_icache        : boolean := true;
+    g_line_icache   : boolean := false; -- use line_icache instead of icache (g_icache is then ignored)
+    g_icache_size   : natural := 11;    -- line_icache: 2**n bytes
+    g_icache_line   : natural := 5;     -- line_icache: 2**n bytes per line
+    g_dcache        : boolean := false; -- line_dcache between core and data bus_converter
+    g_dcache_size   : natural := 11;    -- line_dcache: 2**n bytes
+    g_dcache_line   : natural := 5;     -- line_dcache: 2**n bytes per line
+    g_dcache_early  : boolean := false; -- line_dcache: critical word first and early restart
+    g_dcache_posted : boolean := true;  -- line_dcache: stores to memory do not wait for the memory
+    g_field_engine  : boolean := false; -- field_engine on the data port at 0x2xxxxxxx
+    g_fe_word       : positive := 32;   -- field_engine: word width, 16 or 32
+    g_fe_stride_bits: natural := 4;     -- field_engine: 2**n words per register
     g_tag_i         : std_logic_vector(7 downto 0) := X"20";
     g_tag_d         : std_logic_vector(7 downto 0) := X"21" );
 port (
@@ -34,12 +46,25 @@ port (
     io_busy         : out   std_logic;
     
     mem_req         : out   t_mem_req_32;
-    mem_resp        : in    t_mem_resp_32 );
+    mem_resp        : in    t_mem_resp_32;
+
+    -- memory controller request port, after arbitration: writes by other masters
+    -- invalidate the D-cache (needed when DMA writes cacheable memory)
+    snoop_req       : in    t_mem_req_32  := c_mem_req_32_init;
+    snoop_resp      : in    t_mem_resp_32 := c_mem_resp_32_init );
 
 end entity;
 
 architecture arch of rvlite_wrapper is
 
+    signal cdmem_o     : t_dmem_req;
+    signal cdmem_i     : t_dmem_resp;
+    signal mdmem_o     : t_dmem_req;
+    signal mdmem_i     : t_dmem_resp;
+    signal fe_req      : t_dmem_req;
+    signal fe_resp     : t_dmem_resp;
+    signal fe_sel      : std_logic;
+    signal fe_last     : std_logic;
     signal dmem_o      : t_dmem_req;
     signal dmem_i      : t_dmem_resp;
     signal imem_o      : t_dmem_req;
@@ -49,6 +74,10 @@ architecture arch of rvlite_wrapper is
 
     signal dmem_req    : t_mem_req_32;
     signal dmem_resp   : t_mem_resp_32;
+    signal dfill_req   : t_mem_req_32;
+    signal dfill_resp  : t_mem_resp_32;
+    signal inv_valid   : std_logic;
+    signal inv_addr    : unsigned(25 downto 0);
     signal imem_req    : t_mem_req_32;
     signal imem_resp   : t_mem_resp_32;
 
@@ -60,6 +89,7 @@ begin
     i_core: entity work.core
     generic map (
         g_mult       => g_mult,
+        g_forwarding => g_forwarding,
         g_gprf_ram   => g_gprf_ram,
         g_start_addr => g_start_addr )
     port map (
@@ -68,11 +98,113 @@ begin
         irq       => irq_i,
         imem_req  => cimem_o,
         imem_resp => cimem_i,
-        dmem_req  => dmem_o,
-        dmem_resp => dmem_i
+        dmem_req  => cdmem_o,
+        dmem_resp => cdmem_i
     );
 
-    r_icache: if g_icache generate
+    r_fe: if g_field_engine generate
+        -- Both slaves are ready unless busy with a request of their own, so the
+        -- core may only proceed when both are; data comes from the one last accepted.
+        fe_sel <= '1' when cdmem_o.adr_o(31 downto 28) = X"2" else '0';
+
+        process(cdmem_o, fe_sel)
+        begin
+            fe_req  <= cdmem_o;
+            mdmem_o <= cdmem_o;
+            fe_req.ena_o  <= cdmem_o.ena_o and fe_sel;
+            mdmem_o.ena_o <= cdmem_o.ena_o and not fe_sel;
+        end process;
+
+        cdmem_i.ena_i <= fe_resp.ena_i and mdmem_i.ena_i;
+        cdmem_i.dat_i <= fe_resp.dat_i when fe_last = '1' else mdmem_i.dat_i;
+
+        process(clock)
+        begin
+            if rising_edge(clock) then
+                if cdmem_o.ena_o = '1' and fe_resp.ena_i = '1' and mdmem_i.ena_i = '1' then
+                    fe_last <= fe_sel;
+                end if;
+                if reset = '1' then
+                    fe_last <= '0';
+                end if;
+            end if;
+        end process;
+
+        i_fe: entity work.field_engine
+        generic map (
+            g_word        => g_fe_word,
+            g_stride_bits => g_fe_stride_bits )
+        port map (
+            clock         => clock,
+            reset         => reset,
+            req           => fe_req,
+            resp          => fe_resp );
+    end generate;
+
+    r_no_fe: if not g_field_engine generate
+        mdmem_o <= cdmem_o;
+        cdmem_i <= mdmem_i;
+    end generate;
+
+    r_dcache: if g_dcache generate
+        i_dcache: entity work.line_dcache
+        generic map (
+            g_size_bits  => g_dcache_size,
+            g_line_bits  => g_dcache_line,
+            g_early_restart => g_dcache_early,
+            g_posted_stores => g_dcache_posted,
+            g_tag        => g_tag_d )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            cpu_req      => mdmem_o,
+            cpu_resp     => mdmem_i,
+            bc_req       => dmem_o,
+            bc_resp      => dmem_i,
+            mem_req      => dfill_req,
+            mem_resp     => dfill_resp,
+            inv_valid    => inv_valid,
+            inv_addr     => inv_addr );
+
+        i_snoop: entity work.mem_write_snoop
+        generic map (
+            g_own_tag    => g_tag_d )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            req          => snoop_req,
+            resp         => snoop_resp,
+            inv_valid    => inv_valid,
+            inv_addr     => inv_addr );
+    end generate;
+
+    r_no_dcache: if not g_dcache generate
+        dmem_o    <= mdmem_o;
+        mdmem_i   <= dmem_i;
+        dfill_req <= c_mem_req_32_init;
+    end generate;
+
+    r_line_icache: if g_line_icache generate
+        i_cache: entity work.line_icache
+        generic map (
+            g_size_bits  => g_icache_size,
+            g_line_bits  => g_icache_line,
+            g_tag        => g_tag_i,
+            g_bootrom    => g_bootrom,
+            g_bootaddr   => g_start_addr(31 downto 16) )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            cpu_req      => cimem_o,
+            cpu_resp     => cimem_i,
+            mem_req      => imem_req,
+            mem_resp     => imem_resp,
+            mem_req_64   => open,
+            bram_req     => ibram_req,
+            bram_resp    => ibram_resp );
+    end generate;
+
+    r_icache: if g_icache and not g_line_icache generate
         i_cache: entity work.icache
         port map (
             clock  => clock,
@@ -87,7 +219,7 @@ begin
             mem_i  => imem_i );
         end generate;
       
-    r_no_icache: if not g_icache generate
+    r_no_icache: if not g_icache and not g_line_icache generate
         imem_o.adr_o <= cimem_o.adr_o;
         imem_o.ena_o <= cimem_o.ena_o;
         imem_o.sel_o <= X"F";
@@ -98,24 +230,26 @@ begin
         cimem_i.ena_i <= imem_i.ena_i;
     end generate;
 
-    i_imem: entity work.bus_converter
-    generic map (
-        g_tag        => g_tag_i,
-        g_bootrom    => g_bootrom,
-        g_bootaddr   => g_start_addr(31 downto 16), 
-        g_support_io => false )
-    port map (
-        clock        => clock,
-        reset        => reset,
-        dmem_req     => imem_o,
-        dmem_resp    => imem_i,
-        mem_req      => imem_req,
-        mem_resp     => imem_resp,
-        bram_req     => ibram_req,
-        bram_resp    => ibram_resp,
-        io_req       => open,
-        io_resp      => c_io_resp_init );
-    
+    r_imem: if not g_line_icache generate
+        i_imem: entity work.bus_converter
+        generic map (
+            g_tag        => g_tag_i,
+            g_bootrom    => g_bootrom,
+            g_bootaddr   => g_start_addr(31 downto 16),
+            g_support_io => false )
+        port map (
+            clock        => clock,
+            reset        => reset,
+            dmem_req     => imem_o,
+            dmem_resp    => imem_i,
+            mem_req      => imem_req,
+            mem_resp     => imem_resp,
+            bram_req     => ibram_req,
+            bram_resp    => ibram_resp,
+            io_req       => open,
+            io_resp      => c_io_resp_init );
+    end generate;
+
     i_dmem: entity work.bus_converter
     generic map (
         g_tag        => g_tag_d,
@@ -139,14 +273,16 @@ begin
     i_arb: entity work.mem_bus_arbiter_pri_32
     generic map (
         g_registered => false,
-        g_ports      => 2 )
+        g_ports      => 3 )
     port map (
         clock        => clock,
         reset        => reset,
         reqs(0)      => dmem_req,
-        reqs(1)      => imem_req,
+        reqs(1)      => dfill_req,
+        reqs(2)      => imem_req,
         resps(0)     => dmem_resp,
-        resps(1)     => imem_resp,
+        resps(1)     => dfill_resp,
+        resps(2)     => imem_resp,
         req          => mem_req,
         resp         => mem_resp );
     

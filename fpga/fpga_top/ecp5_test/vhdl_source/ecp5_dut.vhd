@@ -454,6 +454,7 @@ begin
 
     i_basic_io: entity work.basic_io
         generic map (
+            g_bootfpga    => false,
             g_version     => X"77",
             g_numerator   => 8,
             g_denominator => 25,
