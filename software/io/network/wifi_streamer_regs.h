@@ -13,10 +13,11 @@
 
 #define WSTR_CONTROL                0x80
 #define  WSTR_CTRL_VIDEO_ON         0x01
-#define  WSTR_CTRL_PACKBITS         0x02  // applies from the next frame
 #define  WSTR_CTRL_AUDIO_ON         0x04
-#define  WSTR_CTRL_HALF_RATE        0x08  // 24 kHz; applies from the next start of audio
-#define  WSTR_CTRL_MULAW            0x10  // G.711; applies from the next start of audio
+#define  WSTR_CTRL_MONO             0x08  // neither mono nor stereo: chosen for every block
+#define  WSTR_CTRL_STEREO           0x10  // both set: mono
+#define  WSTR_CTRL_HALF_RATE        0x20  // 24 kHz
+// Mode, rate and tolerance apply from the next start of audio.
 
 #define WSTR_INTERVAL               0x81  // take at most one frame in N; 1 after reset
 #define WSTR_SHOT                   0x82  // write 1 to grab a screenshot; reads 1 until done
@@ -25,12 +26,16 @@
 #define  WSTR_STAT_SHORT            0x02  // a grab ended early
 #define  WSTR_STAT_NTSC             0x04
 #define  WSTR_STAT_AUDIO_BUSY       0x08  // audio on, or audio packets still queued
-#define WSTR_STREAM_BUFFER          0x84  // 4 bytes: address of the stream frame buffer
+#define WSTR_STREAM_BUFFER          0x84  // 4 bytes: address of the ring of the video stream
 #define WSTR_SHOT_BUFFER            0x88  // 4 bytes: address of the screenshot buffer
 #define WSTR_SHOT_LINES             0x8C  // 2 bytes: lines of the last screenshot
 #define WSTR_FRAMES_SENT            0x8E  // 8 bits, wraps
 #define WSTR_AUDIO_DROPPED          0x8F  // 8 bits, wraps
-#define WSTR_PAUSE                  0x90  // 0..7: line left free after each video packet, in halves of its time
+#define WSTR_AUDIO_TOLERANCE        0x91  // largest difference of left and right that auto sends as mono
+#define  WSTR_TOLERANCE_DEFAULT     4
+
+#define WSTR_RING_SIZE              0x40000  // 256 KB
+#define WSTR_RING_ALIGN             0x10000
 
 #define WSTR_LINE_BYTES             192   // 384 pixels, two per byte, left pixel in the low nibble
 #define WSTR_LINES_PAL              272

@@ -51,9 +51,16 @@ static void __attribute__((constructor(101))) stop_wifi_stream_early()
 #define CFG_STREAM_DEST2    0xD2
 #define CFG_STREAM_DEST3    0xD3
 #define CFG_STREAM_BUSMODE  0xD4
+#define CFG_WIFI_DEST0      0xD5
+#define CFG_WIFI_DEST1      0xD6
+#define CFG_WIFI_CHANNELS   0xD7
+#define CFG_WIFI_RATE       0xD8
 
 static const char *modes[] = { "6510 Only", "VIC Only", "6510 & VIC", "1541 Only", "6510 & 1541", "6510 w/IEC", "6510 & VIC w/IEC" };
 static const uint8_t modeBytes[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x09, 0x0B, 0x00 };
+// In the order that stream_wifi_sound_mode() counts them.
+static const char *wifi_channels[] = { "Auto", "Stereo", "Mono" };
+static const char *wifi_rates[] = { "48 kHz", "24 kHz" };
 
 struct t_cfg_definition stream_cfg[] = {
     { CFG_STREAM_DEST0,         CFG_TYPE_STRING, "Stream VIC to",     "%s", NULL,  0, 36, (int)"239.0.1.64:11000" },
@@ -61,6 +68,10 @@ struct t_cfg_definition stream_cfg[] = {
     { CFG_STREAM_DEST2,         CFG_TYPE_STRING, "Stream Debug to",   "%s", NULL,  0, 36, (int)"239.0.1.66:11002" },
     { CFG_STREAM_BUSMODE,       CFG_TYPE_ENUM,   "Debug Stream Mode", "%s", modes, 0, 6,  0 },
     //    { CFG_STREAM_DEST3,         CFG_TYPE_STRING, "Stream IEC to",     "%s", NULL,  0, 36, (int)"239.0.1.67:11003" },
+    { CFG_WIFI_DEST0,           CFG_TYPE_STRING, "WiFi Stream VIC to",     "%s", NULL,          0, 36, (int)"" },
+    { CFG_WIFI_DEST1,           CFG_TYPE_STRING, "WiFi Stream Audio to",   "%s", NULL,          0, 36, (int)"" },
+    { CFG_WIFI_CHANNELS,        CFG_TYPE_ENUM,   "WiFi Audio Channels",    "%s", wifi_channels, 0, 2,  0 },
+    { CFG_WIFI_RATE,            CFG_TYPE_ENUM,   "WiFi Audio Sample Rate", "%s", wifi_rates,    0, 1,  0 },
 
     { CFG_TYPE_END,             CFG_TYPE_END,  "",                             "",   NULL,  0,  0, 0 } };
 
@@ -107,6 +118,11 @@ DataStreamer :: DataStreamer()
             puts("Could not create WiFi stream task");
         }
         NetworkInterface :: state_observer = DataStreamer :: S_network_changed;
+    } else {
+        cfg->disable(CFG_WIFI_DEST0);
+        cfg->disable(CFG_WIFI_DEST1);
+        cfg->disable(CFG_WIFI_CHANNELS);
+        cfg->disable(CFG_WIFI_RATE);
     }
 }
 
@@ -242,7 +258,8 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             my_mac[0], my_mac[1], my_mac[2], my_mac[3], my_mac[4], my_mac[5]);
 */
 
-    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, intf, ip.ipaddr32, false, next);
+    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, CFG_STREAM_DEST0 + streamID, intf,
+                                                     ip.ipaddr32, false, next);
     if (resolved != SSRET_OK) {
         return resolved;
     }
@@ -283,15 +300,17 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 
 // Fills in the destination address, port and hardware address of a stream from the
 // command, resolved through `intf`, whose address, netmask and gateway are in `ip`.
-SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int streamID, NetworkInterface *intf,
+SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int streamID, int setting, NetworkInterface *intf,
                                                       const uint32_t ip[3], bool singleHost, stream_config_t &next)
 {
     char dest_host[40] = {0};
 
-    if ((cmd->path.length() > 0) && (cmd->user_interface == NULL)) { // we were not called from the menu, and a destination name is given in the path.
+    // Not called from the menu, and a destination name is given in the path. A WiFi start
+    // from there never falls back to the saved destination.
+    if ((cmd->user_interface == NULL) && (singleHost || (cmd->path.length() > 0))) {
         strncpy(dest_host, cmd->path.c_str(), 36);
     } else {
-        const char *default_host = cfg->get_string(CFG_STREAM_DEST0 + streamID);
+        const char *default_host = cfg->get_string(setting);
         if (default_host) {
             strncpy(dest_host, default_host, 36);
         }
@@ -299,7 +318,7 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
             if ((cmd->user_interface->string_box("Send to...", dest_host, 36) < 0) || !(*dest_host)){
                 return SSRET_ABORTED_BY_USER;
             }
-            cfg->set_string(CFG_STREAM_DEST0 + streamID, dest_host);
+            cfg->set_string(setting, dest_host);
             cfg->write();
         }
     }
@@ -396,16 +415,38 @@ static SubsysResultCode_e wifi_stream_result(wstr_result_t result)
     }
 }
 
+// The menu does not show the result of an action, so a failed start has to say why.
+static SubsysResultCode_e wifi_start_failed(SubsysCommand *cmd, SubsysResultCode_e result)
+{
+    if (cmd->user_interface) {
+        char text[96];
+        stream_popup_text(SubsysCommand :: error_string(result), text, sizeof(text));
+        cmd->user_interface->popup(text, BUTTON_OK);
+    }
+    return result;
+}
+
+static wstr_channels_t wifi_channel_mode(int mode)
+{
+    return (mode & STREAM_MODE_MONO) ? WSTR_CHANNELS_MONO
+         : (mode & STREAM_MODE_STEREO) ? WSTR_CHANNELS_STEREO : WSTR_CHANNELS_AUTO;
+}
+
 SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int streamID)
 {
     if (!wifiStreamer) {
-        return SSRET_NOT_IMPLEMENTED;
+        return wifi_start_failed(cmd, SSRET_NOT_IMPLEMENTED);
     }
     if (!wifi_task_handle) { // without the task, nothing stops the stream when the link goes down
-        return SSRET_OUT_OF_MEMORY;
+        return wifi_start_failed(cmd, SSRET_OUT_OF_MEMORY);
     }
     if ((streamID != STREAM_ID_VIDEO) && (streamID != STREAM_ID_AUDIO)) {
-        return SSRET_INVALID_PARAMETER;
+        return wifi_start_failed(cmd, SSRET_INVALID_PARAMETER);
+    }
+    // The sound settings belong to the menu; other callers give their options in the mode.
+    int mode = cmd->mode;
+    if (cmd->user_interface && (streamID == STREAM_ID_AUDIO)) {
+        mode |= stream_wifi_sound_mode(cfg->get_value(CFG_WIFI_CHANNELS), cfg->get_value(CFG_WIFI_RATE));
     }
     NetworkInterface *intf = wifiInterface();
     uint32_t ip[3] = { 0, 0, 0 };
@@ -413,14 +454,15 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
         intf->getIpAddr((uint8_t *)ip);
     }
     if (!intf || !intf->is_link_up() || (ip[0] == 0)) {
-        return SSRET_NO_WIFI_LINK;
+        return wifi_start_failed(cmd, SSRET_NO_WIFI_LINK);
     }
 
     stream_config_t next;
     memset(&next, 0, sizeof(next));
-    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, intf, ip, true, next);
+    SubsysResultCode_e resolved = resolveDestination(cmd, streamID, CFG_WIFI_DEST0 + streamID, intf, ip, true, next);
     if (resolved != SSRET_OK) {
-        return resolved;
+        // The other failures have shown their popup, or the user aborted.
+        return (resolved == SSRET_WIFI_SINGLE_HOST) ? wifi_start_failed(cmd, resolved) : resolved;
     }
     next.source_ip = ip[0];
     next.enable = 1;
@@ -435,19 +477,19 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
     wstr_result_t result = stopWifiStream(streamID);
     if (result == WSTR_OK) {
         if (streamID == STREAM_ID_VIDEO) {
-            result = wifiStreamer->start_video(header, stream_mode_interval(cmd->mode), !(cmd->mode & STREAM_MODE_RAW));
+            result = wifiStreamer->start_video(header, stream_mode_interval(mode));
         } else {
-            result = wifiStreamer->start_audio(header, !(cmd->mode & STREAM_MODE_FULL_RATE), (cmd->mode & STREAM_MODE_MULAW) != 0);
+            result = wifiStreamer->start_audio(header, wifi_channel_mode(mode), (mode & STREAM_MODE_HALF_RATE) != 0);
         }
     }
     if (result == WSTR_OK) {
         wifi_stream_t *stream = &wifi_streams[streamID];
         taskENTER_CRITICAL();
         stream->dest = next;
-        stream->mode = cmd->mode;
+        stream->mode = mode;
         memcpy(stream->header, header, WSTR_TEMPLATE_SIZE);
         if (streamID == STREAM_ID_VIDEO) {
-            wifi_palette_requested = (cmd->mode & STREAM_MODE_PALETTE) != 0;
+            wifi_palette_requested = (mode & STREAM_MODE_PALETTE) != 0;
         }
         taskEXIT_CRITICAL();
     }
@@ -457,7 +499,8 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
     if (streamID == STREAM_ID_VIDEO) {
         wakePaletteTask();
     }
-    return wifi_stream_result(result);
+    const SubsysResultCode_e outcome = wifi_stream_result(result);
+    return (outcome == SSRET_OK) ? outcome : wifi_start_failed(cmd, outcome);
 }
 
 // Called with wifi_lock taken.
@@ -535,8 +578,7 @@ void DataStreamer :: wifiTask()
             const wifi_stream_t *video = &wifi_streams[STREAM_ID_VIDEO];
             wstr_result_t result = wifiStreamer->stop_video();
             if (result == WSTR_OK) {
-                result = wifiStreamer->start_video(video->header, stream_mode_interval(video->mode),
-                                                   !(video->mode & STREAM_MODE_RAW));
+                result = wifiStreamer->start_video(video->header, stream_mode_interval(video->mode));
             }
             if (result != WSTR_OK) {
                 printf("WiFi video stream could not restart after a change of the video standard (%d)\n", (int)result);
@@ -582,6 +624,10 @@ void DataStreamer :: create_task_items()
     myActions.stopVic  = new Action("\023 VIC Stream", DataStreamer :: S_stopStream, (int)this, 0);
     myActions.startAud = new Action("  Audio Stream", DataStreamer :: S_startStream, (int)this, 1);
     myActions.stopAud  = new Action("\023 Audio Stream", DataStreamer :: S_stopStream, (int)this, 1);
+    myActions.startWifiVic = new Action("  VIC Stream (WiFi)", DataStreamer :: S_startStream, (int)this, STREAM_ID_VIDEO | STREAM_MODE_WIFI);
+    myActions.stopWifiVic  = new Action("\023 VIC Stream (WiFi)", DataStreamer :: S_stopStream, (int)this, STREAM_ID_VIDEO | STREAM_MODE_WIFI);
+    myActions.startWifiAud = new Action("  Audio Stream (WiFi)", DataStreamer :: S_startStream, (int)this, STREAM_ID_AUDIO | STREAM_MODE_WIFI);
+    myActions.stopWifiAud  = new Action("\023 Audio Stream (WiFi)", DataStreamer :: S_stopStream, (int)this, STREAM_ID_AUDIO | STREAM_MODE_WIFI);
     myActions.startDbg = new Action("  Debug Stream", DataStreamer :: S_startStream, (int)this, 2);
     myActions.stopDbg  = new Action("\023 Debug Stream", DataStreamer :: S_stopStream, (int)this, 2);
 
@@ -589,6 +635,10 @@ void DataStreamer :: create_task_items()
     cat->append(myActions.stopVic);
     cat->append(myActions.startAud);
     cat->append(myActions.stopAud);
+    cat->append(myActions.startWifiVic);
+    cat->append(myActions.stopWifiVic);
+    cat->append(myActions.startWifiAud);
+    cat->append(myActions.stopWifiAud);
     dev->append(myActions.startDbg);
     dev->append(myActions.stopDbg);
 }
@@ -599,6 +649,12 @@ void DataStreamer :: update_task_items(bool writablePath)
     myActions.stopVic->setHidden(streams[0].enable == 0);
     myActions.startAud->setHidden(streams[1].enable != 0);
     myActions.stopAud->setHidden(streams[1].enable == 0);
+    const bool wifiVic = (wifi_streams[STREAM_ID_VIDEO].dest.enable != 0);
+    const bool wifiAud = (wifi_streams[STREAM_ID_AUDIO].dest.enable != 0);
+    myActions.startWifiVic->setHidden(!wifiStreamer || wifiVic);
+    myActions.stopWifiVic->setHidden(!wifiStreamer || !wifiVic);
+    myActions.startWifiAud->setHidden(!wifiStreamer || wifiAud);
+    myActions.stopWifiAud->setHidden(!wifiStreamer || !wifiAud);
     myActions.startDbg->setHidden(streams[2].enable != 0);
     myActions.stopDbg->setHidden(streams[2].enable == 0);
 }

@@ -49,6 +49,10 @@ class DataStreamer : public ObjectWithMenu
         Action *stopVic;
         Action *startAud;
         Action *stopAud;
+        Action *startWifiVic;
+        Action *stopWifiVic;
+        Action *startWifiAud;
+        Action *stopWifiAud;
         Action *startDbg;
         Action *stopDbg;
     } myActions;
@@ -76,7 +80,7 @@ class DataStreamer : public ObjectWithMenu
     static void S_network_changed(void);
     SubsysResultCode_e startStream(SubsysCommand *cmd);
     SubsysResultCode_e stopStream(SubsysCommand *cmd);
-    SubsysResultCode_e resolveDestination(SubsysCommand *cmd, int streamID, NetworkInterface *intf,
+    SubsysResultCode_e resolveDestination(SubsysCommand *cmd, int streamID, int setting, NetworkInterface *intf,
                                           const uint32_t ip[3], bool singleHost, stream_config_t &next);
     SubsysResultCode_e startWifiStream(SubsysCommand *cmd, int streamID);
     wstr_result_t stopWifiStream(int streamID);

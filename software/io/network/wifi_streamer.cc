@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-const uint8_t WifiStreamer::default_pause;
 const int WifiStreamer::release_timeout_ms;
 const int WifiStreamer::shot_timeout_ms;
 const int WifiStreamer::shot_attempts;
@@ -13,7 +12,7 @@ WifiStreamer::WifiStreamer(WifiStreamerHardware *hw) : hw(hw)
 {
     stream_lock = xSemaphoreCreateMutex();
     shot_lock = xSemaphoreCreateMutex();
-    video_buffer = NULL;
+    video_ring = NULL;
     kept_shot_buffer = NULL;
 }
 
@@ -43,17 +42,17 @@ void WifiStreamer::write32(int reg, uint32_t value)
     }
 }
 
-// Called with the video stream off. Waits until the hardware has finished with the stream
-// buffer, then frees it. Without a buffer the wait still matters: after a restart of the
-// CPU, the hardware may still write to the address it was given before.
-bool WifiStreamer::release_video_buffer()
+// Called with the video stream off. Waits until the hardware has finished with the ring,
+// then frees it. Without a ring the wait still matters: after a restart of the CPU, the
+// hardware may still write to the address it was given before.
+bool WifiStreamer::release_video_ring()
 {
     if (!wait_clear(WSTR_STATUS, WSTR_STAT_VIDEO_BUSY, release_timeout_ms)) {
         return false;
     }
-    if (video_buffer) {
-        hw->free_buffer(video_buffer);
-        video_buffer = NULL;
+    if (video_ring) {
+        hw->free_buffer(video_ring);
+        video_ring = NULL;
     }
     return true;
 }
@@ -81,29 +80,25 @@ bool WifiStreamer::init()
     return idle;
 }
 
-wstr_result_t WifiStreamer::start_video(const uint8_t header[WSTR_TEMPLATE_SIZE], int interval, bool packbits)
+wstr_result_t WifiStreamer::start_video(const uint8_t header[WSTR_TEMPLATE_SIZE], int interval)
 {
     wstr_result_t result = WSTR_OK;
     xSemaphoreTake(stream_lock, portMAX_DELAY);
-    uint8_t control = hw->read(WSTR_CONTROL);
+    const uint8_t control = hw->read(WSTR_CONTROL);
     if (control & WSTR_CTRL_VIDEO_ON) {
         result = WSTR_ERR_ACTIVE;
-    } else if (!release_video_buffer()) {
+    } else if (!release_video_ring()) {
         result = WSTR_ERR_BUSY;
-    } else if (!(video_buffer = hw->alloc_buffer())) {
+    } else if (!(video_ring = hw->alloc_ring())) {
         result = WSTR_ERR_NO_MEMORY;
     } else {
         for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {
             hw->write(WSTR_VIDEO_TEMPLATE + i, header[i]);
         }
-        write32(WSTR_STREAM_BUFFER, (uint32_t)(uintptr_t)video_buffer);
+        const uint32_t ring = (uint32_t)(uintptr_t)video_ring;
+        write32(WSTR_STREAM_BUFFER, (ring + WSTR_RING_ALIGN - 1) & ~(uint32_t)(WSTR_RING_ALIGN - 1));
         hw->write(WSTR_INTERVAL, (uint8_t)interval);
-        hw->write(WSTR_PAUSE, default_pause);
         hw->write(WSTR_STATUS, 0); // clears WSTR_STAT_SHORT of earlier grabs
-        control &= ~WSTR_CTRL_PACKBITS;
-        if (packbits) {
-            control |= WSTR_CTRL_PACKBITS;
-        }
         hw->write(WSTR_CONTROL, control | WSTR_CTRL_VIDEO_ON);
     }
     xSemaphoreGive(stream_lock);
@@ -117,14 +112,14 @@ wstr_result_t WifiStreamer::stop_video()
     if (control & WSTR_CTRL_VIDEO_ON) {
         hw->write(WSTR_CONTROL, control & ~WSTR_CTRL_VIDEO_ON);
     }
-    // The hardware ends with a complete frame. A buffer it still holds after the time limit
+    // The hardware ends with a complete frame. A ring it still holds after the time limit
     // stays allocated, and the next start or stop frees it once the hardware lets go.
-    const bool released = release_video_buffer();
+    const bool released = release_video_ring();
     xSemaphoreGive(stream_lock);
     return released ? WSTR_OK : WSTR_ERR_BUSY;
 }
 
-wstr_result_t WifiStreamer::start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE], bool half_rate, bool mulaw)
+wstr_result_t WifiStreamer::start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE], wstr_channels_t channels, bool half_rate)
 {
     wstr_result_t result = WSTR_OK;
     xSemaphoreTake(stream_lock, portMAX_DELAY);
@@ -138,13 +133,16 @@ wstr_result_t WifiStreamer::start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE]
         for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {
             hw->write(WSTR_AUDIO_TEMPLATE + i, header[i]);
         }
-        // The format bits take effect when audio starts, so they go in with the start bit.
-        control &= ~(WSTR_CTRL_HALF_RATE | WSTR_CTRL_MULAW);
+        // The hardware takes tolerance, mode and rate over when audio starts.
+        hw->write(WSTR_AUDIO_TOLERANCE, WSTR_TOLERANCE_DEFAULT);
+        control &= ~(WSTR_CTRL_MONO | WSTR_CTRL_STEREO | WSTR_CTRL_HALF_RATE);
+        if (channels == WSTR_CHANNELS_MONO) {
+            control |= WSTR_CTRL_MONO;
+        } else if (channels == WSTR_CHANNELS_STEREO) {
+            control |= WSTR_CTRL_STEREO;
+        }
         if (half_rate) {
             control |= WSTR_CTRL_HALF_RATE;
-        }
-        if (mulaw) {
-            control |= WSTR_CTRL_MULAW;
         }
         hw->write(WSTR_CONTROL, control | WSTR_CTRL_AUDIO_ON);
     }
