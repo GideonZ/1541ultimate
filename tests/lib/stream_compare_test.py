@@ -113,7 +113,33 @@ def case_video_unreadable() -> None:
     result = compare(early, 1)
     result.check()
     expect((result.compared, result.received, result.incomplete) == (19, 20, 1), f"{result}")
+    compare(early, 2).check()      # 90% compared is enough
     found(compare(early, 3), "17 of 20")
+    result = compare(malformed, 12)
+    expect(result.wrong == 12, f"{result.wrong} of 12 malformed packets counted")
+    # The recording ends inside the last picture.
+    result = sc.compare_video(wired, compare_packets(pictures[:19]) + se.picture_packets(bytes(2000), 99)[:-1])
+    expect((result.compared, result.received, result.incomplete) == (19, 20, 1), f"open at the end: {result}")
+
+
+def compare_packets(pictures: list[list[bytes]]) -> list[bytes]:
+    return [packet for packets in pictures for packet in packets]
+
+
+def case_video_numbering() -> None:
+    """Frame numbers that differ by a fixed distance, and pictures that do not tell the distance."""
+    wired = wired_video(range(10, 30))
+    for distance in (-sc.FRAME_DISTANCE, sc.FRAME_DISTANCE):
+        result = sc.compare_video(wired, wifi_video((20, 21), distance))
+        result.check()
+        expect((result.compared, result.offset) == (2, distance), f"distance {distance}: {result}")
+    still: list[bytes] = []
+    for number in range(10, 30):
+        still += wired_video((3,), number)
+    result = sc.compare_video(still, [p for n in (19, 20) for p in wifi_video((3,), 3 - n)])
+    expect((result.compared, result.offset) == (2, 0), f"a still picture: {result}, distance {result.offset}")
+    taller = se.picture_packets(coded(frame_picture(12) + bytes(384 * 32)), 12)
+    found(sc.compare_video(wired, taller), "frame 12", "272 lines, wired 240")
 
 
 # -------------------------------------------------------------------- audio --
@@ -185,6 +211,36 @@ def case_audio_half_rate() -> None:
         found(recording("stereo", True, lead, spoil=400, spoil_side=1), "block 42 pair 16 right")
 
 
+def case_audio_wrong_stream() -> None:
+    """A stream that is not the one asked for, and a wired recording that does not cover the Wi-Fi one."""
+    source = noise(2000)
+    wired = wired_audio(source)
+    stereo = se.encode_sound(source[:768], "stereo")
+    found(sc.compare_audio(wired, stereo, "mono"), "stereo in a mono stream")
+    found(sc.compare_audio(wired, stereo, "stereo", 24000), "not at 24000 Hz")
+    # One side as the mono sample of `auto`: right for that side, 6 from the other.
+    apart = [(left, left + 6 * (384 <= at < 768)) for at, (left, _) in enumerate(source)]
+    found(sc.compare_audio(wired_audio(apart), se.encode_sound([(left, left) for left, _ in apart[:768]], "auto"),
+                           "auto"), "mono: ")
+    found(sc.compare_audio(wired_audio(source[:384]), se.encode_sound(source[:1920], "stereo"), "stereo"),
+          "only 384 of 1920")
+
+
+def case_audio_disorder() -> None:
+    """Packets out of order, a first block that is wrong throughout, and samples at the limits of 16 bits."""
+    source = noise(4000)
+    blocks = se.encode_sound(source[:3072], "stereo")
+    result = sc.compare_audio(wired_audio(source), [blocks[1], blocks[0], *blocks[2:]], "stereo")
+    result.check()
+    expect(result.compared == 3072, f"reordered: {result}")
+    wrong = se.encode_sound(noise(384, seed=8), "stereo") + blocks[1:]
+    result = sc.compare_audio(wired_audio(source), wrong, "stereo")
+    expect(result.offset == 0 and result.compared == 3072 and result.wrong == 384, f"a wrong first block: {result}")
+    loud = noise(2000, spread=32767)
+    result = sc.compare_audio(wired_audio(loud), se.encode_sound(loud[:1536], "stereo", half=True), "stereo", 24000)
+    result.check()
+
+
 def case_audio_nothing() -> None:
     source = noise(5000)
     found(sc.compare_audio(wired_audio(source), [], "stereo"), "nothing was compared")
@@ -201,6 +257,9 @@ CASES = (
     ("stereo sound: equal samples pass, one wrong sample is found", case_audio_stereo),
     ("mono sound: the mean passes; a wrong mean or too wide a mono block is found", case_audio_mono),
     ("24 kHz sound at both alignments", case_audio_half_rate),
+    ("pictures: the distance of the frame numbers, and another number of lines", case_video_numbering),
+    ("sound of the wrong mode or rate, and a short wired recording", case_audio_wrong_stream),
+    ("sound out of order, with a wrong first block, and at full level", case_audio_disorder),
     ("sound with nothing to compare fails", case_audio_nothing),
 )
 
