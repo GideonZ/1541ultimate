@@ -432,7 +432,7 @@ static unsigned lodepng_chunk_createv(ucvector* out,
     CERROR_TRY_RETURN(lodepng_chunk_init(&chunk, out, length, type));
 
     /*3: the data*/
-    memcpy(chunk + 8, data, length);
+    if (length) memcpy(chunk + 8, data, length); /* data is NULL for an empty chunk */
 
     /*4: CRC (of the chunkname characters and the data)*/
     lodepng_chunk_generate_crc(chunk);
