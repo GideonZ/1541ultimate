@@ -124,4 +124,11 @@ static inline bool uci_should_stop(void)
     return ((CMD_IF_STATUSBYTE & CMD_ABORT_DATA) != 0) || c64_reset_is_pending();
 }
 
+// A reply that the C64 has not accepted yet (either data state). A read of $DF1E or $DF1F
+// then moves on to the next byte, so a read cycle that the 6510 has to repeat loses one.
+static inline bool uci_reply_pending(void)
+{
+    return (CMD_IF_STATUSBYTE & CMD_STATE_DATA_LAST) != 0;
+}
+
 #endif

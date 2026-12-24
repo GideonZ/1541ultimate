@@ -15,6 +15,7 @@
 #include "userinterface.h"
 #include "u64.h"
 #include "c1541.h"
+#include "command_intf.h"
 #include "endianness.h"
 #include "monitor_init.h"
 #if U64 == 2
@@ -694,6 +695,10 @@ int C64_Subsys :: dma_load_raw(File *f)
 // So the pause is essential, and it is the longer one. A 4 KB read takes about 150 ms with it
 // (about 35 us per byte, so 64 KB take about 2.3 s).
 // The bytes are not one snapshot: the machine runs all the time.
+// A stolen cycle that falls on a read of the command interface's data or status register pops it
+// twice. While a reply is pending the machine is therefore stopped instead, also in the middle of
+// a read. Only the UCI Server task posts a reply, so it cannot do that between the check and the
+// byte while the scheduler is suspended.
 #define READ_BYTE_GAP_10US    2
 // One tick of sleep every READ_BYTES_PER_YIELD bytes, so that tasks of lower priority still run
 // during a 64 KB read: a task of priority 0 gets about one tick per 2048 bytes (about 72 ms).
@@ -725,26 +730,34 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
 #if U64
     // Where the memory window reaches the C64's memory by direct DMA (U64, U64-II, C64U), a read of
     // a running machine needs no stop. A machine that is frozen or was stopped by someone else, a
-    // read that asks for the stop, and every write, take the copy below. The ITU timer that
-    // wait_10us uses is shared with other tasks: the scheduler is suspended around each pause and
-    // the timer is put back afterwards.
+    // read that asks for the stop, a read while a UCI reply is pending, and every write, take the
+    // copy below. The ITU timer that wait_10us uses is shared with other tasks: the scheduler is
+    // suspended around each pause and the timer is put back afterwards.
     if (rw && !stop_cpu && !c64->isFrozen && !c64->is_stopped()) {
         volatile uint8_t *src = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
-        for (int i = 0; i < length; i++) {
+        int i;
+        for (i = 0; i < length; i++) {
+            vTaskSuspendAll();
+            if (uci_reply_pending()) {
+                xTaskResumeAll();
+                break;
+            }
             buffer[i] = src[i];
             if (i + 1 < length) {
-                vTaskSuspendAll();
                 uint8_t timer = ioRead8(ITU_TIMER);
                 wait_10us(READ_BYTE_GAP_10US);
                 ioWrite8(ITU_TIMER, timer);
-                xTaskResumeAll();
-                if ((i + 1) % READ_BYTES_PER_YIELD == 0) {
-                    vTaskDelay(1);
-                }
+            }
+            xTaskResumeAll();
+            if ((i + 1 < length) && ((i + 1) % READ_BYTES_PER_YIELD == 0)) {
+                vTaskDelay(1);
             }
         }
-        c64->unlock_ownership();
-        return length;
+        if (i == length) {
+            c64->unlock_ownership();
+            return length;
+        }
+        // The whole range is read again, stopped, so that it is one copy.
     }
 #endif
     if(!c64->is_stopped()) {
