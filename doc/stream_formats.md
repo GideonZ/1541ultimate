@@ -9,9 +9,10 @@ Each UDP packet holds one stream packet. Numbers of more than one byte have the 
 Video packets, and audio packets over Ethernet, start with a packet number that counts up by one and wraps after 65535.
 A gap means that packets were lost. They are not sent again. A network can deliver a packet twice, and a receiver
 ignores the copy. A coded picture over WiFi needs all of its packets, in order. Sound packets over WiFi carry a block
-number instead, which the two packets of a divided block share. A WiFi stream starts at packet number 0 and block number
-0, also when a change between PAL and NTSC restarts it. The frame number does not: it counts the frames of the C64 and
-goes on when a stream is stopped and started.
+number instead, which the two packets of a divided block share. A WiFi stream starts at packet number 0 or block number
+0. A change between PAL and NTSC restarts the video stream over WiFi, so its packet number starts at 0 again; the sound
+stream goes on with its block numbers. The frame number does not start again: it counts the frames of the C64 and goes
+on when a stream is stopped and started.
 
 | Stream | Default port | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
