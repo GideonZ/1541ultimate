@@ -186,7 +186,7 @@ BLOCKS = 8
 
 
 def recording(mode: str, half: bool, lead: int = 500, sides: int | None = None, spoil: int | None = None,
-              spoil_side: int = 0, tolerance: int = 4) -> sc.Comparison:
+              spoil_side: int = 0, tolerance: int = sc.AUTO_TOLERANCE) -> sc.Comparison:
     """Wired sound, and the Wi-Fi sound of the same from `lead` pairs later on."""
     length = BLOCKS * se.SOUND_PAIRS
     source = noise(lead + length + 600, sides=sides)
@@ -214,10 +214,10 @@ def case_audio_stereo() -> None:
 def case_audio_mono() -> None:
     recording("mono", False).check()
     found(recording("mono", False, spoil=1000), "block 42 pair 232 mono")
-    result = recording("auto", False, sides=4)
+    result = recording("auto", False, sides=sc.AUTO_TOLERANCE)
     result.check()
-    # A device that calls a block mono although its sides are 6 apart.
-    found(recording("auto", False, sides=6, tolerance=6), "mono: ")
+    # A device that calls a block mono although its sides are 2 further apart than allowed.
+    found(recording("auto", False, sides=sc.AUTO_TOLERANCE + 2, tolerance=sc.AUTO_TOLERANCE + 2), "mono: ")
     wrong_mode = sc.compare_audio(wired_audio(noise(2000, sides=2)),
                                   se.encode_sound(noise(384, sides=2), "auto"), "stereo")
     found(wrong_mode, "mono in a stereo stream")

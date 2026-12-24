@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import stream_receiver as sr
 from report import Failure
+from stream_encoder import AUTO_TOLERANCE
 
 WIRED_PAIRS = sr.WIRED_AUDIO_FRAMES     # sample pairs of a wired packet
 # The filter from 48 to 24 kHz: output `i` is these taps over the input pairs up to `i`, plus half a step,
@@ -20,7 +21,7 @@ TAPS = ((0, 7), (2, -20), (4, 44), (6, -95), (8, 320), (9, 512), (10, 320), (12,
         (18, 7))
 TAP_SHIFT = 10
 FILTER_START = 10       # pairs of the first block at 24 kHz that depend on the state before the stream
-AUTO_STEPS = 2          # how far a mono sample of `auto` may be from each side
+AUTO_STEPS = AUTO_TOLERANCE // 2    # how far such a sample may be from each side
 ANCHOR_PAIRS = 64
 ANCHOR_VALUES = 16      # different values an anchor needs, to be found in one place only
 ANCHORS = 6

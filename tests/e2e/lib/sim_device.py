@@ -305,7 +305,7 @@ class SimBench(sb.Bench):
             takers = [s for s in sinks if s.bind == ""][-1:] if host == RECEIVER else []
         times = [0.0]
         if stream.interface == "wifi" and not sr.is_palette_datagram(data):
-            if self.time >= self.repeat_at.get(stream.ip, 0.0) or self.has("sends_twice") and data[0] % 16 == 9:
+            if self.time >= self.repeat_at.get(stream.ip, 0.0) or (self.has("sends_twice") and data[0] % 16 == 9):
                 times += [0.0001]
                 self.repeat_at[stream.ip] = self.time + REPEAT_EVERY_S
             elif self.has("number_twice") and data[0] % 64 == 9:
@@ -394,7 +394,7 @@ class SimBench(sb.Bench):
             # auto looks at the samples it is about to send, after the half rate filter.
             same = all(left == right for left, right in chunk) or self.has("auto_stays_mono")
             sent_mode = "mono" if mode == "auto" and same else "stereo" if mode == "auto" else mode
-            _blocks[key] = se.encode_block(chunk, sent_mode, 4, 0, stream.half)[0]
+            _blocks[key] = se.encode_block(chunk, sent_mode, block=0, half=stream.half)[0]
         lost = self.has("sound_loss") and stream.number % 16 == 9
         if self.has("wrong_sample") and stream.number % 16 == 9:
             chunk = noise_pairs(position, 384, centred, gain)

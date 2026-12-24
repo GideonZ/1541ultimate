@@ -10,6 +10,8 @@ from __future__ import annotations
 import random
 import struct
 
+AUTO_TOLERANCE = 8      # the largest difference of left and right that the firmware lets `auto` send as mono
+
 PIXELS = 384
 CODED_LINES = 272
 PICTURE_PAYLOAD = 1440
@@ -164,7 +166,7 @@ class _Bits:
         return bytes(self.out)
 
 
-def encode_block(chunk, channel_mode: str = "auto", tolerance: int = 4, block: int = 0, half: bool = False,
+def encode_block(chunk, channel_mode: str = "auto", tolerance: int = AUTO_TOLERANCE, block: int = 0, half: bool = False,
                  straight=(0, 0)) -> tuple[list[bytes], list[int]]:
     """The packets of one block of pairs at the rate that is sent, and the prediction of the next block."""
     packets = []
@@ -207,7 +209,7 @@ def encode_block(chunk, channel_mode: str = "auto", tolerance: int = 4, block: i
     return packets, [int(gain[0] > 0), 0 if mono else int(gain[1] > 0)]
 
 
-def encode_sound(pairs, channel_mode: str = "auto", tolerance: int = 4, block: int = 0,
+def encode_sound(pairs, channel_mode: str = "auto", tolerance: int = AUTO_TOLERANCE, block: int = 0,
                  half: bool = False) -> list[bytes]:
     """The packets of the whole blocks in `pairs`, which are at 48 kHz; with `half` they are filtered first."""
     if half:
