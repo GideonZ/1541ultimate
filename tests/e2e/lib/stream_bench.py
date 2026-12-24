@@ -20,6 +20,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -58,7 +59,8 @@ MODE_FAMILY = {name: ("PAL" if lines == 272 else "NTSC") for name, lines in MODE
 # A stream that stopped has this long to run dry, then a silent window follows. Sound comes every 8 ms
 # at most and video every 20 ms, so a stream that goes on shows many packets in the window.
 DRAIN_S = 0.2
-QUIET_S = 0.25
+QUIET_S = 0.15
+RESTART_S = 1.0                 # the restart of the Wi-Fi video, with its ARP wait. MEASURE
 FIRST_PACKET_S = 4.0            # MEASURE: the longest a start needs to its first packets
 MAX_LOSS = 0.005                # DEFAULT_MAX_LOSS of wifi_stream_test.py
 LOSS_FLOOR = 2                  # packets a short recording may lose on a radio link
@@ -70,6 +72,41 @@ BARS_ROWS = range(-40, 41, 8)
 
 class Unsupported(ws.Unsupported):
     pass
+
+
+# Set while the threads of `parallel` have to end: after an interrupt or a client that never finished.
+STOPPING = threading.Event()
+
+
+def stop_point() -> None:
+    """Called by a bench before anything it does to the device."""
+    if STOPPING.is_set() and threading.current_thread() is not threading.main_thread():
+        raise Failure("the run is being stopped")
+
+
+def socket_plan(interface: str, group: str) -> tuple[str, bool]:
+    """(address to bind, IP_MULTICAST_ALL) of a receiver. Linux hands a multicast datagram to every
+    socket on its port unless told otherwise, and a unicast one to only one of the sockets bound to any
+    address, so the group's socket binds the group and no socket takes groups it did not join."""
+    return ("" if interface == WIFI else group), False
+
+
+class Receiver(sr.UdpReceiver):
+    """A UdpReceiver on a socket made after `socket_plan`."""
+
+    def __init__(self, sink, interface: str, port: int, group: str, name: str) -> None:
+        super().__init__(sink, name=name)
+        bind, multicast_all = socket_plan(interface, group)
+        self._sock.close()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.BUFFER_BYTES)
+        self._sock.setsockopt(socket.IPPROTO_IP, getattr(socket, "IP_MULTICAST_ALL", 49), int(multicast_all))
+        self._sock.bind((bind if sr.is_multicast(bind or "0.0.0.0") else "", port))
+        if interface == ETHERNET and sr.is_multicast(group):
+            self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                  socket.inet_aton(group) + socket.inet_aton("0.0.0.0"))
+        self._sock.settimeout(0.1)
 
 
 def expect(condition: object, message: str) -> None:
@@ -185,6 +222,7 @@ class Bench:
     receiver = "0.0.0.0"            # this host, as the device sees it
     wired_group = "239.0.1.64"
     name_of_receiver: str | None = None
+    name_given = False              # by --receiver-name, so the device has to resolve it
 
     # -- time --
     def now(self) -> float:
@@ -266,8 +304,14 @@ class Bench:
         """"prg" runs the picture program again, "sid" plays a tune."""
         raise NotImplementedError
 
-    def set_palette_colour(self, index: int, rgb: tuple[int, int, int] | None) -> None:
-        """One colour through the command interface; None resets the palette."""
+    def get_palette(self) -> bytes:
+        """The 48 bytes of the active palette, through the command interface."""
+        raise NotImplementedError
+
+    def set_palette_colour(self, index: int, rgb: tuple[int, int, int]) -> None:
+        raise NotImplementedError
+
+    def set_palette(self, rgb: bytes) -> None:
         raise NotImplementedError
 
     # -- sinks --
@@ -302,26 +346,38 @@ class DeviceBench(Bench):
         self.api = api
         self.receiver = ws.receiver_address(api, receiver)
         self.wired_group = api.target.video_group
-        self.name_of_receiver = receiver_name
+        self.name_given = receiver_name is not None
+        self.name_of_receiver = receiver_name or socket.gethostname()
         self._sinks: list[Sink] = []
 
     def now(self) -> float:
         return time.monotonic()
 
     def sleep(self, seconds: float) -> None:
+        stop_point()
         time.sleep(seconds)
 
     def request(self, method: str, path: str, params: dict | None = None,
                 timeout: float = REQUEST_S) -> tuple[int, dict, bytes]:
+        stop_point()
         return self.api.rest.request(method, path, params=params, timeout=timeout, retries=1)
 
     def config_get(self, category: str, item: str) -> str | None:
-        try:
-            return str(self.api.configs.current(category, item))
-        except Failure:
+        """None only when the device says that it has no such setting; anything else that goes wrong raises."""
+        path = f"/v1/configs/{urllib.parse.quote(category, safe='')}/{urllib.parse.quote(item, safe='')}"
+        code, _, body = self.api.rest.request("GET", path)
+        if code == 404:
             return None
+        expect(code == 200, f"{category} / {item} could not be read: HTTP {code}")
+        entry = json.loads(body).get(category, {}).get(item)
+        if entry is None:       # a name no item matches gives an empty category
+            return None
+        current = entry.get("current") if isinstance(entry, dict) else entry
+        expect(current is not None, f"{category} / {item}: the device reports no current value")
+        return str(current)
 
     def config_set(self, category: str, item: str, value: str) -> None:
+        stop_point()
         self.api.configs.set(category, item, value)
 
     def config_choices(self, category: str, item: str) -> list[str]:
@@ -332,6 +388,7 @@ class DeviceBench(Bench):
         self.noise()
 
     def write(self, address: int, data: bytes) -> None:
+        stop_point()
         self.api.machine.writemem(address, data, idempotent=True)
 
     def reset(self) -> None:
@@ -344,20 +401,28 @@ class DeviceBench(Bench):
             code, _, body = self.api.runners.upload("sidplay", psid_tune())
         expect(code == 200, f"the {kind} runner answered HTTP {code}: {body[:160]!r}")
 
-    def set_palette_colour(self, index: int, rgb: tuple[int, int, int] | None) -> None:
+    def _control(self, command: int, payload: bytes = b"") -> bytes:
+        stop_point()
         uci = uci_lib.Uci(self.api.machine)
         if not uci_lib.interface_present(uci):
             raise Unsupported("the command interface does not answer")
-        if rgb is None:
-            ws.uci_palette(uci, ws.CTRL_RESET_PALETTE)
-        else:
-            ws.uci_palette(uci, ws.CTRL_SET_PALETTE_COLOR, bytes([index, *rgb]))
+        return ws.uci_palette(uci, command, payload)
+
+    def get_palette(self) -> bytes:
+        rgb = self._control(ws.CTRL_GET_PALETTE)
+        expect(len(rgb) == 48, f"GET_PALETTE returned {len(rgb)} bytes")
+        return rgb
+
+    def set_palette_colour(self, index: int, rgb: tuple[int, int, int]) -> None:
+        self._control(ws.CTRL_SET_PALETTE_COLOR, bytes([index, *rgb]))
+
+    def set_palette(self, rgb: bytes) -> None:
+        self._control(ws.CTRL_SET_PALETTE, rgb)
 
     def sink(self, interface: str, port: int = 0) -> Sink:
-        group = None if interface == WIFI else self.wired_group
         sink = Sink("")
-        sink.udp = sr.UdpReceiver(sink, port=port, group=group, name=f"{interface}-{len(self._sinks)}")
-        sink.address = f"{group or self.receiver}:{sink.udp.port}"
+        sink.udp = Receiver(sink, interface, port, self.wired_group, f"{interface}-{len(self._sinks)}")
+        sink.address = f"{self.receiver if interface == WIFI else self.wired_group}:{sink.udp.port}"
         sink.udp.start()
         self._sinks.append(sink)
         return sink
@@ -408,6 +473,7 @@ class DeviceBench(Bench):
         return wifi_stream_menu_test.preserved_settings(self.api)
 
     def dma(self, stream: str, start: bool, destination: str = "", ticks: int = 0) -> None:
+        stop_point()
         sys.path.insert(0, bootstrap.directory("e2e", "network"))
         sys.path.insert(0, bootstrap.directory("soak", "network"))
         import stream_routing_test  # noqa: PLC0415
@@ -415,6 +481,7 @@ class DeviceBench(Bench):
                                     destination or None, ticks)
 
     def broken_screenshot(self, kind: str) -> None:
+        stop_point()
         password = f"X-Password: {self.api.rest.password}\r\n" if self.api.rest.password else ""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(REQUEST_S)
@@ -529,6 +596,11 @@ class Rig:
         self.cursor: dict[str, int] = {}     # per receiver address
         self.counts: dict[tuple[str, str], Counts] = {}
         self.restarted: set = set()     # streams the device starts again by itself, from number 0
+        self.started_at = 0.0           # when the last start or stop was answered
+        self.restart_asked: float | None = None     # a change of the standard the Wi-Fi task has to act on
+        self.acted = 0.0                # when the last action that leaves packets on their way was done
+        self.only_new: bool | None = None   # since mark(): only streams that were off have been started
+        self.skips: list[tuple[str, str]] = []
         self._raw = False
         self.on_check: Callable[[], None] | None = None
 
@@ -552,9 +624,23 @@ class Rig:
         expect(code == 200, f"{stream}:{command} {options} answered HTTP {code}: {' '.join(text.split())[:160]}")
         self.started(Running(stream, interface, sink.address, tuple(options.items())))
 
+    def done(self, leaves_packets: bool = True) -> None:
+        """An action has been answered; a Wi-Fi start or stop takes a while and the old stream runs meanwhile."""
+        self.acted = self.bench.now()
+        self.only_new = False if leaves_packets else self.only_new is not False
+
+    def since(self, mark: float) -> float:
+        """From when the packets show the state after the actions that began at `mark`."""
+        if self.only_new:
+            return mark
+        return max(mark, self.acted) + DRAIN_S
+
     def started(self, running: Running) -> None:
-        if running.interface == ETHERNET and running.stream in (VIDEO, DEBUG):     # they share hardware
-            self.model.pop((DEBUG if running.stream == VIDEO else VIDEO, ETHERNET), None)
+        other = None                # video and debug over Ethernet share hardware: one ends the other
+        if running.interface == ETHERNET and running.stream in (VIDEO, DEBUG):
+            other = self.model.pop((DEBUG if running.stream == VIDEO else VIDEO, ETHERNET), None)
+        self.done(running.key in self.model or other is not None)
+        self.started_at = self.acted
         self.model[running.key] = running
         self.last.pop(running.key, None)
         self.restarted.discard(running.key)
@@ -566,12 +652,19 @@ class Rig:
         self.stopped(stream, interface)
 
     def stopped(self, stream: str, interface: str) -> None:
+        self.done((stream, interface) in self.model)
+        self.started_at = self.acted
         self.model.pop((stream, interface), None)
         self.last.pop((stream, interface), None)
 
     def stop_all(self) -> None:
         for stream, interface in [*self.keys, (DEBUG, ETHERNET)]:
             self.stop(stream, interface)
+
+    def teardown_streams(self) -> list[str]:
+        """Stop every stream, each on its own so that one failure leaves none of the others running."""
+        return [f"stop {NAMES[key]}" for key in [*self.keys, (DEBUG, ETHERNET)]
+                if not teardown_step(f"stop {NAMES[key]}", lambda k=key: self.stop(*k))]
 
     def sink_of(self, running: Running) -> Sink:
         for sink in self.sinks.values():
@@ -588,13 +681,44 @@ class Rig:
     def change_picture(self) -> None:
         self.shift = (self.shift + 1) % SHIFTS
         self.bench.write(0xD800, colour_ram(self.shift))
+        self.done()
 
     def set_standard(self, name: str) -> None:
         self.bench.config_set(*ws.SYSTEM_MODE, name)
         # videoStandardChanged notifies the Wi-Fi task only, and it restarts the video stream only.
         if name != self.standard:
             self.restarted.add((VIDEO, WIFI))
+            self.restart_asked = self.bench.now()
         self.standard = name
+        self.done()
+
+    def wait_restart(self) -> None:
+        """The Wi-Fi task restarts its video stream some time after the standard has been stored."""
+        asked, self.restart_asked = self.restart_asked, None
+        running = self.model.get((VIDEO, WIFI))
+        if asked is None or running is None:
+            return
+        sink = self.sink_of(running)
+        self.bench.wait(lambda: any(number_of(d) <= LOSS_FLOOR for d in sink.media(asked)), FIRST_PACKET_S,
+                        "the restart of the Wi-Fi video after the change of the standard")
+        if self.started_at > asked:     # that packet 0 may be the start's, with the restart still to come
+            self.bench.sleep(RESTART_S)
+        self.done()
+
+    def with_colour(self, index: int, colour: tuple[int, int, int]):
+        """A changed palette colour; the palette that was active is written back, also after a failure."""
+        @contextlib.contextmanager
+        def changed():
+            original = self.bench.get_palette()
+            try:
+                self.bench.set_palette_colour(index, colour)
+                self.done()
+                yield
+            finally:
+                self.bench.set_palette(original)
+                self.done()
+                expect(self.bench.get_palette() == original, "the palette was not restored")
+        return changed()
 
     def setup(self) -> None:
         self.standard = str(self.bench.config_get(*ws.SYSTEM_MODE) or "PAL").strip()
@@ -604,6 +728,7 @@ class Rig:
     # -- checks --
 
     def mark(self) -> float:
+        self.only_new = None
         return self.bench.now()
 
     def check_list(self) -> None:
@@ -620,7 +745,7 @@ class Rig:
                    f"{NAMES[running.key]}: listed source {entry['source_ip']}, packets from {senders}")
 
     def _arrived(self, running: Running, mark: float, pictures: int) -> bool:
-        media = self.sink_of(running).media(mark + DRAIN_S)
+        media = self.sink_of(running).media(self.since(mark))
         if running.stream == VIDEO:
             return sum(data[5] >> 7 for data in media) >= pictures
         return len(media) >= (8 if running.stream == AUDIO else 1)
@@ -632,19 +757,23 @@ class Rig:
                             f"packets of {NAMES[running.key]}")
 
     def check_silence(self, mark: float) -> None:
-        self.bench.wait(lambda: self.bench.now() >= mark + DRAIN_S + QUIET_S, QUIET_S * 4, "the silent window")
+        start = self.since(mark)
         used = {running.ip for running in self.model.values()}
-        for key, sink in self.sinks.items():
-            if sink.address in used:
-                continue
-            late = [data for t, data in sink.since(mark + DRAIN_S) if len(data) > 2]
+        unused = [(key, sink) for key, sink in self.sinks.items() if sink.address not in used]
+        if not unused:
+            return
+        self.bench.wait(lambda: self.bench.now() >= start + QUIET_S, self.bench.now() - start + 4 * QUIET_S,
+                        "the silent window")
+        for key, sink in unused:
+            late = [data for t, data in sink.since(start) if len(data) > 2]
             expect(not late, f"{len(late)} packets arrive at the receiver of {NAMES.get(key, key)}, "
                              f"which no running stream sends to")
 
     def check_numbers(self, running: Running, mark: float, fresh: bool) -> list[bytes]:
         """Continuity of the packet or block numbers. Returns the datagrams of this check.
 
-        `fresh`: the stream was started after `mark`; a Wi-Fi stream then begins at number 0."""
+        `fresh`: the stream was started after `mark`; a Wi-Fi stream then begins at number 0, or a little
+        higher where the first packets were lost."""
         key, sink = running.key, self.sink_of(running)
         log = sink.log
         counts = self.counts.setdefault(key, Counts())
@@ -659,11 +788,15 @@ class Rig:
         timed = [(t, d) for t, d in log[start:end] if not sr.is_palette_datagram(d) and len(d) > 2]
         data = [d for _, d in timed]
         if fresh and running.interface == WIFI:
-            zeros = [i for i, d in enumerate(data) if number_of(d) == 0]
-            expect(zeros, f"{NAMES[key]}: no packet 0 after the start, so the stream did not start again")
-            data = data[zeros[-1] if again else zeros[0]:]
+            numbers = [number_of(d) for d in data]
+            starts = [i for i, n in enumerate(numbers) if n <= LOSS_FLOOR
+                      and (i == 0 or numbers[i - 1] > n or (numbers[i - 1] == n and not data[i][3]))]
+            expect(starts, f"{NAMES[key]}: no packet 0 after the start, so the stream did not start again")
+            data = data[starts[-1]:]
         elif fresh:
-            data = [d for t, d in timed if t > mark + DRAIN_S]
+            after = self.since(mark)
+            data = [d for t, d in timed if t >= after]
+        received = missing = 0
         for datagram in data:
             number = number_of(datagram)
             if last is not None:
@@ -673,14 +806,17 @@ class Rig:
                     expect(running.interface == WIFI and running.stream == AUDIO and datagram[3],
                            f"{NAMES[key]}: number {number} twice")
                 elif step > 1:
-                    counts.missing += step - 1
-            counts.received += 1
+                    missing += step - 1
+            received += 1
             last = number
         if last is not None:
             self.last[key] = last
         self.cursor[sink.address] = end
-        expect(counts.missing <= max(LOSS_FLOOR, MAX_LOSS * counts.received),
-               f"{NAMES[key]}: {counts.missing} packets lost of {counts.received + counts.missing}")
+        counts.received += received
+        counts.missing += missing
+        # Each window is judged on its own: a long run does not make room for a gap.
+        expect(missing <= max(LOSS_FLOOR, MAX_LOSS * received),
+               f"{NAMES[key]}: {missing} packets lost of {received + missing}")
         return data
 
     def trim(self, before: float) -> None:
@@ -742,20 +878,23 @@ class Rig:
         for running in self.model.values():
             if running.stream != VIDEO:
                 continue
-            frames = self.frames(running, mark + DRAIN_S)
+            frames = self.frames(running, self.since(mark))
             expect(frames, f"{NAMES[running.key]}: no complete picture")
             expect(frames[-1].indices == indices,
                    f"{NAMES[running.key]}: its picture differs from the screenshot")
 
-    def check_equal(self, mark: float) -> None:
-        """Wi-Fi against Ethernet for the pictures and the samples of this window."""
+    def check_equal(self, start: float) -> None:
+        """Wi-Fi against Ethernet for the pictures and the samples from `start` on."""
         both = [self.model.get((stream, i)) for stream in (VIDEO, AUDIO) for i in (ETHERNET, WIFI)]
         if both[0] and both[1]:
-            wired, wifi = (self.frames(r, mark + DRAIN_S) for r in both[:2])
+            wired, wifi = (self.frames(r, start) for r in both[:2])
             expect(wired and wifi, "no picture to compare")
             expect(wired[-1].indices == wifi[-1].indices, "the Wi-Fi picture differs from the Ethernet picture")
         if both[2] and both[3] and not self.silent:     # silence has nothing to find the offset by
-            wired, wifi = (self.sink_of(r).media(mark + DRAIN_S) for r in both[2:])
+            # One may have begun a while after the other; only the time both were running can be compared.
+            sinks = [self.sink_of(r) for r in both[2:]]
+            firsts = [next((t for t, d in sink.since(start) if not sr.is_palette_datagram(d)), start) for sink in sinks]
+            wired, wifi = (sink.media(max(firsts)) for sink in sinks)
             result = sc.compare_audio(wired, wifi, both[3].mode, both[3].rate)
             result.check()
 
@@ -764,7 +903,7 @@ class Rig:
         self.check_streams(mark, touched, pictures)
         if shot:
             self.check_screenshot(mark)
-        self.check_equal(mark)
+        self.check_equal(self.since(mark))
         if self.on_check:
             self.on_check()
 
@@ -772,6 +911,7 @@ class Rig:
         """The list, the packets of the running streams and the silence of the others."""
         self.trim(mark - 1.0)
         self.check_list()
+        self.wait_restart()
         self.wait_arrivals(mark, pictures)
         self.check_silence(mark)
         for running in list(self.model.values()):
@@ -782,7 +922,7 @@ class Rig:
             if fresh and running.interface == WIFI:
                 self.check_format(running, datagrams)
             else:
-                self.check_format(running, self.sink_of(running).media(mark + DRAIN_S))
+                self.check_format(running, self.sink_of(running).media(self.since(mark)))
 
     def healthy(self) -> None:
         """All off, the list empty, nothing arrives, the device answers."""
@@ -823,15 +963,21 @@ def probe(bench: Bench) -> tuple[bool, bool, list[str]]:
     """Whether the device has Wi-Fi streams and screenshots, and why not."""
     reasons = []
     sink = bench.sink(WIFI)
+    wifi = False
     code, text = bench.call(AUDIO, "start_wifi", ip=sink.address)
-    wifi = code == 200
-    if wifi:
-        bench.wait(lambda: sink.log, FIRST_PACKET_S, "a first Wi-Fi sound packet")
-        bench.call(AUDIO, "stop_wifi")
-    elif code in (501, 503) or (code == 404 and '"errors"' not in text):
-        reasons.append(f"no Wi-Fi streams (HTTP {code}: {' '.join(text.split())[:80]})")
+    reason = " ".join(text.split())
+    if code == 200:
+        try:
+            bench.wait(lambda: sink.log, FIRST_PACKET_S, "a first Wi-Fi sound packet")
+            wifi = True
+        finally:
+            bench.call(AUDIO, "stop_wifi")
+    # As wifi_stream.start_wifi(probe=True): any other 503 is a failure of a device that has the streams.
+    elif (code == 501 or (code == 503 and "wifi link is down or has no ip address" in reason.lower())
+          or (code == 404 and '"errors"' not in text)):
+        reasons.append(f"no Wi-Fi streams (HTTP {code}: {reason[:80]})")
     else:
-        raise Failure(f"audio:start_wifi answered HTTP {code}: {text[:160]}")
+        raise Failure(f"audio:start_wifi answered HTTP {code}: {reason[:160]}")
     code, body = bench.screenshot(True)
     shots = code == 200
     if not shots:
@@ -850,6 +996,10 @@ def run_cases(rig: Rig, cases, level: Level) -> None:
             continue
         with check(label):
             function(rig, level)
+        for part, reason in rig.skips:
+            check_start(part)
+            check_skip(reason)
+        rig.skips.clear()
 
 
 def add_bench_arguments(parser) -> None:
@@ -859,10 +1009,11 @@ def add_bench_arguments(parser) -> None:
 
 
 def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, menu: bool = False,
-         settings: tuple = (), argv: list[str] | None = None) -> int:
+         settings: tuple = (), uci: bool = False, argv: list[str] | None = None) -> int:
     """Run a suite: skip, run the cases, restore, report the duration.
 
     `settings` are (category, item) pairs that the cases change, read before and put back after.
+    `uci`: the cases use the command interface, which is switched on for the run.
     `report` is (suite_ok, suite_fail, suite_skip), passed in so that each suite file names its closing lines."""
     suite_ok, suite_fail, suite_skip = report
     args = parser.parse_args(argv)
@@ -872,12 +1023,17 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
     bench = DeviceBench(api, args.receiver, args.receiver_name)
     failure, reasons = "", []
     original: dict = {}
+    failed_restores: list[str] = []
     try:
         wifi, shots, reasons = probe(bench)
-        for category, item in (ws.SYSTEM_MODE, *settings):
+        switch = (ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)
+        # Everything is read before anything is changed: a setting that cannot be read ends the run here.
+        for category, item in (ws.SYSTEM_MODE, *((switch,) if uci else ()), *settings):
             value = bench.config_get(category, item)
             if value is not None:
                 original[category, item] = value
+        if uci and switch in original:
+            bench.config_set(*switch, "Enabled")
         rig = Rig(bench, wifi, shots)
         rig.args = args
         with (bench.saved_settings() if menu else contextlib.nullcontext()):
@@ -885,12 +1041,14 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
                 rig.setup()
                 run_cases(rig, cases, level)
             finally:
-                teardown_step("stop every stream", rig.stop_all)
+                STOPPING.clear()
+                failed_restores += rig.teardown_streams()
     except Exception as exc:  # noqa: BLE001 - every failure still restores and reports
         failure = format_exception(exc)
     finally:
         for (category, item), value in original.items():
-            teardown_step(f"restore {item}", lambda c=category, i=item, v=value: restore(bench, c, i, v))
+            if not teardown_step(f"restore {item}", lambda c=category, i=item, v=value: restore(bench, c, i, v)):
+                failed_restores.append(f"restore {category} / {item} (was {value!r})")
         if original:
             teardown_step("close the menu", api.machine.close_menu_from_anywhere)
             teardown_step("reset the C64", bench.reset)
@@ -899,6 +1057,8 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
     budget = budgets[level.name]
     detail(f"duration {seconds:.0f}s at level {level.name}, budget {budget:.0f}s"
            + (" (over budget)" if seconds > budget else ""))
+    if failed_restores:
+        failure = "; ".join(filter(None, (failure, "not restored: " + ", ".join(failed_restores))))
     if failure:
         suite_fail(suite, failure)
         return 1
@@ -928,10 +1088,20 @@ def parallel(functions: list[Callable[[], None]], timeout: float = 120.0) -> Non
             errors.append(format_exception(exc))
 
     threads = [threading.Thread(target=guard, args=(f,), daemon=True) for f in functions]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout)
-        expect(not thread.is_alive(), "a client never finished")
+    deadline = time.monotonic() + timeout
+    try:
+        for thread in threads:
+            thread.start()
+        while any(thread.is_alive() for thread in threads):
+            expect(time.monotonic() < deadline, "a client never finished")
+            for thread in threads:
+                thread.join(0.05)
+    except BaseException:
+        # No thread may go on changing the device while the restore runs.
+        STOPPING.set()
+        for thread in threads:
+            if thread.ident is not None:        # it was started
+                thread.join(2 * REQUEST_S)
+        STOPPING.clear()
+        raise
     expect(not errors, f"{len(errors)} clients failed: {errors[:3]}")
-

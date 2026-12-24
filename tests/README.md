@@ -515,6 +515,11 @@ screenshot of a known picture and compare the Wi-Fi stream with the Ethernet str
 screenshots they report SKIP after running the Ethernet parts. The `deep` profile takes the full route through
 all states, all option combinations and every change; `E2E_PROFILE` selects the level when a suite is run by hand.
 
+`stream-start-options` and `stream-live-changes` switch the command interface on in memory for the run and write
+the active palette back. A setting that cannot be read is not changed, and a setting or stream that cannot be put
+back fails the suite. The start to a host name uses this computer's host name and reports SKIP when the device does
+not resolve it; `--receiver-name` names another one.
+
 `stream-menu-rest` and `stream-core` start streams in the Streams menu, which saves the `Data Streams` store to
 flash: 9 writes for `stream-menu-rest` at standard, 39 at deep, 1 for `stream-core`, and one more each that
 restores flash. `stream-live-changes` changes settings in memory only, uses the emulated SIDs only and does not

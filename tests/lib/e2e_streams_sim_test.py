@@ -15,7 +15,10 @@ import importlib
 import importlib.util
 import io
 import os
+import signal
+import socket
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -93,6 +96,9 @@ DEFECTS = [
     ("standard_restarts_ethernet", "changes", "a change of standard restarts the Ethernet streams too"),
     ("mixer_change_gap", "changes", "a mixer change loses 40 packets of sound"),
     ("palette_not_on_ethernet", "changes", "a palette change does not reach the Ethernet receiver"),
+    ("burst_loss", "changes", "40 Ethernet video packets are lost at once, well into a run"),
+    ("shot_503_contended", "hammer", "a screenshot is refused whenever another one is being asked for"),
+    ("video_debug_race", "races", "a video start over REST and a debug start over DMA end each other"),
     ("stop_ends_other", "core", "stopping one Wi-Fi stream ends the other"),
     ("old_screenshot", "core", "a screenshot shows the picture before the last change"),
 ]
@@ -105,6 +111,8 @@ def run_suite(suite: str, level: str, defect: str = "") -> tuple[str, float, str
     module = importlib.import_module(MODULES[suite])
     bench = sim_device.SimBench(defects={defect} if defect else set())
     rig = sb.Rig(bench)
+    if suite in ("options", "changes"):     # their main() switches it on
+        bench.ram[sim_device.UCI] = "Enabled"
     rig.args = SimpleNamespace(seed=4, steps=25, duration=None, profile="soak", summary=os.devnull)
     out = io.StringIO()
     failure = ""
@@ -118,6 +126,105 @@ def run_suite(suite: str, level: str, defect: str = "") -> tuple[str, float, str
         except Exception as exc:  # noqa: BLE001 - a planted defect may fail in any way
             failure = format_exception(exc)
     return failure, bench.now() - began, out.getvalue()
+
+
+def run_main(suite: str, defects: tuple = (), case: str = "", interrupt: bool = False) -> tuple:
+    """The suite's own main() with the stand-in in place of the device: (exit code, bench, output)."""
+    bench = sim_device.SimBench(defects=set(defects))
+    before = dict(bench.ram)
+    module = importlib.import_module(MODULES[suite])
+    saved = sb.DeviceBench, sb.UltimateApi, module.CASES, os.environ.get("E2E_PROFILE")
+    sb.DeviceBench = lambda *_: bench
+    sb.UltimateApi = lambda *_: SimpleNamespace(machine=SimpleNamespace(close_menu_from_anywhere=lambda: None))
+    os.environ["E2E_PROFILE"] = "standard"
+    module.CASES = tuple(c for c in module.CASES if case in c[0])
+    if interrupt:
+        call, main_thread = bench.stream_call, threading.main_thread()
+
+        def interrupting(*args):
+            answer = call(*args)
+            if threading.current_thread() is not main_thread and interrupting.first:
+                interrupting.first = False
+                os.kill(os.getpid(), signal.SIGINT)
+            return answer
+        interrupting.first = True
+        bench.stream_call = interrupting
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            code = module.main(["-H", "stand-in"] + (["--summary", os.devnull] if suite == "hammer" else []))
+    except KeyboardInterrupt:
+        code = "interrupted"
+    finally:
+        sb.DeviceBench, sb.UltimateApi, module.CASES = saved[:3]
+        if saved[3] is None:
+            del os.environ["E2E_PROFILE"]
+        else:
+            os.environ["E2E_PROFILE"] = saved[3]
+    bench.changed = sorted(k for k, v in bench.ram.items() if before[k] != v)
+    return code, bench, out.getvalue()
+
+
+def left_clean(bench, out: str) -> None:
+    sb.expect(not bench.streams, f"streams left running: {sorted(bench.streams)}: {out[-600:]}")
+    sb.expect(not bench.changed, f"settings left changed: {bench.changed}: {out[-600:]}")
+    sb.expect(list(bench.colours) == list(sim_device.DEFAULT_COLOURS), f"the palette is left changed: {out[-600:]}")
+
+
+def after_a_failure() -> None:
+    for defects, case in ((("palette_not_on_ethernet",), "palette packets"), (("wifi_silent",), ""),
+                          (("stop_fails",), "")):
+        suite = "options" if case else "states"
+        code, bench, out = run_main(suite, defects, case)
+        sb.expect(code == 1, f"{defects}: exit code {code}: {out[-600:]}")
+        if "stop_fails" in defects:
+            sb.expect(sorted(bench.streams) == [("video", "wifi")] and "stop Wi-Fi video" in out,
+                      f"one failed stop: still running {sorted(bench.streams)}: {out[-600:]}")
+            bench.streams.clear()
+        left_clean(bench, out)
+
+
+def after_an_interrupt() -> None:
+    code, bench, out = run_main("races", case="PAL and NTSC", interrupt=True)
+    sb.expect(code == "interrupted", f"exit code {code}: {out[-600:]}")
+    time.sleep(0.3)         # a thread that is still alive would start a stream now
+    left_clean(bench, out)
+
+
+def failed_read_and_busy_start() -> None:
+    code, bench, out = run_main("changes", ("setting_read_fails",))
+    sb.expect(code == 1 and "Vol Drive 1" in out, f"a setting that cannot be read: exit code {code}: {out[-600:]}")
+    sb.expect(not bench.changed and not bench.flash_writes, f"changed all the same: {bench.changed}")
+    code, bench, out = run_main("states", ("wifi_start_busy",))
+    sb.expect(code == 1 and "503" in out, f"a start that always answers 503: exit code {code}: {out[-600:]}")
+
+
+def device_bench_parts() -> None:
+    """What DeviceBench itself does, which the stand-in replaces."""
+    def bench_with(code: int, body: bytes):
+        rest = SimpleNamespace(request=lambda *a, **k: (code, {}, body))
+        api = SimpleNamespace(rest=rest, target=SimpleNamespace(video_group="239.0.1.64"))
+        return sb.DeviceBench(api, "192.0.2.1", None)
+
+    sb.expect(bench_with(404, b"").config_get("A", "B") is None, "an unknown category")
+    sb.expect(bench_with(200, b'{"A": {}}').config_get("A", "B") is None, "an unknown item")
+    sb.expect(bench_with(200, b'{"A": {"B": {"current": "x"}}}').config_get("A", "B") == "x", "a setting")
+    try:
+        bench_with(503, b"").config_get("A", "B")
+    except sb.Failure:
+        pass
+    else:
+        raise sb.Failure("a failed read is taken for a setting that does not exist")
+    for interface, group in ((sb.WIFI, ""), (sb.ETHERNET, "239.0.1.64")):
+        sink = sb.Sink("")
+        receiver = sb.Receiver(sink, interface, 0, group or "239.0.1.64", interface)
+        try:
+            multicast_all = receiver._sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_MULTICAST_ALL", 49))
+            sb.expect(multicast_all == 0, f"the {interface} receiver takes groups it has not joined")
+            sb.expect(receiver._sock.getsockname()[0] == ("0.0.0.0" if interface == sb.WIFI else group),
+                      f"the {interface} receiver is bound to {receiver._sock.getsockname()[0]}")
+        finally:
+            receiver._sock.close()
 
 
 def main() -> int:
@@ -152,6 +259,14 @@ def main() -> int:
                 sb.expect(not missed, f"not found: {missed}")
                 names = {d[0] for d in defects}
                 detail(f"{len(names)} planted defects in {len(defects)} runs")
+            with check("a failure leaves no stream, setting or palette behind"):
+                after_a_failure()
+            with check("an interrupt with clients running restores as well"):
+                after_an_interrupt()
+            with check("a setting that cannot be read, and a start that always answers 503"):
+                failed_read_and_busy_start()
+            with check("settings are read and receivers bound as they have to be"):
+                device_bench_parts()
             if deep:
                 with check("what the deep level and the quick core suite find"):
                     for label, suites, level in (("deep", [d[1] for d in defects], "deep"),

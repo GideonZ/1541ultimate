@@ -843,11 +843,11 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     Suite("soak", "ident-leak", "tests/soak/network/ident_leak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
-    # Wi-Fi and wired streams together for ten minutes (stress) or half an hour (soak) with start and stop cycles,
-    # PAL/NTSC switches, concurrent screenshots, palette changes and heap checks; writes a JSON summary.
     # A seeded random walk over stream starts, stops, option and standard changes and screenshots; --seed repeats it.
     Suite("soak", "stream-walk", "tests/soak/network/stream_walk_soak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),
+    # Wi-Fi and wired streams together for ten minutes (stress) or half an hour (soak) with start and stop cycles,
+    # PAL/NTSC switches, concurrent screenshots, palette changes and heap checks; writes a JSON summary.
     Suite("soak", "wifi-stream-soak", "tests/soak/network/wifi_stream_soak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),
     # Physical Pico 2 W fixture; selected explicitly with -s after setup.

@@ -29,7 +29,7 @@ import wifi_stream as ws  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_start_options_test"
-BUDGETS = {"standard": 55.0, "deep": 240.0}
+BUDGETS = {"standard": 40.0, "deep": 170.0}
 VIDEO_WIFI, AUDIO_WIFI = (sb.VIDEO, sb.WIFI), (sb.AUDIO, sb.WIFI)
 VIDEO_WIRED, AUDIO_WIRED = (sb.VIDEO, sb.ETHERNET), (sb.AUDIO, sb.ETHERNET)
 CHANNELS = (None, "auto", "stereo", "mono")
@@ -84,7 +84,7 @@ def video_effect(rig: sb.Rig, key: tuple, mark: float, pictures: int) -> None:
     """The frame numbers step by frame_interval, and palette packets are there exactly when asked for."""
     running = rig.model[key]
     sink = rig.sink_of(running)
-    data = sink.datagrams(mark + sb.DRAIN_S)
+    data = sink.datagrams(rig.since(mark))
     palettes = [d for d in data if sb.sr.is_palette_datagram(d)]
     if running.palette:
         rig.bench.wait(lambda: any(sb.sr.is_palette_datagram(d) for d in sink.datagrams(mark)),
@@ -115,7 +115,7 @@ def start_and_check(rig: sb.Rig, starts: list[tuple], pictures: int = 2, shot: b
                 # Three pictures give two steps; an interval of seconds gets two pictures.
                 video_effect(rig, running.key, mark, pictures if running.key in touched else 0)
         if equal:
-            rig.check_equal(mark)
+            rig.check_equal(rig.since(mark))
         if shot:
             rig.check_screenshot(mark)
     except sb.Failure as exc:
@@ -123,10 +123,12 @@ def start_and_check(rig: sb.Rig, starts: list[tuple], pictures: int = 2, shot: b
 
 
 def every_value(rig: sb.Rig, level: sb.Level) -> None:
-    """Each video setting with a sound setting in the same round: 18 and 12."""
+    """Each video setting with a sound setting in the same round: 18 and 12. Below deep the slow frame
+    intervals are run with one palette value."""
     rig.stop_all()
     slow_done = set()
-    for index, video in enumerate(VIDEO_SETTINGS):
+    videos = [v for v in VIDEO_SETTINGS if level.deep or v.get("frame_interval", 1) <= 3 or "palette" not in v]
+    for index, video in enumerate(videos):
         interval = video.get("frame_interval", 1)
         pictures = 3 if level.deep and interval <= 3 else 2
         if not level.deep and interval > 3:     # the step of a slow interval is checked once
@@ -135,7 +137,7 @@ def every_value(rig: sb.Rig, level: sb.Level) -> None:
             slow_done.add(interval)
         start_and_check(rig, [(AUDIO_WIFI, SOUND_SETTINGS[index % len(SOUND_SETTINGS)]), (VIDEO_WIFI, video)],
                         pictures)
-    detail(f"{len(VIDEO_SETTINGS)} video and {len(SOUND_SETTINGS)} sound settings")
+    detail(f"{len(videos)} video and {len(SOUND_SETTINGS)} sound settings")
 
 
 def wired_options(rig: sb.Rig, level: sb.Level) -> None:
@@ -161,21 +163,22 @@ def palette_packets(rig: sb.Rig, level: sb.Level) -> None:
         gaps = [b - a for a, b in pairwise(times)]
         sb.expect(all(0.8 <= g <= 1.3 for g in gaps), f"{sb.NAMES[key]}: palette packets {gaps} s apart")
     try:
+        colour = (10, 20, 30)
         mark = rig.mark()
-        rig.bench.set_palette_colour(1, (10, 20, 30))
-        for key in keys:
-            sink = rig.sink_of(rig.model[key])
-            rig.bench.wait(lambda s=sink: any(sb.sr.is_palette_datagram(d) and bytes((10, 20, 30)) in d
-                                              for d in s.datagrams(mark)), 0.5,     # MEASURE
-                           f"the new colour in a palette packet of {sb.NAMES[key]}")
-        rig.bench.set_palette_colour(0, None)
+        with rig.with_colour(1, colour):
+            for key in keys:
+                sink = rig.sink_of(rig.model[key])
+                rig.bench.wait(lambda s=sink: any(sb.sr.is_palette_datagram(d) and bytes(colour) in d
+                                                  for d in s.datagrams(mark)), 0.5,     # MEASURE
+                               f"the new colour in a palette packet of {sb.NAMES[key]}")
     except sb.Unsupported as exc:
-        detail(f"no palette change: {exc}")
+        rig.skips.append(("a changed colour in the palette packets", str(exc)))
     start_and_check(rig, [(key, {"palette": 0}) for key in keys])
     mark = rig.mark()
     rig.bench.sleep(1.2 * PALETTE_PERIOD_S)     # longer than the period: none means none
     for key in keys:
-        sb.expect(not any(sb.sr.is_palette_datagram(d) for d in rig.sink_of(rig.model[key]).datagrams(mark)),
+        sink = rig.sink_of(rig.model[key])
+        sb.expect(not any(sb.sr.is_palette_datagram(d) for d in sink.datagrams(rig.since(mark))),
                   f"{sb.NAMES[key]}: palette packets after a start with palette=0")
     rig.stop_all()
 
@@ -309,10 +312,6 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
         port = sb.DEFAULT_PORT[stream]
         sink = rig.sink(("default", key), interface, port=port)
         forms = [sink.address.rsplit(":", 1)[0]]
-        name = rig.bench.name_of_receiver if interface == sb.WIFI else None
-        forms += [name, f"{name}:{port}"] if name else []
-        if interface == sb.WIFI and not name:
-            detail("left out: a start to a host name, which needs --receiver-name")
         for form in forms:
             mark = rig.mark()
             code, text = rig.bench.call(stream, command, ip=form)
@@ -346,6 +345,29 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
     rig.stop_all()
 
 
+def host_names(rig: sb.Rig, level: sb.Level) -> None:
+    """A start to this computer by its name, with and without a port."""
+    rig.stop_all()
+    name = rig.bench.name_of_receiver
+    key = AUDIO_WIFI if rig.wifi else AUDIO_WIRED
+    if key == AUDIO_WIRED or not name:
+        rig.skips.append(("a start to a host name", "needs a Wi-Fi stream and a name of this computer"))
+        return
+    port = sb.DEFAULT_PORT[sb.AUDIO]
+    sink = rig.sink(("default", key), sb.WIFI, port=port)
+    for form in (name, f"{name}:{port}"):
+        mark = rig.mark()
+        code, text = rig.bench.call(sb.AUDIO, "start_wifi", ip=form)
+        if code == 404 and not rig.bench.name_given:
+            rig.skips.append(("a start to a host name",
+                              "the device does not resolve this computer's host name; pass --receiver-name"))
+            return
+        sb.expect(code == 200, f"audio:start_wifi ip=<host name> answered HTTP {code}: {text[:120]}")
+        rig.started(sb.Running(*key, sink.address))
+        rig.check_streams(mark, (key,))
+    rig.stop_all()
+
+
 CASES = (
     ("every value of the Wi-Fi start options", every_value, {"wifi"}),
     ("palette of a wired start, and starts without options", wired_options, set()),
@@ -354,6 +376,7 @@ CASES = (
     ("a new start with other options on a running stream", changes_while_running, {"wifi"}),
     ("refused options, with the stream off and on", refused_calls, set()),
     ("every form of ip, and the refused ones", destinations, set()),
+    ("a start to a host name", host_names, set()),
 )
 
 
@@ -361,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
-    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), uci=True, argv=argv)
 
 
 if __name__ == "__main__":

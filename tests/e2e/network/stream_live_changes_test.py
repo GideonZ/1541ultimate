@@ -29,7 +29,7 @@ import wifi_stream as ws  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_live_changes_test"
-BUDGETS = {"standard": 45.0, "deep": 240.0}
+BUDGETS = {"standard": 13.0, "deep": 50.0}
 MIXER, ADDRESSING, FILTER = "Audio Mixer", "SID Addressing", "UltiSID Configuration"
 MACHINE = "U64 Specific Settings"
 SILENCED = ("Vol Socket 1", "Vol Socket 2", "Vol Sampler L", "Vol Sampler R", "Vol Drive 1", "Vol Drive 2",
@@ -83,7 +83,7 @@ def after(rig: sb.Rig, label: str, change) -> None:
     try:
         change()
         rig.check(rig.mark(), pictures=3)
-        rig.check_equal(before - sb.DRAIN_S)        # the samples from before the change on
+        rig.check_equal(before)                     # the samples from before the change on
     except sb.Failure as exc:
         raise sb.Failure(f"after {label}: {exc}") from None
 
@@ -141,32 +141,25 @@ def emulated_sid(rig: sb.Rig, level: sb.Level) -> None:
 def palette(rig: sb.Rig, level: sb.Level) -> None:
     colour = (10, 20, 30)
 
-    def received(wanted: bool):
+    def received(mark: float):
         for running in rig.model.values():
             if running.stream == sb.VIDEO:
                 sink = rig.sink_of(running)
-                rig.bench.wait(lambda s=sink: any(sb.sr.is_palette_datagram(d) and (bytes(colour) in d) == wanted
-                                                  for _, d in s.log[-200:]), 2.0,
-                               f"the {'new' if wanted else 'old'} palette on {sb.NAMES[running.key]}")
-
-    def change():
-        rig.bench.set_palette_colour(1, colour)
-        received(True)
+                rig.bench.wait(lambda s=sink: any(sb.sr.is_palette_datagram(d) and bytes(colour) in d
+                                                  for d in s.datagrams(mark)), 2.0,
+                               f"the new palette on {sb.NAMES[running.key]}")
 
     try:
-        after(rig, "a change of the palette", change)
-        if rig.shots:
-            code, body = rig.bench.screenshot(False)
-            sb.expect(code == 200 and sb.png_of(body).palette[1] == colour,
-                      "the PNG screenshot does not have the new colour")
+        mark = rig.mark()
+        with rig.with_colour(1, colour):
+            received(mark)
+            after(rig, "a change of the palette", lambda: None)
+            if rig.shots:
+                code, body = rig.bench.screenshot(False)
+                sb.expect(code == 200 and sb.png_of(body).palette[1] == colour,
+                          "the PNG screenshot does not have the new colour")
     except sb.Unsupported as exc:
-        detail(f"left out: {exc}")
-        return
-    finally:
-        try:
-            rig.bench.set_palette_colour(0, None)
-        except sb.Unsupported:
-            pass
+        rig.skips.append(("a change of the palette", str(exc)))
 
 
 def volumes(rig: sb.Rig, level: sb.Level) -> None:
@@ -330,7 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
-    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), settings=SETTINGS, argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), settings=SETTINGS, uci=True,
+                   argv=argv)
 
 
 if __name__ == "__main__":
