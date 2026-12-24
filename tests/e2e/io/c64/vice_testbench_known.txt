@@ -181,7 +181,8 @@ CIA/tod/hzsync6.prg CIA time of day; a real C64 passes
 CIA/tod/powerup.prg CIA time of day; a real C64 passes
 
 # Block sid. The suite runs it with the machine's own SID at $D400 and the SID
-# sockets off.
+# sockets off. These entries are about that SID and begin with the same words:
+# with --sid sockets the programs meet a chip, and the suite leaves them out.
 SID/busvalue/busvalue.prg fails with the machine's own SID (UltiSID)
 SID/detect/detect-2-new.prg fails with the machine's own SID (UltiSID)
 SID/env_test/env_test_ra_0000.prg fails with the machine's own SID (UltiSID)

@@ -752,6 +752,11 @@ SUITES: Sequence[Suite] = (
     # list of known failures as the blocks of VICE's testbench; nothing to fetch.
     Suite("e2e", "hangman-suite", "tests/e2e/io/c64/vice_testbench_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block hangman", manual=True),
+    # No device: with --sid sockets the suites above leave out the known
+    # failures of the machine's own SID and keep the others, so a chip that
+    # passes is a pass and one that fails is a failure.
+    Suite("e2e", "vice-testbench-known", "tests/lib/vice_testbench_known_test.py",
+          "", profile=profiles.QUICK),
     # Manual: switches the machine off and wakes it with a packet, so it needs
     # the device on Wi-Fi and the harness in its broadcast domain. Actuators
     # and packet target may also come from U64_POWER_*_CMD and U64_WOL_*.

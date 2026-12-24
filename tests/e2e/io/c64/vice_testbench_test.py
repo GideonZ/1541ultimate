@@ -61,7 +61,10 @@ is fetched again. `--testprogs` uses a local checkout instead, as it is.
 reason. Such a program is reported as a warning while it fails, and the suite
 fails when it passes, so that the entry is removed. A reason that begins with
 `varies:` is for a program that passes in one run and fails in the next: it is
-a warning when it fails and nothing when it passes.
+a warning when it fails and nothing when it passes. The entries about the
+machine's own SID hold only while the programs meet that SID: with
+`--sid sockets` they are left out, and a program is judged as the list of
+VICE expects it from a chip.
 
 Manual: it needs the network on its first run, changes machine settings, which
 it puts back, and takes long.
@@ -102,6 +105,8 @@ TEST_LIST = "testbench/u64-testlist.txt"
 KNOWN_FAILURES = Path(__file__).resolve().parent / "vice_testbench_known.txt"
 # How the reason of a known failure begins when the program does not fail in every run.
 VARIES = "varies:"
+# How the reason of a known failure begins when it is the machine's own SID that fails.
+OWN_SID = "fails with the machine's own SID"
 CHECKSUMS = Path(__file__).resolve().parent / "vice_testbench_sha256.txt"
 
 # Name on the command line -> the directories below testprogs/ it covers. A
@@ -316,6 +321,19 @@ def parse_known(text: str) -> dict[str, str]:
             path, _, reason = line.strip().partition(" ")
             known[path] = reason.strip()
     return known
+
+
+def known_for(known: dict[str, str], sid: str) -> dict[str, str]:
+    """The known failures that hold with the SID the programs meet.
+
+    `sid` is what --sid says. A chip in a socket is not the machine's own SID,
+    so what is known of that one says nothing here: left in, such an entry
+    would fail the suite for a chip that passes, and ask for its removal, and
+    it would turn a chip's failure into a warning.
+    """
+    if sid == "own":
+        return known
+    return {path: reason for path, reason in known.items() if not reason.startswith(OWN_SID)}
 
 
 def cache_dir() -> Path:
@@ -779,6 +797,7 @@ def run(args) -> None:
     if not register:
         detail("no debug register on this machine: reading border and screen instead")
         known = {}                  # the list is about the Ultimate 64's own C64
+    known = known_for(known, args.sid)
 
     wanted = sorted({program.path for program in programs}
                     | {program.image[1] for program in programs if program.image})

@@ -401,6 +401,7 @@ e2e:
   vice-lorenz                       .      .      .      x      x
   vice-memory                       .      .      .      x      x
   vice-sid                          .      .      .      x      x
+  vice-testbench-known              .      x      x      x      x
   vice-vicii                        .      .      .      x      x
   wake-on-wifi                      .      .      .      x      x
   web-index                         .      .      .      x      x
