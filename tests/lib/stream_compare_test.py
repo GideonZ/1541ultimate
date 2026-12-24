@@ -14,9 +14,12 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                             if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
 
+import cli  # noqa: E402
 import stream_compare as sc  # noqa: E402
 import stream_encoder as se  # noqa: E402
-from report import Failure, check, detail  # noqa: E402
+from report import Failure, check, detail, suite_fail, suite_ok  # noqa: E402
+
+NAME = "stream-compare"
 
 WIRED_PAIRS = sc.WIRED_PAIRS
 
@@ -170,10 +173,15 @@ CASES = (
 
 
 def main() -> int:
-    for label, case in CASES:
-        with check(label):
-            case()
-    print(f"stream_compare_test: OK ({len(CASES)} checks)")
+    cli.device_free_arguments(__doc__)
+    try:
+        for label, case in CASES:
+            with check(label):
+                case()
+    except Failure as exc:
+        suite_fail(NAME, str(exc))
+        return 1
+    suite_ok(NAME)
     return 0
 
 
