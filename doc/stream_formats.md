@@ -44,8 +44,8 @@ A picture is coded as one piece and cut into packets of 1,440 bytes of code. Onl
 of packet `n` of a picture starts at byte 1,440 * `n` of the code, so a picture is complete when the packets 0 to the
 last one have arrived. A picture of random pixels takes about 54,000 bytes.
 
-A receiver shows 2 * byte 8 lines of the last packet. The device may fail to store all lines of a picture in time. In
-PAL, byte 8 is then below 136, and in NTSC below 120. A receiver keeps the old content of the lines that are missing.
+Byte 8 of the last packet gives the number of lines of the picture: 2 * byte 8. The device may fail to store all lines of a picture in time. In
+PAL, byte 8 is then below 136, and in NTSC below 120. It can be 0. A receiver keeps the old content of the lines that are missing.
 
 A packet does not say whether the C64 runs in PAL or NTSC. A picture of 240 lines is either a complete NTSC picture or a
 PAL picture that ended early. A receiver that has seen a picture of more than 240 lines since the last start of the
@@ -112,7 +112,7 @@ byte highest. One bit with the share `percent` is decoded like this:
         value = value << 8 | next byte of the code
         range = range << 8
 
-A byte past the end of the code is 0. `value` stays below `range`, so both fit in 24 bits.
+A byte past the end of the code of a complete picture is 0. `value` stays below `range`, so both fit in 24 bits.
 
 **Encoder.** A receiver does not need it. It explains the bytes. The encoder keeps the lower end of the range in `low`
 and holds back bytes that a carry can still change: one byte `cache`, followed by `pending` bytes of value 255.
@@ -236,7 +236,7 @@ long for one packet is two packets. Every packet can be decoded alone. No packet
 | 0-1 | Block number, up by one for every block, wrapping after 65535. Both packets of a divided block have the same number. |
 | 2 | Bits 4-7: sound format, 0 for the format described here. Bit 0: straight line prediction for channel 0. Bit 1: the same for channel 1. Bit 2: mono, only channel 0 is sent. Bit 3: 24 kHz, otherwise 48 kHz. With bit 2 set, bit 1 is 0. |
 | 3 | Half the number of the first pair of the block in this packet: 0, or in the second packet of a divided block the place where it goes on |
-| from 4 | Bits, the lowest bit of each byte first. The last byte is filled with 0. |
+| from 4 | Bits, the lowest bit of each byte first. Unused bits of the last byte are 0. |
 
 **Unknown format.** A receiver must check bits 4-7 of byte 2 first. When they are not 0, it drops the packet, plays
 silence for that block and reports an unknown sound format. Of such a packet, only bytes 0-1 and bits 4-7 of byte 2 have
@@ -276,7 +276,7 @@ One value is read as follows.
 **Where a packet ends.** A block of 8 ms can take more bytes than fit in one packet. So a packet ends after the last
 pair of the block, and also after an even number of pairs when it has at least 1,424 complete bytes, header included,
 that is when at least 11,392 bits are used. The block then goes on in a second packet, which starts like every packet.
-A receiver applies the same rule, so no length field is needed. Byte 3 of the second packet is half the number of pairs
+A receiver applies the same rule, so the packet has no field for the number of pairs. Byte 3 of the second packet is half the number of pairs
 of the first. A block is never divided in mono or at 24 kHz.
 
 ### Decoder of a sound packet
@@ -330,11 +330,11 @@ A receiver compares the block number of a packet with the newest one it has seen
 | `d` | The packet is |
 | --- | --- |
 | 0 | the second packet of a divided block, or a repeated packet |
-| 1 to 250 | of the next block, or of a later one after a gap of at most 2 seconds |
+| 1 to 250 | of the next block, or of a later one after a gap of up to 249 blocks, almost 2 seconds |
 | 65520 to 65535 | late, at most 16 blocks behind. Drop it. |
-| anything else | of a stream that has started again, or that was away for more than 2 seconds. Fill nothing, and go on from this block. |
+| anything else | of a stream that has started again, or that was away for longer. Fill nothing, and go on from this block. |
 
-For a gap, the block number and byte 3 say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
+For a gap, the block number and byte 3, with the end of the packet before, say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
 stay together. It should fill the gap like this:
 
 1. Take the last 20 ms before the gap, left plus right. Find the distance from 2 to 80 ms at which the sound before it
