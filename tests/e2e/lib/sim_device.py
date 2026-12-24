@@ -538,7 +538,7 @@ class SimBench(sb.Bench):
         if not port:
             return 400, "Invalid Parameter"
         first = int(parts[0])
-        if wifi and (224 <= first < 240 or host in ("255.255.255.255", "192.0.2.255")):
+        if wifi and (224 <= first < 240 or host in ("255.255.255.255", "192.0.2.255", "0.0.0.0")):
             return 400, "A WiFi stream needs a single host, not a multicast group or broadcast"
         group = 224 <= first < 240 or host == "255.255.255.255"
         if not group and host not in (RECEIVER, "0.0.0.0") and host.startswith("192.0.2."):

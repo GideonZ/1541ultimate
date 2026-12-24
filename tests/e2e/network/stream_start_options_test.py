@@ -294,7 +294,8 @@ def destinations_refused(rig: sb.Rig) -> list[tuple]:
         single = "A WiFi stream needs a single host, not a multicast group or broadcast"
         cases += [("start_wifi", "", 400, "Invalid Parameter"), ("start_wifi", ":11000", 400, "Invalid Parameter"),
                   ("start_wifi", "239.0.1.64", 400, single), ("start_wifi", "224.0.0.1:11000", 400, single),
-                  ("start_wifi", "255.255.255.255", 400, single), ("start_wifi", subnet, 400, single)]
+                  ("start_wifi", "255.255.255.255", 400, single), ("start_wifi", "0.0.0.0", 400, single),
+                  ("start_wifi", subnet, 400, single)]
     return cases
 
 
@@ -367,10 +368,6 @@ def odd_destinations(rig: sb.Rig, level: sb.Level) -> None:
             listed = f"{listed}:{sb.DEFAULT_PORT[sb.AUDIO]}"
         sb.expect(got == [listed], f"audio:{command} ip={ip!r} lists {got}, expected {listed}")
         rig.stop(sb.AUDIO, interface)
-    if rig.wifi:    # 0.0.0.0 passes the single host check: 200 through a gateway, 404 without one
-        code, text = rig.bench.call(sb.AUDIO, "start_wifi", ip="0.0.0.0")
-        sb.expect(code in (200, 404), f"ip=0.0.0.0 answered HTTP {code}: {text[:120]}")
-        rig.stop(sb.AUDIO, sb.WIFI)
     mark = rig.mark()
     rig.check_streams(mark)
 

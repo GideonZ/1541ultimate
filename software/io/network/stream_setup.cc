@@ -126,7 +126,7 @@ uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3])
 
 bool stream_single_host(uint32_t dest_ip, const uint32_t ip[3])
 {
-    if (((dest_ip & 0x000000F0) == 0x000000E0) || (dest_ip == 0xFFFFFFFF)) {
+    if (((dest_ip & 0x000000F0) == 0x000000E0) || (dest_ip == 0xFFFFFFFF) || (dest_ip == 0)) {
         return false;
     }
     const uint32_t host_bits = ~ip[1];

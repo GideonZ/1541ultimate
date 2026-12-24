@@ -150,6 +150,7 @@ TEST(StreamSetup, SingleHost)
     EXPECT_TRUE(stream_single_host(ipv4(10, 0, 0, 255), ip)); // a host of a network with another mask
     EXPECT_FALSE(stream_single_host(ipv4(192, 168, 1, 255), ip));
     EXPECT_FALSE(stream_single_host(ipv4(255, 255, 255, 255), ip));
+    EXPECT_FALSE(stream_single_host(0, ip));
     EXPECT_FALSE(stream_single_host(ipv4(224, 0, 0, 1), ip));
     EXPECT_FALSE(stream_single_host(ipv4(239, 0, 1, 64), ip));
     const uint32_t wide[3] = { ipv4(10, 1, 4, 10), ipv4(255, 255, 252, 0), 0 };
