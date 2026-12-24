@@ -328,6 +328,7 @@ e2e:
   iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
+  iec-ide64-speeder                 .      .      x      x      x
   iec-listen-timing                 .      .      x      x      x
   iec-partition-config              .      .      x      x      x
   iec-partition-file                .      .      x      x      x
