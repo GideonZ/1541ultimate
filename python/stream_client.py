@@ -261,7 +261,7 @@ class Client:
         self.stats = {kind: Stats() for kind in ("video", "audio")}
         self.senders = {}
         self.sound = Audio()
-        self.frame, self.code, self.audio = None, None, deque(maxlen=40)
+        self.pictures, self.audio = deque(maxlen=3), deque(maxlen=40)   # records for the page
         self.report, self.frames, self.drawn = b"", 0, 0
         self.since = self.last_packet = time.monotonic()
         self.hinted = False
@@ -320,10 +320,7 @@ class Client:
                         if name == "palette":
                             continue
                         if frame is not None:
-                            if name == "code":
-                                self.code = frame
-                            else:
-                                self.frame = frame
+                            self.pictures.append(record(b"C" if name == "code" else b"F", frame))
                             self.frames += 1
                     else:
                         item = self.sound.feed(data, self.interface == "wifi")
@@ -349,15 +346,16 @@ class Client:
                 for s in self.stats.values():
                     s.octets = 0
     def records(self, viewer):
-        previous = (None, None, None, None)
+        previous = (None, None)
         while not self.closed:
             with self.lock:
                 if self.viewer is not viewer:
                     return
-                current = self.video.palette, self.frame, self.code, self.report
-                items = [record(k, x) for k, x, old in zip((b"P", b"F", b"C", b"S"), current, previous)
-                         if x and x is not old]
+                current = self.video.palette, self.report
+                items = [record(k, x) for k, x, old in zip((b"P", b"S"), current, previous) if x and x is not old]
+                items.extend(self.pictures)
                 items.extend(record(b"A", a) for a in self.audio)
+                self.pictures.clear()
                 self.audio.clear()
                 previous = current
             if items:
@@ -538,14 +536,15 @@ onmessage=e=>{const pic=decoder.decode(e.data.code);postMessage({lines:e.data.li
 <script>""" + SOUND_JS + """
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const stats=document.querySelector('#stats'), sound=document.querySelector('#sound');
-let palette=new Uint8Array(48), audio, next=0, gain, frame, waiting, busy=false, history=new Int16Array(0);
+let palette=new Uint8Array(48), audio, next=0, gain, frames=[], waiting=[], busy=false, history=new Int16Array(0);
 const worker=new Worker(URL.createObjectURL(new Blob([document.querySelector('#decoder').textContent],
  {type:'text/javascript'})));
-// Only the newest picture waits for the worker, so a slow page skips pictures.
-function decodeNext(){if(!busy&&waiting){worker.postMessage(waiting);waiting=null;busy=true;}}
-worker.onmessage=e=>{busy=false;frame=e.data;decodeNext();};
+// Pictures arrive unevenly, so the newest three wait, and a page that is too slow skips the others.
+function queue(list,picture){list.push(picture);if(list.length>3)list.shift();}
+function decodeNext(){if(!busy&&waiting.length){worker.postMessage(waiting.shift());busy=true;}}
+worker.onmessage=e=>{busy=false;queue(frames,e.data);decodeNext();};
 let drawn=0;
-function redraw(){if(frame){draw(frame);frame=null;drawn++;}requestAnimationFrame(redraw);}
+function redraw(){if(frames.length){draw(frames.shift());drawn++;}requestAnimationFrame(redraw);}
 function reportDrawn(){fetch('/drawn/'+drawn,{method:'PUT'});drawn=0;}
 requestAnimationFrame(redraw);setInterval(reportDrawn,1000);
 async function change(i){let r=await fetch('/'+i,{method:'PUT'});if(!r.ok)alert(await r.text());}
@@ -576,18 +575,19 @@ function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,tr
 function handle(k,d){
  if(k===80)palette=d;
  if(k===70){let colours=new Uint8Array(d.length*2);
-  for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;frame={lines:d.length/192,colours};}
- if(k===67){waiting={lines:d[0]|d[1]<<8,code:d.slice(2)};decodeNext();}
+  for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;queue(frames,{lines:d.length/192,colours});}
+ if(k===67){queue(waiting,{lines:d[0]|d[1]<<8,code:d.slice(2)});decodeNext();}
  if(k===65)play(d);
  if(k===83){let [i,f,v,a,m,shown]=JSON.parse(new TextDecoder().decode(d));
  stats.textContent=i+' | '+f+' fps received, '+shown+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
   +(m?' | '+m:'');}}
-(async()=>{let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
+async function records(){let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
  for(;;){let {value,done}=await reader.read();if(done)break;
  let d=new Uint8Array(pending.length+value.length);d.set(pending);d.set(value,pending.length);
  let v=new DataView(d.buffer),p=0;while(p+4<=d.length){let n=v.getUint32(p,true);if(p+4+n>d.length)break;
  handle(d[p+4],d.slice(p+5,p+4+n));p+=4+n;}pending=d.slice(p);}
- stats.textContent='Disconnected';})().catch(e=>stats.textContent='Disconnected: '+e);
+ stats.textContent='Disconnected';}
+records().catch(e=>stats.textContent='Disconnected: '+e);
 </script>"""
 
 def main():

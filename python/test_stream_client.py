@@ -262,7 +262,7 @@ class WifiRecordTests(unittest.TestCase):
             for sock, kind in client.sockets.items():
                 sender.sendto(packets[kind], sock.getsockname())
         deadline = time.monotonic() + 2
-        while client.code is None or not client.audio:
+        while not client.pictures or not client.audio:
             self.assertLess(time.monotonic(), deadline)
             client.receive()
         with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 1)):
@@ -413,8 +413,8 @@ class PageTests(unittest.TestCase):
         // A picture that ended early is drawn over the top of the one before.
         worker.onmessage({data: {lines: 100, colours: new Uint8Array(384 * 272)}}); tick();
         const early = [canvas.height, images[1].height];
-        // While the worker decodes, only the newest picture waits for it.
-        for (const value of [1, 2, 3]) handle(67, Uint8Array.from([16, 1, value]));
+        // While the worker decodes, the newest three pictures wait for it.
+        for (const value of [1, 2, 3, 4, 5]) handle(67, Uint8Array.from([16, 1, value]));
         const first = posted.map(m => [m.lines, ...m.code]);
         worker.onmessage({data: {lines: 272, colours: new Uint8Array(384 * 272)}});
         console.log(JSON.stringify([ethernet, early, first, posted.map(m => [m.lines, ...m.code])]));""")
@@ -426,6 +426,19 @@ class PageTests(unittest.TestCase):
                    % json.dumps(json.dumps(report)))
         self.assertEqual(got, "wifi | 50.1 fps received, 49.9 drawn | Video 3.2 Mbit/s, 1 lost | "
                               "Audio 1.1 Mbit/s, 2 lost | stereo")
+
+    def test_pictures_that_arrive_between_two_refreshes_are_all_drawn_and_a_slow_page_skips(self):
+        got = page("""
+        const shown = [], picture = value => ({data: {lines: 272, colours: new Uint8Array(384 * 272).fill(value)}});
+        const palette_ = new Uint8Array(48); for (let i = 0; i < 16; i++) palette_[3 * i] = i;
+        handle(80, palette_);
+        function refresh() { const before = images.length; tick();
+          shown.push(images.length > before ? images[images.length - 1].data[0] : null); }
+        worker.onmessage(picture(1)); worker.onmessage(picture(2)); refresh(); refresh(); refresh();
+        for (const value of [3, 4, 5, 6, 7]) worker.onmessage(picture(value));
+        for (let i = 0; i < 4; i++) refresh();
+        console.log(JSON.stringify(shown));""")
+        self.assertEqual(got, [1, 2, None, 5, 6, 7, None])
 
     def test_the_page_fills_a_gap_with_the_sound_before_and_keeps_both_sides(self):
         got = page(PLAYED_JS + """
@@ -458,11 +471,11 @@ class PageTests(unittest.TestCase):
 
     def test_the_page_reports_the_pictures_it_draws(self):
         counter = PAGE[PAGE.index("let drawn=0;"):PAGE.index("async function change")]
-        script = """const sent = [], draws = []; let frame = null, tick, report;
+        script = """const sent = [], draws = []; const frames = []; let tick, report;
         const requestAnimationFrame = f => tick = f, setInterval = f => report = f, draw = f => draws.push(f);
         const fetch = (path, options) => sent.push([path, options.method]);
         """ + counter + """
-        for (const next of [1, 2, null, 3]) { frame = next; tick(); }
+        for (const next of [1, 2, null, 3]) { if (next) frames.push(next); tick(); }
         report(); report();
         console.log(JSON.stringify(sent));"""
         self.assertEqual(node(script), [["/drawn/3", "PUT"], ["/drawn/0", "PUT"]])
@@ -613,7 +626,7 @@ class LocalTests(unittest.TestCase):
                                     if "video" in path else bytes(770))
                             sender.sendto(data, (host, int(port)))
                     deadline = time.monotonic() + 2
-                    while client.frame is None or client.stats["audio"].last is None:
+                    while not client.pictures or client.stats["audio"].last is None:
                         self.assertLess(time.monotonic(), deadline)
                         client.receive()
                     records = {}
