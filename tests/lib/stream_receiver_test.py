@@ -167,6 +167,50 @@ def case_sound_vectors():
         must_fail("a packet that ends one byte later", prop_sound_vectors)
 
 
+DOCUMENT = Path(__file__).resolve().parents[2] / "doc" / "stream_formats.md"
+
+
+def fenced(text: str, language: str) -> list[str]:
+    return [block.split("\n```")[0] for block in text.split(f"```{language}\n")[1:]]
+
+
+def prop_document(text: str):
+    """The examples of the document and its two decoders, against the receiver library and the vectors."""
+    blocks = [bytes.fromhex(block) for block in fenced(text, "hex")]
+    expect(len(blocks) == 2, f"{len(blocks)} examples")
+    video, sound = blocks
+    receiver = sr.VideoReceiver()
+    receiver.feed(video, 0.0)
+    expect(receiver.snapshot().frames_complete == 1, f"the picture example: {receiver.snapshot().errors}")
+    frame = receiver.frames()[0]
+    expect((frame.number, frame.height, frame.indices) == (0, 272, se.picture_dot()), "the picture example")
+    expect(frame.code == vectors("picture")["dot"][1], "the picture example is not that of the vectors")
+    expect(sr.decode_sound(sound) == (0, se.sound_ramp(), True), "the sound example")
+    expect([sound] == vectors("sound")["ramp"][1], "the sound example is not that of the vectors")
+    written: dict = {}
+    for block in fenced(text, "python"):
+        exec(block, written)  # noqa: S307 - the code of this repository's own document
+    for name, (_, code) in vectors("picture").items():
+        expect(written["decode_picture"](code) == se.PICTURES[name](), f"the document's decoder: picture {name}")
+    for name, (_, packets) in vectors("sound").items():
+        for packet in packets:
+            try:
+                read = written["decode_sound"](packet)
+            except IndexError:
+                raise Failure(f"the document's decoder reads past the end of a {name} packet") from None
+            expect(read == sr.decode_sound(packet), f"the document's decoder: {name}")
+
+
+def case_document():
+    text = DOCUMENT.read_text()
+    prop_document(text)
+    for label, old, new in (("a division after 1,425 bytes", ">= 1424:", ">= 1425:"),
+                            ("another start value", "start = 300 if", "start = 299 if"),
+                            ("another frame number in the picture example", "```hex\n00 00 00 00", "```hex\n00 00 01 00")):
+        expect(old in text, f"{old!r} is not in the document")
+        must_fail(label, lambda old=old, new=new: prop_document(text.replace(old, new, 1)))
+
+
 # ------------------------------------------------------------------- video --
 
 
@@ -833,6 +877,7 @@ def case_radio_stalls() -> None:
 CASES = (
     ("the picture vectors decode, and the encoder of the tests gives them", case_picture_vectors),
     ("the sound vectors decode: stereo, mono and a divided block", case_sound_vectors),
+    ("the examples and the decoders of doc/stream_formats.md", case_document),
     ("video frames assemble in PAL and NTSC and are decoded when read", case_video_frames_and_lines),
     ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),

@@ -4,59 +4,205 @@ The packets of the video and audio streams of the Ultimate 64, the Elite II and 
 starts and stops them, with `start` and `stop` over Ethernet and with `start_wifi` and `stop_wifi` over WiFi.
 `GET /v1/streams` lists the running streams with their formats.
 
-Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first. The packet number counts
-up by one and wraps after 65535. A gap means that packets were lost. They are not sent again. A WiFi stream starts at
-packet number 0, also when a change between PAL and NTSC restarts it.
+Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first.
+
+Video packets, and audio packets over Ethernet, start with a packet number that counts up by one and wraps after
+65535. A gap means that packets were lost. They are not sent again. A coded picture over WiFi needs all of its packets,
+in order. Sound packets over WiFi carry a block number instead, which the two packets of a divided block share. A WiFi
+stream starts at number 0, also when a change between PAL and NTSC restarts it.
 
 | Stream | Default port | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
-| Video | 11000 | not encoded | PackBits, or not encoded with `encoding=raw` |
-| Audio | 11001 | 48 kHz, stereo, 16 bit | 24 or 48 kHz (`sample_rate`), mono, 16 bit, or mu-law with `encoding=mulaw` |
+| Video | 11000 | not encoded | every pixel exact, coded with a context coder |
+| Audio | 11001 | 48 kHz, stereo, 16 bit | 16 bit packed without loss, mono or stereo (`channel_mode`), at 48 or 24 kHz (`sample_rate`) |
 
 ## Video
 
-The same header is used over Ethernet and WiFi.
+The header has the same size over Ethernet and WiFi.
 
-| Bytes | Field |
+| Bytes | Field | Over Ethernet | Over WiFi |
+| --- | --- | --- | --- |
+| 0-1 | Packet number | | |
+| 2-3 | Frame number. A step of more than one means that frames were left out. | | |
+| 4-5 | Bit 15: last packet of the picture. Bits 0-14: | number of the first line in this packet, from 0 | number of this packet within the picture, from 0 |
+| 6-7 | Pixels per line | 384 | 384 |
+| 8 | | lines in this packet: 4 | half the number of lines of the picture, rounded down: 136 for 272, 120 for 240. Valid in the last packet only. |
+| 9 | Bits per pixel | 4 | 4 |
+| 10-11 | Encoding | 0 | 2 |
+| from 12 | | the lines from top to bottom | code |
+
+A picture has 272 lines in PAL and 240 in NTSC. A pixel is a VIC colour number from 0 to 15.
+
+Over Ethernet a line has 192 bytes. Each byte holds two pixels, the left one in the low nibble. A packet holds whole
+lines and can be used without any other packet. When a packet is lost, a receiver can keep the old content of its lines.
+When the last packet of a picture is lost, the next frame number shows that the picture has ended.
+
+### Video over WiFi
+
+A picture is coded as one piece and cut into packets of 1,440 bytes of code. Only the last one may be shorter. The code
+of packet `n` of a picture starts at byte 1,440 * `n` of the code, so a picture is complete when the packets 0 to the
+last one have arrived. A picture of random pixels takes about 54,000 bytes.
+
+A receiver shows 2 * byte 8 lines of the last packet. The device may fail to store all lines of a picture in time. In
+PAL, byte 8 is then below 136, and in NTSC below 120. A receiver keeps the old content of the lines that are missing.
+
+The code always describes 272 lines. Lines that the picture does not have are colour 0. In NTSC, a receiver shows the
+first 240.
+
+When a packet is missing, the lines decoded from the bytes before the gap are right: a line is right when the decoder
+took no byte from after the gap up to the end of that line. The rest of that picture is lost. A receiver can show those
+lines or keep the previous picture. The next picture is not affected, because nothing is carried from one picture to
+the next.
+
+### The picture code
+
+Pixels are decoded from left to right, lines from top to bottom. Each pixel is four bits, the highest first.
+
+**Neighbours.** `W`, `N`, `NW` and `NE` are the colours to the left, above, above left and above right of the pixel.
+A neighbour outside the picture is 0.
+
+**Tables.** There are two tables of 4,096 entries. An entry holds a number `p` from 1 to 511: the share, of 512, that the
+next bit is 1. In every picture all entries start at 256. An entry that holds 256 counts as unused, also when it got
+back to 256 later.
+
+**Addresses.** `rot(c, k)` rotates 12 bits to the left: `((c << k) | (c >> (12 - k))) & 4095`. With
+`a = W | N << 4 | NW << 8` and `b = W | N << 4 | NE << 8`, the addresses of a bit are
+
+    first table:   a ^ rot(a, 1) ^ rot(a, 9)  ^ node
+    second table:  b ^ rot(b, 3) ^ rot(b, 11) ^ node
+
+`node` is 1 followed by the bits of this pixel that are already decoded: 1 for the highest bit, up to 15 for the lowest.
+
+**Start value.** When an entry that is read holds 256, a start value takes its place, for coding and for moving. For bit
+number `s` (3 for the highest, 0 for the lowest), the colour `N` *agrees* when its bits above bit `s` equal the bits
+decoded so far: `(16 | N) >> (s + 1) == node`. The same applies to `W`.
+
+| Condition, the first one that holds | Start value |
 | --- | --- |
-| 0-1 | Packet number |
-| 2-3 | Frame number. A step of more than one means that frames were skipped. |
-| 4-5 | Bits 0-14: number of the first line in this packet, from 0. Bit 15: last packet of the frame. |
-| 6-7 | Pixels per line: 384 |
-| 8 | Lines in this packet: 4 when not encoded, 1 to 255 with PackBits. 0 in a last packet that only ends the frame. |
-| 9 | Bits per pixel: 4 |
-| 10-11 | Encoding: 0 for none, 1 for PackBits |
-| from 12 | The lines from top to bottom |
+| `N` and `W` agree, and their bit `s` differs | 300 when the bit of `N` is 1, otherwise 212 |
+| `N` agrees | 480 when the bit of `N` is 1, otherwise 32 |
+| `W` agrees | 480 when the bit of `W` is 1, otherwise 32 |
+| none | 256 |
 
-A frame has 272 lines in PAL and 240 in NTSC. A line has 192 bytes before encoding. Each byte holds two pixels, the left
-one in the low nibble. A pixel is a VIC colour number from 0 to 15.
+**Coding and moving.** The bit is coded with `(p + q) >> 1`, where `p` and `q` are the values of the two entries. Then
+each entry moves towards the bit, by one eighth of the distance and at least 1, and stays within 1 to 511:
 
-A packet holds whole lines and can be decoded without any other packet. When a packet is lost, a receiver can keep the
-old content of its lines. When the last packet of a frame is lost, the next frame number shows that the frame has ended.
+    after a 1:  p = min(511, p + max(1, (511 - p) >> 3))
+    after a 0:  p = max(1, p - max(1, p >> 3))
 
-A WiFi frame can end early, when the device could not store all of its lines in time. The last packet then comes before
-line 271 in PAL or 239 in NTSC, with the last lines that were stored or with 0 lines. A receiver keeps the old content
-of the lines that are missing.
+### The arithmetic coder
 
-### PackBits
+The coder is binary, with a range of 24 bits, and reads and writes whole bytes. In both directions a 1 takes the lower
+part of the range.
 
-The lines of a packet are encoded together. The data is a sequence of a count byte `n` and what belongs to it:
+**Decoder.** At the start of a picture, `range` is `0xFFFFFF` and `value` is the first three bytes of the code, the first
+byte highest. One bit with the share `percent` is decoded like this:
 
-| `n` | Meaning |
-| --- | --- |
-| 0 to 127 | Copy the next `n + 1` bytes. |
-| 128 | Not used |
-| 129 to 255 | Repeat the next byte `257 - n` times. |
+    bound = (range >> 9) * percent
+    if value < bound:
+        bit = 1; range = bound
+    else:
+        bit = 0; value = value - bound; range = range - bound
+    while range < 0x10000:
+        value = value << 8 | next byte of the code
+        range = range << 8
 
-The decoded data of a packet has 192 bytes for each of its lines. Example: `FE 66 01 12 34` gives `66 66 66 12 34`.
+A byte past the end of the code is 0. `value` stays below `range`, so both fit in 24 bits.
+
+**Encoder.** A receiver does not need it. It explains the bytes. The encoder keeps the lower end of the range in `low`
+and holds back bytes that a carry can still change: one byte `cache`, followed by `pending` bytes of value 255.
+
+    start:  low = 0, range = 0xFFFFFF, no cache, pending = 0
+
+    encode one bit:
+        bound = (range >> 9) * percent
+        if bit == 1:  range = bound
+        else:         low = low + bound; range = range - bound
+        while range < 0x10000:
+            shift(); range = range << 8
+
+    shift():
+        if low < 0xFF0000 or low >= 0x1000000:
+            carry = low >> 24
+            write (cache + carry) & 255, if there is a cache
+            write (255 + carry) & 255, pending times; pending = 0
+            cache = (low >> 16) & 255
+        else:
+            pending = pending + 1
+        low = (low & 0xFFFF) << 8
+
+    end of a picture:  shift() four times
+
+The four last calls of `shift()` write what is left of `low`.
+
+### Decoder of a picture
+
+This Python function returns the colour numbers of a whole code, one byte per pixel.
+
+```python
+def decode_picture(code):
+    def rot(c, k):
+        return ((c << k) | (c >> (12 - k))) & 4095
+
+    first, second = [256] * 4096, [256] * 4096
+    code = bytes(code)
+    value = int.from_bytes((code + bytes(3))[:3], "big")
+    at, span = 3, 0xFFFFFF
+    picture = bytearray(384 * 272)
+
+    def colour(x, y):
+        return picture[y * 384 + x] if 0 <= x < 384 and y >= 0 else 0
+
+    for y in range(272):
+        for x in range(384):
+            w, n = colour(x - 1, y), colour(x, y - 1)
+            a = w | n << 4 | colour(x - 1, y - 1) << 8
+            b = w | n << 4 | colour(x + 1, y - 1) << 8
+            a ^= rot(a, 1) ^ rot(a, 9)
+            b ^= rot(b, 3) ^ rot(b, 11)
+            node = 1
+            for s in (3, 2, 1, 0):
+                start = 256
+                n_agrees = (16 | n) >> (s + 1) == node
+                w_agrees = (16 | w) >> (s + 1) == node
+                n_bit, w_bit = n >> s & 1, w >> s & 1
+                if n_agrees and w_agrees and n_bit != w_bit:
+                    start = 300 if n_bit else 212
+                elif n_agrees:
+                    start = 480 if n_bit else 32
+                elif w_agrees:
+                    start = 480 if w_bit else 32
+                p, q = first[a ^ node], second[b ^ node]
+                p = start if p == 256 else p
+                q = start if q == 256 else q
+
+                bound = (span >> 9) * ((p + q) >> 1)
+                if value < bound:
+                    bit, span = 1, bound
+                    p = min(511, p + max(1, (511 - p) >> 3))
+                    q = min(511, q + max(1, (511 - q) >> 3))
+                else:
+                    bit, value, span = 0, value - bound, span - bound
+                    p = max(1, p - max(1, p >> 3))
+                    q = max(1, q - max(1, q >> 3))
+                while span < 0x10000:
+                    value = value << 8 | (code[at] if at < len(code) else 0)
+                    at, span = at + 1, span << 8
+
+                first[a ^ node], second[b ^ node] = p, q
+                node = node << 1 | bit
+            picture[y * 384 + x] = node & 15
+    return bytes(picture)
+```
 
 ## Palette
 
 With `palette=1`, the device also sends the colours of the VIC to the port of the video stream: after every change, and
 once a second.
 
-A palette packet has exactly 60 bytes, and its bytes 4-5 hold the value 239. A video packet of 60 bytes that starts at
-line 239 is the last one of its frame, so bit 15 is set there.
+A palette packet has exactly 60 bytes, and its bytes 4-5 hold the value 239. A video packet of 60 bytes with 239 in
+these bytes cannot occur: over Ethernet a video packet has 780 bytes, and over WiFi a packet that is not the last one of
+its picture has 1,452 bytes. A coded video packet of 60 bytes has bit 15 set and encoding 2, a palette packet encoding 1.
 
 | Bytes | Field |
 | --- | --- |
@@ -77,14 +223,151 @@ A packet has 770 bytes, 4 ms of sound.
 
 ## Audio over WiFi
 
-A packet has 388 bytes, or 196 with mu-law. It holds 8 ms of sound at 24 kHz and 4 ms at 48 kHz.
+A block is 8 ms of sound: 384 pairs of samples at 48 kHz, or 192 at 24 kHz. A block is one packet. A block that is too
+long for one packet is two packets. Every packet can be decoded alone. No packet is longer than 1,440 bytes.
 
 | Bytes | Field |
 | --- | --- |
-| 0-1 | Packet number |
-| 2 | Format. Bit 0: 1 for mu-law, 0 for 16 bit. Bit 2: 1 for 24 kHz, 0 for 48 kHz. The other bits are 0. |
-| 3 | 0 |
-| from 4 | 192 samples, mono. 16 bits with sign, or one byte of G.711 mu-law. |
+| 0-1 | Block number, up by one for every block, wrapping after 65535. Both packets of a divided block have the same number. |
+| 2 | Bits 4-7: sound format, 0 for the format described here. Bit 0: straight line prediction for channel 0. Bit 1: the same for channel 1. Bit 2: mono, only channel 0 is sent. Bit 3: 24 kHz, otherwise 48 kHz. With bit 2 set, bit 1 is 0. |
+| 3 | Half the number of the first pair of the block in this packet: 0, or in the second packet of a divided block the place where it goes on |
+| from 4 | Bits, the lowest bit of each byte first. The last byte is filled with 0. |
+
+**Unknown format.** A receiver must check bits 4-7 of byte 2 first. When they are not 0, it drops the packet, plays
+silence for that block and reports an unknown sound format. Of such a packet, only bytes 0-1 and bits 4-7 of byte 2 have
+a known meaning. The values 1 to 15 are reserved for other formats.
+
+**Mono and stereo.** A receiver keeps the audio output open in stereo all the time and reads bit 2 of every packet. When
+it is set, it plays channel 0 on both sides. It never opens or configures the output again because this bit changed,
+which can happen with every block. No fade is needed.
+
+| | Channel 0 | Channel 1 |
+| --- | --- | --- |
+| Stereo | left | right minus left |
+| Mono | (left + right) / 2, rounded down | not sent |
+
+So in stereo, right is channel 0 plus channel 1.
+
+At 48 kHz, stereo samples are equal to those of the Ethernet stream. At 24 kHz, the device filters and halves the rate
+before it packs the samples. With `channel_mode=auto`, a block is mono while left and right are practically the same.
+
+### The sound code
+
+A packet holds pair after pair, and for each pair the value of channel 0 and then, in stereo, that of channel 1. Each
+channel keeps its own value before `v1`, difference before `d1` and `mean`. At the start of every packet, `v1` and `d1`
+are 0 and `mean` is 1,024.
+
+One value is read as follows.
+
+1. `k` is the number of bits of `mean >> 4`: 0 for 0, 1 for 1, 2 for 2 and 3, and so on.
+2. Count bits of 1 up to the first 0, at most 8. This is `q`.
+3. When `q` is below 8, a 0 has ended the count. Read `k` more bits, the lowest first, as `r`. Then `u = (q << k) | r`.
+4. When `q` is 8, no 0 follows. Read 20 bits, the lowest first: they are `u`.
+5. The error is `e = u / 2` for an even `u` and `e = -(u + 1) / 2` for an odd one.
+6. The difference is `d = e`. With straight line prediction for this channel, it is `d = e + d1`, except for the first
+   two values of the channel in a packet, where `d = e`.
+7. The value is `v = v1 + d`. Then `v1 = v`, `d1 = d` and `mean = mean + u - (mean >> 3)`.
+
+**Where a packet ends.** A block of 8 ms can take more bytes than fit in one packet. So a packet ends after the last
+pair of the block, and also after an even number of pairs when it has at least 1,424 complete bytes, header included,
+that is when at least 11,392 bits are used. The block then goes on in a second packet, which starts like every packet.
+A receiver applies the same rule, so no length field is needed. Byte 3 of the second packet is half the number of pairs
+of the first. A block is never divided in mono or at 24 kHz.
+
+### Decoder of a sound packet
+
+This Python function returns the number of the first pair, the pairs as `(left, right)` and whether the packet is mono.
+
+```python
+def decode_sound(packet):
+    flags = packet[2]
+    assert flags >> 4 == 0, "unknown sound format"
+    mono = bool(flags & 4)
+    size = 192 if flags & 8 else 384
+    first = 2 * packet[3]
+    at = 32                                   # position in bits, after the header
+
+    def bit():
+        nonlocal at
+        value = packet[at >> 3] >> (at & 7) & 1
+        at += 1
+        return value
+
+    def bits(count):
+        return sum(bit() << i for i in range(count))
+
+    v1, d1, mean = [0, 0], [0, 0], [1024, 1024]
+    pairs = []
+    for i in range(size - first):
+        values = [0, 0]
+        for c in range(1 if mono else 2):
+            k = (mean[c] >> 4).bit_length()
+            q = 0
+            while q < 8 and bit():
+                q += 1
+            u = (q << k) | bits(k) if q < 8 else bits(20)
+            e = -(u >> 1) - 1 if u & 1 else u >> 1
+            d = e + d1[c] if flags >> c & 1 and i >= 2 else e
+            values[c] = v1[c] + d
+            v1[c], d1[c] = values[c], d
+            mean[c] += u - (mean[c] >> 3)
+        left = values[0]
+        pairs.append((left, left) if mono else (left, left + values[1]))
+        if i % 2 == 1 and at >> 3 >= 1424:
+            break
+    return first, pairs, mono
+```
+
+### Lost sound
+
+The block number and byte 3 say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
+stay together. It should fill the gap like this:
+
+1. Take the last 20 ms before the gap, left plus right. Find the distance from 2 to 80 ms at which the sound before it
+   is most similar, that is with the largest normalised correlation.
+2. Repeat the sound of that distance, for left and right alike, and fade it to silence over 40 ms.
+3. Blend over 2 ms into the sound after the gap.
+
+A simple receiver may play silence instead, with a fade of about 1 ms on both sides so that it does not click.
 
 The sample rates follow the clock of the C64 and differ slightly from the nominal values. A receiver that plays for a
 long time has to adapt to the rate at which the packets arrive.
+
+## Examples
+
+### A picture
+
+The one video packet of a picture that is black with a block of 8 x 8 pixels of colour 1, its left upper corner at
+pixel 16 of line 8. It is the first packet of a PAL stream: packet 0 and frame 0, the last packet of the picture,
+136 for 272 lines.
+
+```hex
+00 00 00 00 00 80 80 01 88 04 02 00 ff ff fe ff
+fa df 6c 72 cc 93 ad f4 cf cf 61 ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
+ff ff ff ff ff ba 8f 11
+```
+
+The decoder gives 384 x 272 colour numbers: 1 for the pixels 16 to 23 of the lines 8 to 15, 0 everywhere else.
+
+### Sound
+
+The one packet of block 0 at 48 kHz, mono. Byte 2 is 4: format 0, mono, no prediction.
+
+```hex
+00 00 04 00 21 01 24 00 09 40 02 90 00 09 90 80
+04 12 48 50 a0 40 81 02 05 16 16 16 16 16 16 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00 00 00 00 00 00 00 00 00 00 00 00
+```
+
+It decodes to 384 pairs with equal sides. Pairs 0 and 1 are 100, pairs 2 and 3 are 95, and so on down in steps of 5 every
+two pairs, to 5 in pairs 38 and 39. All pairs from 40 on are 0.
