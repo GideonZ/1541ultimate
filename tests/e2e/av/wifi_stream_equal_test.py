@@ -86,7 +86,7 @@ def sound(api: UltimateApi, address: str, standard: str) -> None:
             result = sc.compare_audio(wired, wifi, options.get("channel_mode", "auto"),
                                       options.get("sample_rate", 48000))
             result.check()
-            detail(f"{result.compared} of {result.received} pairs, {result.offset} apart")
+            detail(f"{result}, {result.offset} pairs apart")
 
 
 def main() -> int:

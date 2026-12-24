@@ -22,12 +22,12 @@ TAPS = ((0, 7), (2, -20), (4, 44), (6, -95), (8, 320), (9, 512), (10, 320), (12,
         (18, 7))
 TAP_SHIFT = 10
 FILTER_START = 10       # pairs of the first block at 24 kHz that depend on the state before the stream
-AUTO_STEPS = AUTO_TOLERANCE // 2    # how far such a sample may be from each side
 ANCHOR_PAIRS = 64
 ANCHOR_VALUES = 16      # different values an anchor needs, to be found in one place only
 ANCHORS = 6
 MAX_REPORTS = 8
 PICTURES_NEEDED = 0.9   # of the Wi-Fi pictures
+ARRIVED_NEEDED = 0.5    # of the Wi-Fi packets between the first and the last
 
 
 @dataclass
@@ -40,6 +40,8 @@ class Comparison:
     offset: int = 0             # wired frame number or pair minus that of Wi-Fi
     incomplete: int = 0         # Wi-Fi pictures with packets or lines missing
     needed: float = 0.5         # the share of the received that has to be compared
+    lost: int = 0               # Wi-Fi packets between the first and the last that did not arrive
+    sent: int = 0               # all of these
 
     @property
     def share(self) -> float:
@@ -47,7 +49,13 @@ class Comparison:
 
     def __str__(self) -> str:
         text = f"{self.compared} of {self.received} {self.what} compared ({self.share:.1%})"
-        return text + (f", {self.incomplete} incomplete" if self.incomplete else "")
+        return (text + (f", {self.incomplete} incomplete" if self.incomplete else "")
+                + (f", {self.lost} of {self.sent} packets lost" if self.lost else ""))
+
+    def count_lost(self, datagrams: list[bytes]) -> None:
+        numbers = set(unwrap([int.from_bytes(data[:2], "little") for data in datagrams]))
+        self.sent = max(numbers) - min(numbers) + 1 if numbers else 0
+        self.lost = self.sent - len(numbers)
 
     def note(self, text: str) -> None:
         self.wrong += 1
@@ -61,6 +69,8 @@ class Comparison:
                           + "; ".join(self.reports))
         if not self.compared:
             raise Failure(f"{self.what}: nothing was compared")
+        if self.sent - self.lost < ARRIVED_NEEDED * self.sent:
+            raise Failure(f"{self.what}: only {self}, at least {ARRIVED_NEEDED:.0%} have to arrive")
         if self.compared < self.needed * self.received:
             raise Failure(f"{self.what}: only {self}, at least {self.needed:.0%} are needed")
 
@@ -92,6 +102,7 @@ def compare_video(wired: list[bytes], wifi: list[bytes]) -> Comparison:
     references = {frame.number: frame for frame in pictures(wired, result, "wired")[0]}
     received, result.incomplete = pictures(wifi, result, "Wi-Fi")
     result.received = len(received) + result.incomplete
+    result.count_lost(wifi)
     # The stop of the stream cuts its last picture after any line, also after 240, the height of NTSC.
     if len(received) > 1 and received[-1].height < received[-2].height:
         received.pop()
@@ -204,6 +215,7 @@ def compare_audio(wired: list[bytes], wifi: list[bytes], channel_mode: str = "au
     step = 2 if half else 1
     pieces = sound_pieces(wifi, result, channel_mode, half)
     result.received = sum(len(piece.pairs) for piece in pieces)
+    result.count_lost(wifi)
     reference = wired_pairs(wired)
     if half:
         reference = half_rate_at_every_pair(reference)
@@ -212,9 +224,7 @@ def compare_audio(wired: list[bytes], wifi: list[bytes], channel_mode: str = "au
         left, right = expected
         if not mono:
             return got != expected
-        if channel_mode == "auto":
-            return max(abs(got[0] - left), abs(got[0] - right)) > AUTO_STEPS
-        return got[0] != (left + right) >> 1
+        return got[0] != (left + right) >> 1 or (channel_mode == "auto" and abs(left - right) > AUTO_TOLERANCE)
 
     def matching(offset: int, piece: SoundPiece, at: int) -> int:
         count = 0

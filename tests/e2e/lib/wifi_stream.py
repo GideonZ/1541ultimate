@@ -180,14 +180,15 @@ class Run:
         return sink
 
     def _start(self, stream: str, address: str, wifi: bool, options: dict) -> None:
+        # Before the call: a start whose answer is lost still gets its stop.
+        if (stream, wifi) not in self._started:
+            self._started.append((stream, wifi))
         if wifi:
             start_wifi(self.api, stream, address, **options)
         else:
             code, text = call_stream(self.api, stream, "start", ip=address, **options)
             if code != 200:
                 raise Failure(f"{stream}:start answered HTTP {code}: {' '.join(text.split())[:160]}")
-        if (stream, wifi) not in self._started:
-            self._started.append((stream, wifi))
 
     def restart_video(self, wifi: bool, **options: object) -> None:
         """Start the video stream again to the receiver it already has."""

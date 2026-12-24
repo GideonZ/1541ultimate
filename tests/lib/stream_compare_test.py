@@ -186,7 +186,7 @@ BLOCKS = 8
 
 
 def recording(mode: str, half: bool, lead: int = 500, sides: int | None = None, spoil: int | None = None,
-              spoil_side: int = 0, tolerance: int = sc.AUTO_TOLERANCE) -> sc.Comparison:
+              spoil_side: int = 0, tolerance: int = sc.AUTO_TOLERANCE, spoil_by: int = 3) -> sc.Comparison:
     """Wired sound, and the Wi-Fi sound of the same from `lead` pairs later on."""
     length = BLOCKS * se.SOUND_PAIRS
     source = noise(lead + length + 600, sides=sides)
@@ -194,7 +194,9 @@ def recording(mode: str, half: bool, lead: int = 500, sides: int | None = None, 
     heard = se.half_rate(sent) if half else list(sent)
     if spoil is not None:
         pair = list(heard[spoil])
-        pair[spoil_side] += 3
+        pair[spoil_side] += spoil_by
+        if spoil_by == 1:       # both sides, so that the mean moves by one step too
+            pair[1 - spoil_side] += 1
         heard[spoil] = tuple(pair)
     size = se.SOUND_PAIRS // (2 if half else 1)
     wifi = []
@@ -218,6 +220,8 @@ def case_audio_mono() -> None:
     result.check()
     # A device that calls a block mono although its sides are 2 further apart than allowed.
     found(recording("auto", False, sides=sc.AUTO_TOLERANCE + 2, tolerance=sc.AUTO_TOLERANCE + 2), "mono: ")
+    # One step beside the mean, although it is close to both sides.
+    found(recording("auto", False, sides=2, spoil=1000, spoil_by=1), "block 42 pair 232 mono")
     wrong_mode = sc.compare_audio(wired_audio(noise(2000, sides=2)),
                                   se.encode_sound(noise(384, sides=2), "auto"), "stereo")
     found(wrong_mode, "mono in a stereo stream")
@@ -240,7 +244,7 @@ def case_audio_wrong_stream() -> None:
     found(sc.compare_audio(wired, stereo, "mono"), "stereo in a mono stream")
     found(sc.compare_audio(wired, stereo, "stereo", 24000), "not at 24000 Hz")
     # One side as the mono sample of `auto`: right for that side, too far from the other.
-    apart = [(left, left + (sc.AUTO_STEPS + 2) * (384 <= at < 768)) for at, (left, _) in enumerate(source)]
+    apart = [(left, left + (sc.AUTO_TOLERANCE + 2) * (384 <= at < 768)) for at, (left, _) in enumerate(source)]
     found(sc.compare_audio(wired_audio(apart), se.encode_sound([(left, left) for left, _ in apart[:768]], "auto"),
                            "auto"), "mono: ")
     found(sc.compare_audio(wired_audio(source[:384]), se.encode_sound(source[:1920], "stereo"), "stereo"),
@@ -260,6 +264,22 @@ def case_audio_disorder() -> None:
     loud = noise(2000, spread=32767)
     result = sc.compare_audio(wired_audio(loud), se.encode_sound(loud[:1536], "stereo", half=True), "stereo", 24000)
     result.check()
+
+
+def case_loss() -> None:
+    """What did not arrive cannot be compared: it is reported, and a stream that lost half of itself fails."""
+    source = noise(4600)
+    blocks = se.encode_sound(source[:3840], "stereo")
+    result = sc.compare_audio(wired_audio(source), blocks[:4] + blocks[6:], "stereo")
+    result.check()
+    expect("2 of 10 packets lost" in str(result), f"{result}")
+    found(sc.compare_audio(wired_audio(source), [blocks[0], blocks[9]], "stereo"), "8 of 10 packets lost")
+    wired, wifi = wired_video(range(10, 22)), [wifi_video((n,), 0) for n in range(10, 22)]
+    numbered = [struct.pack("<H", at) + packet[2:] for at, packet in enumerate(compare_packets(wifi))]
+    result = sc.compare_video(wired, numbered[:3] + numbered[4:])
+    result.check()
+    expect(result.lost == 1, f"{result}")
+    found(sc.compare_video(wired, [numbered[0], numbered[-1]]), "packets lost")
 
 
 def case_audio_nothing() -> None:
@@ -283,6 +303,7 @@ CASES = (
     ("sound of the wrong mode or rate, and a short wired recording", case_audio_wrong_stream),
     ("sound out of order, with a wrong first block, and at full level", case_audio_disorder),
     ("sound with nothing to compare fails", case_audio_nothing),
+    ("lost packets are counted, and a stream that lost most of them fails", case_loss),
 )
 
 
