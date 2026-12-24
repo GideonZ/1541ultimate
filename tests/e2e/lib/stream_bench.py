@@ -609,6 +609,7 @@ class Rig:
         self.started_at = 0.0           # when the last start or stop was answered
         self.restart_asked: float | None = None     # a change of the standard the Wi-Fi task has to act on
         self.acted = 0.0                # when the last action that leaves packets on their way was done
+        self.left = -DRAIN_S            # when the last action that ended or replaced a stream was done
         self.only_new: bool | None = None   # since mark(): only streams that were off have been started
         self.skips: list[tuple[str, str]] = []
         self._raw = False
@@ -637,6 +638,8 @@ class Rig:
     def done(self, leaves_packets: bool = True) -> None:
         """An action has been answered; a Wi-Fi start or stop takes a while and the old stream runs meanwhile."""
         self.acted = self.bench.now()
+        if leaves_packets:
+            self.left = self.acted
         self.only_new = False if leaves_packets else self.only_new is not False
 
     def since(self, mark: float) -> float:
@@ -767,7 +770,7 @@ class Rig:
                             f"packets of {NAMES[running.key]}")
 
     def check_silence(self, mark: float) -> None:
-        start = self.since(mark)
+        start = max(self.since(mark), self.left + DRAIN_S)      # the action may be just before the mark
         used = {running.ip for running in self.model.values()}
         unused = [(key, sink) for key, sink in self.sinks.items() if sink.address not in used]
         if not unused:

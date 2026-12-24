@@ -232,6 +232,30 @@ def two_restarts() -> None:
         sb.expect([sb.number_of(d) for d in kept] == [0, 1, 2], f"frame {frame}: {len(kept)} packets kept")
 
 
+def packet_under_way_at_a_stop() -> None:
+    """The last packet of a stopped stream may arrive after the next mark and the next start.
+    One that comes much later is an error."""
+    for arrives, allowed in ((1.003, True), (1.0 + sb.DRAIN_S + 0.05, False)):
+        clock = SimpleNamespace(now=1.0)
+        bench = SimpleNamespace(now=lambda c=clock: c.now)
+        bench.wait = lambda *_, c=clock: setattr(c, "now", 2.0)
+        rig = sb.Rig(bench)
+        key = (sb.AUDIO, sb.ETHERNET)
+        sink = rig.sinks["test"] = sb.Sink("192.0.2.1:11001", sb.ETHERNET)
+        rig.model[key] = sb.Running(*key, sink.address)
+        rig.stopped(*key)
+        clock.now = 1.001
+        mark = rig.mark()
+        rig.started(sb.Running(sb.AUDIO, sb.WIFI, "192.0.2.1:12001"))
+        sink.feed(bytes(100), arrives)
+        try:
+            rig.check_silence(mark)
+        except sb.Failure as exc:
+            sb.expect(not allowed, f"a packet {arrives - 1.0:.3f} s after the stop: {exc}")
+        else:
+            sb.expect(allowed, f"a packet {arrives - 1.0:.3f} s after the stop is not reported")
+
+
 def device_bench_parts() -> None:
     """What DeviceBench itself does, which the stand-in replaces."""
     def bench_with(code: int, body: bytes):
@@ -302,6 +326,8 @@ def main() -> int:
                 device_bench_parts()
                 repeated_packets()
                 two_restarts()
+            with check("a packet that was on its way when its stream stopped"):
+                packet_under_way_at_a_stop()
             if deep:
                 with check("what the deep level and the quick core suite find"):
                     for label, suites, level in (("deep", [d[1] for d in defects], "deep"),
