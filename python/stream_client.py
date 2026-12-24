@@ -28,6 +28,8 @@ REORDER = 8
 # complete bytes ends after an even number of pairs, and the block goes on in a second packet.
 SOUND_PAIRS = 384
 SOUND_FULL = 1424
+BLOCKS_AHEAD = 250      # a step of up to this many blocks is the next block or a gap
+BLOCKS_BEHIND = 16      # a packet of up to this many blocks back is late
 
 def sound_packet(data):
     """One Wi-Fi sound packet: the first pair of its block, the pairs as 16 bit stereo PCM, and whether it is mono.
@@ -94,6 +96,7 @@ class Audio:
         self.rate = 48000
         self.mono = None
         self.unknown = False
+        self.lost = 0           # packets of Wi-Fi sound that are missing
 
     def feed(self, data, wifi):
         """The record of one packet, or None for a packet that adds nothing."""
@@ -121,13 +124,16 @@ class Audio:
             if not first or first < self.filled:
                 return None     # a repeated packet
             missing = first - self.filled
+            self.lost += missing > 0
         elif self.block is not None:
             step = (number - self.block) % 65536
-            if 65536 - step <= REORDER:
+            if step >= 65536 - BLOCKS_BEHIND:
                 return None     # late
-            # A larger step back is a restarted stream, which leaves nothing to fill.
-            if step < 32768:
-                missing = self.size - self.filled + (step - 1) * size + first
+            # Otherwise the stream has started again, or was away too long, which leaves nothing to fill.
+            if step <= BLOCKS_AHEAD:
+                unfinished = self.size - self.filled
+                missing = unfinished + (step - 1) * size + first
+                self.lost += (unfinished > 0) + step - 1 + (first > 0)
         self.block, self.size, self.rate = number, size, rate
         self.mono = None if unknown else mono
         if unknown:
@@ -256,7 +262,7 @@ class Client:
         self.senders = {}
         self.sound = Audio()
         self.frame, self.code, self.audio = None, None, deque(maxlen=40)
-        self.report, self.frames = b"", 0
+        self.report, self.frames, self.drawn = b"", 0, 0
         self.since = self.last_packet = time.monotonic()
         self.hinted = False
     def stop(self):
@@ -324,6 +330,8 @@ class Client:
                         if item is not None:
                             self.audio.append(item)
                     self.stats[kind].note(data)
+                    if kind == "audio" and self.interface == "wifi":
+                        self.stats[kind].lost = self.sound.lost     # a half of a block has no number of its own
                     self.last_packet = time.monotonic()
                 except (ValueError, BlockingIOError):
                     pass
@@ -336,8 +344,8 @@ class Client:
                 sound = {None: None, False: "stereo", True: "mono"}[self.sound.mono]
                 self.report = json.dumps([self.interface, round(self.frames / elapsed, 1),
                     *[(round(s.octets * 8 / elapsed / 1e6, 2), s.lost) for s in self.stats.values()],
-                    sound]).encode()
-                self.frames, self.since = 0, now
+                    sound, round(self.drawn / elapsed, 1)]).encode()
+                self.frames, self.drawn, self.since = 0, 0, now
                 for s in self.stats.values():
                     s.octets = 0
     def records(self, viewer):
@@ -375,6 +383,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if not self.allowed():
             return
+        # The page reports the pictures it has drawn since its last report.
+        if self.path.startswith("/drawn/") and self.path[7:].isdigit():
+            with self.server.client.lock:
+                self.server.client.drawn += int(self.path[7:])
+            return self.respond(200, b"OK")
         if self.path not in ("/wifi", "/ethernet"):
             return self.send_error(404)
         try:
@@ -471,6 +484,15 @@ class PictureDecoder {
 # Fills a gap of `missing` sample pairs between `history` and `next`, both interleaved stereo: the sound before the
 # gap goes on with the period that matches it best, fades to silence over 40 ms and blends into `next` over 2 ms.
 SOUND_JS = r"""
+// Times in seconds: `next` is the end of the queued sound, where the gap and the block after it follow. What of
+// the gap has passed is skipped, so that the block is heard when it would have been without the loss.
+function playTime(next, now, gap, block) {
+  if (next > now + 0.18) return null;         // too much is queued already
+  const due = next + gap;                     // when the block is to be heard
+  if (due < now) return { at: now + 0.06, skip: gap, next: now + 0.06 + block };
+  const skip = Math.max(0, now - next);
+  return { at: next + skip, skip, next: due + block };
+}
 function fillGap(history, missing, next, rate) {
   const gap = new Int16Array(2 * missing), out = next.slice();
   const span = rate / 50, low = rate / 500, high = rate * 0.08, fade = rate * 0.04, have = history.length >> 1;
@@ -522,8 +544,10 @@ const worker=new Worker(URL.createObjectURL(new Blob([document.querySelector('#d
 // Only the newest picture waits for the worker, so a slow page skips pictures.
 function decodeNext(){if(!busy&&waiting){worker.postMessage(waiting);waiting=null;busy=true;}}
 worker.onmessage=e=>{busy=false;frame=e.data;decodeNext();};
-function redraw(){if(frame){draw(frame);frame=null;}requestAnimationFrame(redraw);}
-requestAnimationFrame(redraw);
+let drawn=0;
+function redraw(){if(frame){draw(frame);frame=null;drawn++;}requestAnimationFrame(redraw);}
+function reportDrawn(){fetch('/drawn/'+drawn,{method:'PUT'});drawn=0;}
+requestAnimationFrame(redraw);setInterval(reportDrawn,1000);
 async function change(i){let r=await fetch('/'+i,{method:'PUT'});if(!r.ok)alert(await r.text());}
 async function shot(){let r=await fetch('/screenshot.png');if(!r.ok)return alert(await r.text());
  let a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='screenshot.png';a.click();
@@ -544,19 +568,19 @@ function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,tr
  let kept=new Int16Array(history.length+all.length);kept.set(history);kept.set(all,history.length);
  history=kept.slice(Math.max(0,kept.length-rate/5));
  if(!audio||!gain.gain.value||!all.length)return;
- let now=audio.currentTime;if(next>now+0.18)return;if(next<now)next=now+0.06;
+ let when=playTime(next,audio.currentTime,filled.gap.length/2/rate,filled.next.length/2/rate);if(!when)return;
  // The output stays stereo; a mono block has the same samples on both sides.
  let b=audio.createBuffer(2,all.length/2,rate);
  for(let c=0;c<2;c++){let a=b.getChannelData(c);for(let i=0;i<a.length;i++)a[i]=all[2*i+c]/32768;}
- let s=audio.createBufferSource();s.buffer=b;s.connect(gain);s.start(next);next+=b.duration;}
+ let s=audio.createBufferSource();s.buffer=b;s.connect(gain);s.start(when.at,when.skip);next=when.next;}
 function handle(k,d){
  if(k===80)palette=d;
  if(k===70){let colours=new Uint8Array(d.length*2);
   for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;frame={lines:d.length/192,colours};}
  if(k===67){waiting={lines:d[0]|d[1]<<8,code:d.slice(2)};decodeNext();}
  if(k===65)play(d);
- if(k===83){let [i,f,v,a,m]=JSON.parse(new TextDecoder().decode(d));
- stats.textContent=i+' | '+f+' fps | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
+ if(k===83){let [i,f,v,a,m,d]=JSON.parse(new TextDecoder().decode(d));
+ stats.textContent=i+' | '+f+' fps received, '+d+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
   +(m?' | '+m:'');}}
 (async()=>{let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
  for(;;){let {value,done}=await reader.read();if(done)break;
@@ -572,7 +596,8 @@ def main():
     p.add_argument("--interface", choices=("ethernet", "wifi"), default="ethernet")
     p.add_argument("--channel-mode", choices=("auto", "stereo", "mono"), help="Wi-Fi sound, default auto")
     p.add_argument("--frame-interval", type=int, choices=range(1, 256), metavar="N")
-    p.add_argument("--sample-rate", type=int, choices=(48000, 24000), help="Wi-Fi sound, default 48000")
+    p.add_argument("--sample-rate", type=int, choices=(48000, 24000), help="Wi-Fi sound, default 48000. 24000 with stereo is closer to the "
+                   "Ethernet sound than 48000 with mono, at about the same data rate")
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
         p.add_argument("--" + kind + "-port", type=int, default=port)
     for flag in ("no-audio", "no-browser"):

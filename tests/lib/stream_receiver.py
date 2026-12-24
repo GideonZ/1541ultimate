@@ -64,6 +64,8 @@ SOUND_HEADER_BYTES = 4
 SOUND_PAIRS = 384               # of a block at 48 kHz, half of it at 24 kHz
 SOUND_FULL = 1424               # a packet with this many complete bytes ends after an even number of pairs
 SOUND_PACKET_LIMIT = 1440
+BLOCKS_AHEAD = 250              # a step of up to this many blocks is the next block or a gap
+BLOCKS_BEHIND = 16              # a packet of up to this many blocks back is late
 SOUND_STRAIGHT_0 = 0x01
 SOUND_STRAIGHT_1 = 0x02
 SOUND_MONO = 0x04
@@ -958,6 +960,11 @@ class AudioReceiver:
             self._filled += pairs   # the second packet of a divided block
             self._keep_samples(packet.samples)
             return
+        if sequence.last is not None:
+            step = (packet.number - sequence.last) % COUNTER_MODULUS
+            if BLOCKS_AHEAD < step < COUNTER_MODULUS - BLOCKS_BEHIND:
+                # The stream has started again, or was away too long to fill: nothing is missing.
+                sequence.last, self._block, self._filled = None, 0, 0
         previous, open_pairs = sequence.last, self._block - self._filled
         late = sequence.reordered
         skipped = sequence.note(packet.number)
