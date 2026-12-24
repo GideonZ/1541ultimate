@@ -8,6 +8,7 @@ use work.core_pkg.all;
 entity csr is
 generic (
     g_hart_id   : natural := 0;
+    g_trng      : boolean := false;
     g_version   : std_logic_vector(31 downto 0) := X"475A0001"
 );
 port
@@ -22,6 +23,7 @@ port
 end entity;
 
 architecture arch of csr is
+    constant c_seed         : std_logic_vector(11 downto 0) := X"015";
     constant c_mstatus      : std_logic_vector(11 downto 0) := X"300";
     constant c_misa         : std_logic_vector(11 downto 0) := X"301";
     constant c_mie          : std_logic_vector(11 downto 0) := X"304";
@@ -51,8 +53,10 @@ architecture arch of csr is
 
     signal rdata        : std_logic_vector(31 downto 0) := (others => '0');
     signal wdata        : std_logic_vector(31 downto 0) := (others => '0');
+    signal seed         : std_logic_vector(31 downto 0);
 begin
     with csr_i.address select rdata <=
+        seed        when c_seed,     -- seed (Zkr; reading has a side effect)
         --          when X"F11", -- Vendor ID
         marchid     when X"F12", -- Architecture ID (R/O)
         mimpid      when X"F13", -- Implementation ID (R/O)
@@ -94,6 +98,40 @@ begin
 
     -- report pending interrupt in mip
     mip_mei <= int_i;
+
+    r_trng: if g_trng generate
+        constant c_rings    : positive := 6;
+        signal raw          : std_logic_vector(c_rings-1 downto 0);
+        signal seed_read    : std_logic;
+    begin
+        seed_read <= csr_i.enable and ena_i when csr_i.address = c_seed else '0';
+
+        i_rings: entity work.trng_rings
+        generic map (
+            g_rings => c_rings
+        )
+        port map (
+            clock   => clock,
+            reset   => reset,
+            raw_o   => raw
+        );
+
+        i_trng: entity work.trng
+        generic map (
+            g_rings => c_rings
+        )
+        port map (
+            clock   => clock,
+            reset   => reset,
+            raw_i   => raw,
+            read_i  => seed_read,
+            seed_o  => seed
+        );
+    end generate;
+
+    r_no_trng: if not g_trng generate
+        seed <= (others => '0');
+    end generate;
     
     process(clock)
     begin

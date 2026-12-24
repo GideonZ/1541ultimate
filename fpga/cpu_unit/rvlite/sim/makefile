@@ -148,6 +148,24 @@ $(TESTBENCH)_DO_GUI_BEFORE		:=
 $(TESTBENCH)_DO_GUI_AFTER		:= 
 $(TESTBENCH)_DO_GUI_OVERRIDE	:= 
 
+TESTBENCH 						:= tb_trng
+TESTBENCHES						:= $(TESTBENCHES) $(TESTBENCH)
+$(TESTBENCH)_SRC				:= 
+$(TESTBENCH)_ENTITY				:= 
+$(TESTBENCH)_TIME				:= 
+$(TESTBENCH)_DO_GUI_BEFORE		:= 
+$(TESTBENCH)_DO_GUI_AFTER		:= 
+$(TESTBENCH)_DO_GUI_OVERRIDE	:= 
+
+TESTBENCH 						:= tb_seed
+TESTBENCHES						:= $(TESTBENCHES) $(TESTBENCH)
+$(TESTBENCH)_SRC				:= 
+$(TESTBENCH)_ENTITY				:= 
+$(TESTBENCH)_TIME				:= 
+$(TESTBENCH)_DO_GUI_BEFORE		:= 
+$(TESTBENCH)_DO_GUI_AFTER		:= 
+$(TESTBENCH)_DO_GUI_OVERRIDE	:= 
+
 ###############################################################################
 #### Testcases
 ###############################################################################
