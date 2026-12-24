@@ -152,27 +152,6 @@ public:
     uint32_t get_inode(void) { return inode; }
 };
 
-class DirectoryOnFTP : public Directory
-{
-    int index;
-    FileSystemFTP *ftpfs;
-    IndexedList<FileInfo *> children;
-
-public:
-    DirectoryOnFTP(FileSystemFTP *fs) : ftpfs(fs), index(0), children(16, NULL) { }
-    ~DirectoryOnFTP() {
-        for(int i=0;i<children.get_elements();i++) {
-            FileInfo *inf = children[i];
-            if (inf) {
-                delete inf;
-            }
-        }
-    }
-
-    FRESULT list(const char *path);
-    FRESULT get_entry(FileInfo &info);
-};
-
 class FTPServer : public CachedTreeNode
 {
 public:
