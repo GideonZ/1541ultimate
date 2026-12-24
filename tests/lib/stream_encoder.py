@@ -10,7 +10,7 @@ from __future__ import annotations
 import random
 import struct
 
-AUTO_TOLERANCE = 8      # the largest difference of left and right that the firmware lets `auto` send as mono
+AUTO_TOLERANCE = 16     # the largest difference of left and right that the firmware lets `auto` send as mono
 
 PIXELS = 384
 CODED_LINES = 272

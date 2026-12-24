@@ -429,10 +429,10 @@ TEST(WifiStreamerTest, AudioStartSetsModeAndRateWithStartBit)
         b.block.regs[WSTR_AUDIO_TOLERANCE] = 0xEE;
         ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, c.channels, c.half_rate));
         EXPECT_EQ(c.control | WSTR_CTRL_VIDEO_ON, (int)b.block.regs[WSTR_CONTROL]);
-        EXPECT_EQ(8, (int)b.block.regs[WSTR_AUDIO_TOLERANCE]);
+        EXPECT_EQ(16, (int)b.block.regs[WSTR_AUDIO_TOLERANCE]);
         // Tolerance first, then mode, rate and start bit in one write.
         ASSERT_EQ((size_t)WSTR_TEMPLATE_SIZE + 2, b.block.events.size());
-        EXPECT_EQ(std::string("W91=08"), b.block.events[WSTR_TEMPLATE_SIZE]);
+        EXPECT_EQ(std::string("W91=10"), b.block.events[WSTR_TEMPLATE_SIZE]);
         EXPECT_EQ(std::string("W80="), b.block.events.back().substr(0, 4));
         EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
     }

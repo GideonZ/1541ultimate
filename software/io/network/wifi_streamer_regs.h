@@ -32,7 +32,7 @@
 #define WSTR_FRAMES_SENT            0x8E  // 8 bits, wraps
 #define WSTR_AUDIO_DROPPED          0x8F  // 8 bits, wraps
 #define WSTR_AUDIO_TOLERANCE        0x91  // largest difference of left and right that auto sends as mono
-#define  WSTR_TOLERANCE_DEFAULT     8
+#define  WSTR_TOLERANCE_DEFAULT     16
 
 #define WSTR_RING_SIZE              0x40000  // 256 KB
 #define WSTR_RING_ALIGN             0x10000
