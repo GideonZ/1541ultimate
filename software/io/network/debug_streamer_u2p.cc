@@ -228,13 +228,13 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         int stopAfter = cmd->bufferSize;
         cmd->bufferSize = 0;
 
-        if (xTimerChangePeriod(timers[streamID], stopAfter, 50) == pdTRUE) {
-            if (xTimerStart(timers[streamID], 50) != pdTRUE) {
-                return SSRET_INTERNAL_ERROR;
-            }
-            printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
-
+        // This starts the timer too. Without its time limit, the stream does not run at all.
+        if (!timers[streamID] || (xTimerChangePeriod(timers[streamID], stopAfter, 50) != pdTRUE)) {
+            streams[streamID].enable = 0;
+            calculate_udp_headers(streamID);
+            return SSRET_INTERNAL_ERROR;
         }
+        printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
     }
 
     return SSRET_OK;

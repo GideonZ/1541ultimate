@@ -297,13 +297,12 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         int stopAfter = cmd->bufferSize;
         cmd->bufferSize = 0;
 
-        if (xTimerChangePeriod(timers[streamID], stopAfter, 50) == pdTRUE) {
-            if (xTimerStart(timers[streamID], 50) != pdTRUE) {
-                return SSRET_INTERNAL_ERROR;
-            }
-            printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
-
+        // This starts the timer too. Without its time limit, the stream does not run at all.
+        if (!timers[streamID] || (xTimerChangePeriod(timers[streamID], stopAfter, 50) != pdTRUE)) {
+            stopWiredStream(streamID);
+            return SSRET_INTERNAL_ERROR;
         }
+        printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
     }
 
     return SSRET_OK;
@@ -347,6 +346,7 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
         }
     }
     if (!*dest_host) {
+        if (cmd->user_interface) cmd->user_interface->popup("No destination address.", BUTTON_OK);
         return SSRET_INVALID_PARAMETER;
     }
 
@@ -861,41 +861,30 @@ void DataStreamer :: calculate_udp_headers(int id)
     if ((id < 0) || (id >> 3)) {
         return;
     }
-    stream_config_t *stream = &streams[id];
+    volatile uint8_t *hardware = (volatile uint8_t *)U64_UDP_BASE + 64 * id;
+    const uint8_t mode = (id == STREAM_ID_DEBUG) ? cfg->get_value(CFG_STREAM_BUSMODE) : 0;
 
-    if ((my_ip == 0) || (stream->enable == 0)) {
-        taskENTER_CRITICAL(); // REST, menu, DMA service and timers change this register
+    // REST, menu, DMA service and timers start and stop the same stream. In one step, the
+    // hardware always gets the destination and the state that were set last.
+    taskENTER_CRITICAL();
+    const stream_config_t stream = streams[id];
+    if ((my_ip == 0) || (stream.enable == 0)) {
         U64_ETHSTREAM_ENA &= ~(1 << id); // disable
         taskEXIT_CRITICAL();
         return;
     }
-
-    uint8_t *hardware = (uint8_t *)U64_UDP_BASE;
-    hardware += 64 * id;
-
-    printf("__Calculate UDP Headers__\nID = %d, IP = %08x, Dest = %08x:%d, Enable = %d\n", id, my_ip, stream->dest_ip, stream->dest_port, stream->enable);
-
-    stream_udp_header(header, id, my_mac, my_ip, stream->dest_mac, stream->dest_ip, stream->dest_port);
-
-    // copy to hw
-    for(int i=0;i<42;i++) {
+    stream_udp_header(header, id, my_mac, my_ip, stream.dest_mac, stream.dest_ip, stream.dest_port);
+    for (int i = 0; i < 42; i++) {
         hardware[i] = header[i];
     }
-
-    dump_hex_relative(header, 42);
-
-    if (id == 2) { // debug stream
-        uint8_t mode = cfg->get_value(CFG_STREAM_BUSMODE);
-        taskENTER_CRITICAL();
+    if (id == STREAM_ID_DEBUG) {
         U64_ETHSTREAM_ENA &= 0x0F;
         U64_ETHSTREAM_ENA |= (modeBytes[mode & 7] << 4);
-        taskEXIT_CRITICAL();
         debug_bus_mode = (mode < 7) ? modes[mode] : modes[0];
     }
-    // enable, unless another task has ended the stream in the meantime
-    taskENTER_CRITICAL();
-    if (stream->enable) {
-        U64_ETHSTREAM_ENA |= (1 << id);
-    }
+    U64_ETHSTREAM_ENA |= (1 << id);
     taskEXIT_CRITICAL();
+
+    printf("__Calculate UDP Headers__\nID = %d, IP = %08x, Dest = %08x:%d\n", id, my_ip, stream.dest_ip, stream.dest_port);
+    dump_hex_relative(header, 42);
 }
