@@ -439,7 +439,7 @@ class DeviceBench(Bench):
             expect(len(found) == 1, f"expected one {label!r} entry, got {choices}")
             expect((found[0].strip() != label) == (not start),
                    f"the menu does not offer to {'start' if start else 'stop'} {label}: {choices}")
-            browser.choose_overlay_item(choices, found[0])
+            browser.choose_overlay_item(choices, found[0], seek=False)
             if start:
                 browser.wait_for_text("Send to")
                 browser.press("ESC" if cancel else "ENTER")

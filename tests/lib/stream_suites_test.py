@@ -65,7 +65,7 @@ class FakeBrowser:
     def wait_for_overlay(self, _before):
         return list(self.entries)
 
-    def choose_overlay_item(self, labels, label):
+    def choose_overlay_item(self, labels, label, *, seek=True):
         expect(label in labels, f"no {label!r} in {labels}")
         if label not in ("Streams", "Developer"):
             self.log.append(("chosen", label))

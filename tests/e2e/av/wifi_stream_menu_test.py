@@ -72,7 +72,7 @@ def choose(api: UltimateApi, stream: str, stop: bool, popup: str = "") -> None:
     with streams_menu(api) as (browser, choices):
         label, stops = entry(choices, stream)
         expect(stops == stop, f"the menu offers to {'stop' if stops else 'start'} the {stream} stream: {choices}")
-        browser.choose_overlay_item(choices, label)  # and presses ENTER on it
+        browser.choose_overlay_item(choices, label, seek=False)  # and presses ENTER on it
         if stop:
             return
         browser.wait_for_text("Send to")

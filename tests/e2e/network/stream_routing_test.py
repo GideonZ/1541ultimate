@@ -360,7 +360,7 @@ def menu_controls(api: UltimateApi, wired: str, wireless: str | None, local: str
                 matches = [choice for choice in choices if choice.endswith(label)]
                 if len(matches) != 1:
                     raise Failure(f"expected one {label!r} entry, got {choices}")
-                browser.choose_overlay_item(choices, matches[0])  # and press ENTER on it
+                browser.choose_overlay_item(choices, matches[0], seek=False)  # and press ENTER on it
                 if start:
                     browser.wait_for_text("Send to")
                     browser.press("ESC" if cancel else "ENTER")
