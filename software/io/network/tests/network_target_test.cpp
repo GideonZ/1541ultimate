@@ -82,6 +82,21 @@ static volatile bool nomem_forever = false;
 static volatile int nomem_refused = 0;   // send() calls refused so far
 
 static volatile int partial_state = 0;   // 1: the next send takes half, then every send fails
+
+// Every send() and sendto() call, whether it succeeds or not, and the port the last one was for.
+static volatile int send_calls = 0;
+static volatile int last_send_port = -1;
+
+static void note_send(int fd, const struct sockaddr *to)
+{
+    struct sockaddr_in peer = {};
+    socklen_t len = sizeof(peer);
+    if (!to && getpeername(fd, (struct sockaddr *)&peer, &len) == 0) {
+        to = (const struct sockaddr *)&peer;
+    }
+    send_calls++;
+    last_send_port = to ? ntohs(((const struct sockaddr_in *)to)->sin_port) : -1;
+}
 extern "C" int __real_close(int);
 static volatile int close_sndtimeo_us = -1;   // SO_SNDTIMEO of the last socket closed
 
@@ -97,6 +112,7 @@ extern "C" int __wrap_close(int fd)
 
 extern "C" ssize_t __wrap_send(int fd, const void *data, size_t len, int flags)
 {
+    note_send(fd, NULL);
     if (partial_state == 1) {
         partial_state = 2;
         return __real_send(fd, data, len / 2, flags);
@@ -130,6 +146,7 @@ static volatile int last_recvmsg_flags = 0;    // the flags of the last recvmsg(
 
 extern "C" ssize_t __wrap_sendto(int fd, const void *data, size_t len, int flags, const struct sockaddr *to, socklen_t tolen)
 {
+    note_send(fd, to);
     if (sendto_nomem_forever || sendto_nomem > 0) {
         sendto_refused++;
         if (sendto_nomem > 0) sendto_nomem--;
@@ -792,6 +809,59 @@ static void chunk_ended(const char *label, int how)
     peer_stop(&peer);
 }
 
+// A payload of 1472 bytes written as chunks of 888 and 584 leaves in one send, to the socket's
+// peer, once the second chunk completes it. The reply is the byte count.
+static void chunk_completed(const char *label, bool stream)
+{
+    Peer peer;
+    peer_start(&peer, stream ? SOCK_STREAM : SOCK_DGRAM, false);
+    int s = open_socket_to(stream ? 0x07 : 0x08, peer.port);
+    CHECK(s >= 0, "%s: open", label);
+    if (stream) {
+        for (int i = 0; i < 200 && peer.client < 0; i++) usleep(10000);
+        CHECK(peer.client >= 0, "%s: the peer never accepted", label);
+    }
+    const int total = 1472, first_length = 888;
+    uint8_t payload[total];
+    for (int i = 0; i < total; i++) payload[i] = (uint8_t)(i * 7 + (i >> 8));
+    uint8_t chunk[7 + first_length] = { 3, 0x16, (uint8_t)s, 0, 0, total & 0xFF, total >> 8 };
+    Message *reply, *status;
+
+    send_calls = 0;
+    last_send_port = -1;
+    memcpy(chunk + 7, payload, first_length);
+    bool ok = run(chunk, 7 + first_length, &reply, &status);
+    CHECK(ok && status_is(status, "00,OK") && reply->length == 0 && send_calls == 0,
+          "%s: the opening chunk is held (%.*s, %d sends)", label, status->length, status->message, send_calls);
+
+    chunk[3] = first_length & 0xFF;
+    chunk[4] = first_length >> 8;
+    memcpy(chunk + 7, payload + first_length, total - first_length);
+    ok = run(chunk, 7 + total - first_length, &reply, &status);
+    CHECK(ok && status_is(status, "00,OK"), "%s: the completing chunk is taken (%.*s)", label, status->length,
+          status->message);
+    CHECK(reply->length == 2 && (reply->message[0] | (reply->message[1] << 8)) == total,
+          "%s: the reply is the byte count %d (%d bytes of reply)", label, total, reply->length);
+    CHECK(send_calls == 1 && last_send_port == peer.port, "%s: one send, to port %d (%d sends, port %d)", label,
+          peer.port, send_calls, last_send_port);
+
+    usleep(50000);
+    const int from = stream ? peer.client : peer.listener;
+    uint8_t got[2 * total];
+    int n = 0;
+    do {
+        int r = recv(from, got + n, sizeof(got) - n, MSG_DONTWAIT);
+        if (r <= 0) break;
+        n += r;
+    } while (stream); // one datagram, or all that the stream holds
+    CHECK(n == total && !memcmp(got, payload, total), "%s: the payload arrives as written (%d bytes)", label, n);
+    CHECK(recv(from, got, sizeof(got), MSG_DONTWAIT) < 0, "%s: nothing follows it", label);
+
+    const uint8_t close_cmd[] = { 3, 0x09, (uint8_t)s };
+    run(close_cmd, 3, &reply, &status);
+    peer_stop(&peer);
+}
+
 // --- UDP with the source and the destination named (SEND_TO, RECV_FROM, SET_PEER) --------------------------------
 // The commands are the ones of the target's own document: SEND_TO $17 handle, a.b.c.d, port LE, datagram; RECV_FROM $18
 // handle, length LE and nothing after it (a sixth byte is refused); SET_PEER $19 handle, a.b.c.d, port LE. They run on the worker like READ and WRITE.
@@ -1247,6 +1317,8 @@ int main(int argc, char **argv)
         chunk_ended("chunk, IDENTIFY", END_BY_IDENTIFY);
         chunk_ended("chunk, abort", END_BY_ABORT);
         chunk_ended("chunk, C64 reset", END_BY_RESET);
+        chunk_completed("chunk, completed on UDP", false);
+        chunk_completed("chunk, completed on TCP", true);
     }
     if (!only || !strcmp(only, "udp-peer")) test_udp_peer();
     if (!only || !strcmp(only, "udp-local-any")) test_udp_local_any_host_is_receive_only();

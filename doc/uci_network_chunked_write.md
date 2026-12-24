@@ -126,17 +126,18 @@ the payload in progress.
 *Not part of the specification.*
 
 The protocol and the firmware provide no way for the C64 to say that more input
-follows. The "more" bit of the state field, `state(0)`, is set in one place,
-`command_protocol.vhd:224`, from the Ultimate side. The slot side writes the
-state field at `:156`, and only to `01`, when pushing a command; it never writes
-a data state. The more bit has meaning only in the data states `1x`, as the
-header comment at `:48-52` defines them.
+follows. The "more" bit of the state field, `state(0)`, is set in one place, the
+`c_cif_io_handshake_out` write in `command_protocol.vhd`, from the Ultimate
+side. The slot side's `c_cif_slot_control` write sets the state field only to
+`01`, when pushing a command; it never writes a data state. The more bit has
+meaning only in the data states `1x`, as the header comment that lists the four
+states defines them.
 
 A command push is accepted only from the Idle state, and from any other state it
-sets `error_busy` and does not start a command. It is not without effect: at
-`:153-154` `freeze_i` and `trigger` are taken from the pushed byte before the
-state is tested at `:155`, and `cmd_irq_en` is taken at `:161`, outside the
-`else`. The command pointer is not rewound either. `get_more_data()` takes two
+sets `error_busy` and does not start a command. It is not without effect: in
+the `c_cif_slot_control` write `freeze_i` and `trigger` are taken from the
+pushed byte before the state is tested, and `cmd_irq_en` is taken after the
+test, outside the `else`. The command pointer is not rewound either. `get_more_data()` takes two
 out-parameters, both replies. The firmware reads the command length only for a
 new command.
 
@@ -146,20 +147,22 @@ its own framing.
 
 **The hardware does not enforce this, and the distinction is worth stating
 plainly rather than leaving for a reviewer to find.** `do_write`
-(`command_protocol.vhd:121`) is gated on `slot_base`/`enabled`, not on the state
-machine's state, and the pointer increment at `:145-147` sits inside the same
-guard. `command_intf.cc:169` writes `HANDSHAKE_ACCEPT_COMMAND`, which rewinds
-the pointer (`command_protocol.vhd:210-213`), before `copy_result`
-(`command_intf.cc:173`) sets the data state. A client could therefore write
+(in `command_protocol.vhd`) is gated on `slot_base`/`enabled`, not on the state
+machine's state, and the pointer increment under `c_cif_slot_command` sits
+inside the same guard. `reply_to_command()` in `command_intf.cc` writes
+`HANDSHAKE_ACCEPT_COMMAND`, which rewinds the pointer
+(`c_cif_io_handshake_out` in `command_protocol.vhd`), before its call to
+`copy_result` sets the data state. A client could therefore write
 chunk bytes to `$DF1D` — the command register at the default slot base, which
-`slot_base` (`command_protocol.vhd:201-202`) can relocate — write `DATA_ACC`,
+`slot_base` (written through `c_cif_io_slot_base`) can relocate — write `DATA_ACC`,
 and the firmware would wake in `get_more_data` with those bytes and a valid
 length in the command buffer. No VHDL change would be
 required, and no firmware signature change either.
 
 That route has one precondition the client cannot meet by itself. `DATA_ACC` is
-read only in a data state: `:163` tests `state(1)='1'` before anything happens,
-and `:164` raises `CMD_DATA_ACCEPTED` from `state(0)`, so the firmware is woken
+read only in a data state: the data accept test requires `state(1)='1'` before
+anything happens, and then raises `CMD_DATA_ACCEPTED` (`handshake_in(1)`) from
+`state(0)`, so the firmware is woken
 only from state `11`, Data More. From state `10`, Data Last, the same write
 clears `state(1)` and posts nothing, and the firmware never wakes. A client can
 take this route only after the Ultimate has replied with
@@ -190,19 +193,19 @@ carry only the total. That is simpler, and it fails silently.
 
 A C64 reset does not reset the command interface logic. With an implicit
 accumulator, a payload left in progress by a reset is silently continued by the
-next program's chunks, and the handle does not save you: `c64_reset()`
-(`network_target.cc:816-824`) notes the reset for the worker task, which closes every
+next program's chunks, and the handle does not save you:
+`NetworkTarget::c64_reset()` notes the reset for the worker task, which closes every
 socket this target holds before it runs its next command (`close_sockets_after_reset()`),
 so those descriptor numbers are free to be handed out again to the next program.
 
 That `lwip` reissues the *low* descriptors is a property of its allocator:
-`alloc_socket` (`software/lwip/src/api/sockets.c:547`) scans
+`alloc_socket` (`software/lwip/src/api/sockets.c`) scans
 `for (i = 0; i < NUM_SOCKETS; ++i)` and returns the first free slot, so the
 lowest free descriptor is always the one handed out. `LWIP_SOCKET_OFFSET` is 0
-(`software/lwip/src/include/lwip/opt.h:2058`, not overridden in
-`software/network/config/lwipopts.h`) and `MEMP_NUM_NETCONN` is 16
-(`software/network/config/lwipopts.h:255`), so the descriptors a program sees are
-0 to 15 — the same small numbers, in the same order, for the program that runs
+(`software/lwip/src/include/lwip/opt.h`, not overridden in
+`software/network/config/lwipopts.h`) and `MEMP_NUM_NETCONN` is 32 (set in that
+`lwipopts.h`), so the descriptors a program sees are
+0 to 31 — the same small numbers, in the same order, for the program that runs
 next.
 
 Safety then rests entirely on the firmware remembering to discard the accumulator
@@ -219,9 +222,9 @@ the implementation.
 A payload in progress is discarded by any other command to this target, and
 `NET_CMD_READ_SOCKET` is such a command. **That rule is an implementation choice,
 not something the transport forces.** It exists because `buffer[NET_CMD_BUFSIZE]`
-(`network_target.h:95`) is shared three ways — the read payload, the
-`gethostbyname_r` scratch (`network_target.cc:449`), and the write accumulation —
-and the firmware says so at `network_target.cc:347-350`: *"That is what keeps the
+(a member of `NetworkTarget`) is shared three ways — the read payload, the
+`gethostbyname_r` scratch in `open_socket()`, and the write accumulation —
+and the firmware says so in `NetworkTarget::execute()`: *"That is what keeps the
 accumulation out of the way of `buffer`'s other users…"* A second buffer would
 remove the rule at the cost of `NET_CMD_BUFSIZE` bytes of RAM.
 
@@ -315,8 +318,8 @@ has been rebased four times: from `d2acbd4e` to `ed8bc28d`, from there to
 `d33b7802`, from there to `883f608d`, and from there to `ac2fe909`, where the
 branch now sits as `cedea616` (the tests) and `e278828b` (the firmware). Of the
 files this document cites, only `software/network/config/lwipopts.h` changed
-across any of those moves, and its edits are at `:766` and `:1011`, below every
-line cited here. Neither the third move nor the fourth changed any file cited
+across any of those moves, and its edits there touched none of the settings cited
+here. Neither the third move nor the fourth changed any file cited
 here or any file this branch touches. The fourth was taken to clear a CI
 failure that was not this branch's: upstream's own builds were red at
 `883f608d` and for three commits around it, on a U2+L ECP5 place-and-route
@@ -472,10 +475,10 @@ here rather than left for a reader to discover.
   reason.
 - **The unowned-socket scenario does not show that ownership is consulted.** It
   uses handle `0x7F`, which is outside `lwip`'s descriptor range altogether:
-  `LWIP_SOCKET_OFFSET` is 0 (`software/lwip/src/include/lwip/opt.h:2058`) and
+  `LWIP_SOCKET_OFFSET` is 0 (`software/lwip/src/include/lwip/opt.h`) and
   `NUM_SOCKETS` is `MEMP_NUM_NETCONN`
-  (`software/lwip/src/include/lwip/priv/sockets_priv.h:52`), which is 16
-  (`software/network/config/lwipopts.h:255`), so descriptors run 0 to 15. A
+  (`software/lwip/src/include/lwip/priv/sockets_priv.h`), which is 32
+  (`software/network/config/lwipopts.h`), so descriptors run 0 to 31. A
   firmware with no ownership tracking at all would answer `12,SEND ERROR: 9` for
   that handle too, straight out of `lwip`'s `EBADF`. The scenario shows that the
   chunked path refuses a handle nothing opened and sends nothing; it does not
@@ -483,7 +486,7 @@ here rather than left for a reader to discover.
   belongs to something else.
 - **The full-size scenario cannot fail on this tree for the reason it exists.**
   It is there to catch a firmware whose buffer is smaller than the total it
-  accepts, and on this tree that is a compile error: `network_target.h:62` guards
+  accepts, and on this tree that is a compile error: `network_target.h` guards
   `#if NET_MAX_SOCKET_WRITE > NET_CMD_BUFSIZE`. Its value here is as a standing
   regression guard on both constants and on assembly at the full size.
 
@@ -492,7 +495,7 @@ here rather than left for a reader to discover.
 *Not part of the specification.*
 
 **The 895-byte command ceiling.** `command_length` is `command_pointer`, stopped
-at `c_cmd_if_command_buffer_end` (`command_protocol.vhd:95`, `:145-147`), so the
+at `c_cmd_if_command_buffer_end` (both in `command_protocol.vhd`), so the
 largest length the transport can report is 895 and the 896th byte written is
 never counted. `doc/command interface.docx` §2.5 says, verbatim:
 
@@ -508,7 +511,7 @@ a client that computes chunk sizes from it will offer one byte more than the
 interface will carry.
 
 **Datagrams above 1472 bytes.** `IP_REASSEMBLY` and `IP_FRAG` are both 0
-(`software/network/config/lwipopts.h:343` and `:350`), so the device can neither
+(`software/network/config/lwipopts.h`), so the device can neither
 send nor receive a datagram that requires IP fragmentation. This is the origin of
 the 1472 in §2.1. It is a build-time configuration of this firmware rather than a
 property of the hardware, and it does not apply to stream sockets, on which the

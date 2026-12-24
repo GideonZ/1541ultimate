@@ -121,13 +121,11 @@ STATUS_OUT_OF_RANGE = b"82,PARAMETER(S) OUT OF RANGE"
 # command_intf.cc. A firmware without WRITE_SOCKET_CHUNK answers this to every
 # chunked case below, so those name it rather than failing on a symptom of it.
 STATUS_UNKNOWN_COMMAND = b"21,UNKNOWN COMMAND"
-STATUS_INVALID_PARAMS = b"81,INVALID PARAMS"
 STATUS_UNRESOLVED_HOST = b"84,UNRESOLVED HOST"
 STATUS_NO_SOCKET = b"85,ERROR OPENING SOCKET"
 STATUS_PORT_IN_USE = b"89,PORT IN USE"
 # 121 is newlib's EDESTADDRREQ; lwIP uses the C library errno.
 STATUS_SEND_ERROR_DESTINATION_REQUIRED = b"12,SEND ERROR: 121"
-STATUS_UNKNOWN_COMMAND = b"21,UNKNOWN COMMAND"
 STATUS_SEND_ERROR_PREFIX = b"12,SEND ERROR"
 # Not in the network target document, but what the firmware answers when
 # lwip_recv returns -1. The number is the errno: 9 is EBADF for a handle that
@@ -137,7 +135,6 @@ STATUS_NO_DATA_PREFIX = b"02,NO DATA"
 # send_to_socket(): the number is the errno, 9 for EBADF. A chunked write that
 # a reset should have discarded reaches the send with a handle that reset
 # closed, so this is the refusal that says the payload outlived the reset.
-STATUS_SEND_ERROR_PREFIX = b"12,SEND ERROR"
 # The whole of that status for the one errno a client can reach deliberately: a
 # handle no OPEN command returned is not a socket this target owns, so the send
 # never happens and errno is EBADF.
@@ -4255,12 +4252,6 @@ def main() -> int:
             if "chunked-write-discarded-by-reset" in selected:
                 run(route, "chunked-write-discarded-by-reset",
                     run_chunked_write_discarded_by_reset, net, peer, reset_and_reopen)
-                # The reset inside it ends the 6502 agent `net` wraps, so the
-                # native route needs a driver of its own for what follows. The
-                # REST route has nothing to rebuild and would only pay for
-                # another machine reset.
-                if route == "native":
-                    net = reset_and_reopen()
             run(route, "udp-local-fixed-port-echo", run_udp_local_fixed_port_echo, net, peer)
             run(route, "udp-local-port-zero", run_udp_local_port_zero, net, peer)
             run(route, "udp-local-port-in-use", run_udp_local_port_in_use, net, peer)
