@@ -239,8 +239,8 @@ def case_audio_wrong_stream() -> None:
     stereo = se.encode_sound(source[:768], "stereo")
     found(sc.compare_audio(wired, stereo, "mono"), "stereo in a mono stream")
     found(sc.compare_audio(wired, stereo, "stereo", 24000), "not at 24000 Hz")
-    # One side as the mono sample of `auto`: right for that side, 6 from the other.
-    apart = [(left, left + 6 * (384 <= at < 768)) for at, (left, _) in enumerate(source)]
+    # One side as the mono sample of `auto`: right for that side, too far from the other.
+    apart = [(left, left + (sc.AUTO_STEPS + 2) * (384 <= at < 768)) for at, (left, _) in enumerate(source)]
     found(sc.compare_audio(wired_audio(apart), se.encode_sound([(left, left) for left, _ in apart[:768]], "auto"),
                            "auto"), "mono: ")
     found(sc.compare_audio(wired_audio(source[:384]), se.encode_sound(source[:1920], "stereo"), "stereo"),
