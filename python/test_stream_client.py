@@ -14,6 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from stream_client import (PAGE, PICTURE_DECODER_JS, SOUND_JS, Audio, Client, Handler, Stats, Video,
@@ -211,11 +212,11 @@ class DrawnTests(unittest.TestCase):
                 response = connection.getresponse()
                 response.read()
                 self.assertEqual(response.status, status, path)
-            client.since -= 1
-            client.receive()
+            with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 2)):
+                client.receive()
             report = json.loads(client.report)
         self.assertEqual(report[1], 0, "pictures received")
-        self.assertAlmostEqual(report[5], 42 / 1.05, delta=3)
+        self.assertEqual(report[5], 21)
 
 
 # The page's play() with a clock and an audio output that records what it is given.
