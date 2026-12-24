@@ -581,13 +581,12 @@ function handle(k,d){
  if(k===83){let [i,f,v,a,m,shown]=JSON.parse(new TextDecoder().decode(d));
  stats.textContent=i+' | '+f+' fps received, '+shown+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
   +(m?' | '+m:'');}}
-async function records(){let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
+(async()=>{let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
  for(;;){let {value,done}=await reader.read();if(done)break;
  let d=new Uint8Array(pending.length+value.length);d.set(pending);d.set(value,pending.length);
  let v=new DataView(d.buffer),p=0;while(p+4<=d.length){let n=v.getUint32(p,true);if(p+4+n>d.length)break;
  handle(d[p+4],d.slice(p+5,p+4+n));p+=4+n;}pending=d.slice(p);}
- stats.textContent='Disconnected';}
-records().catch(e=>stats.textContent='Disconnected: '+e);
+ stats.textContent='Disconnected';})().catch(e=>stats.textContent='Disconnected: '+e);
 </script>"""
 
 def main():
