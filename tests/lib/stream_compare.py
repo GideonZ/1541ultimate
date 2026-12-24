@@ -7,6 +7,7 @@ frame, and every Wi-Fi sample has to follow from the wired samples of the same m
 
 from __future__ import annotations
 
+import itertools
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -152,13 +153,20 @@ def wired_pairs(datagrams: list[bytes]) -> dict[int, tuple[int, int]]:
 
 def half_rate_at_every_pair(pairs: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
     """What the 24 kHz filter gives at each input pair, so that either alignment can be looked up."""
+    reach = TAPS[-1][0]
     found = {}
-    for at in pairs:
-        window = [pairs.get(at - back) for back, _ in TAPS]
-        if None not in window:
-            found[at] = tuple(
-                max(-32768, min(32767, (sum(tap * pair[c] for (_, tap), pair in zip(TAPS, window, strict=True))
-                                        + (1 << TAP_SHIFT - 1)) >> TAP_SHIFT)) for c in (0, 1))
+    positions = sorted(pairs)
+    starts = [0, *(i for i in range(1, len(positions)) if positions[i] != positions[i - 1] + 1), len(positions)]
+    for begin, end in itertools.pairwise(starts):       # without a gap, the sums run over whole columns
+        run = positions[begin:end]
+        sides = []
+        for side in (0, 1):
+            samples = [pairs[at][side] for at in run]
+            sums = [1 << TAP_SHIFT - 1] * (len(run) - reach)
+            for back, tap in TAPS:
+                sums = [total + tap * value for total, value in zip(sums, samples[reach - back:], strict=False)]
+            sides.append([max(-32768, min(32767, total >> TAP_SHIFT)) for total in sums])
+        found.update(zip(run[reach:], zip(*sides, strict=True), strict=True))
     return found
 
 
