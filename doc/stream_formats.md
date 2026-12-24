@@ -44,8 +44,9 @@ A picture is coded as one piece and cut into packets of 1,440 bytes of code. Onl
 of packet `n` of a picture starts at byte 1,440 * `n` of the code, so a picture is complete when the packets 0 to the
 last one have arrived. A picture of random pixels takes about 54,000 bytes.
 
-Byte 8 of the last packet gives the number of lines of the picture: 2 * byte 8. The device may fail to store all lines of a picture in time. In
-PAL, byte 8 is then below 136, and in NTSC below 120. It can be 0. A receiver keeps the old content of the lines that are missing.
+Byte 8 of the last packet gives the number of lines of the picture: 2 * byte 8. The device may fail to store all lines
+of a picture in time. In PAL, byte 8 is then below 136, and in NTSC below 120. It can be 0, and such a picture repeats
+the frame number of the one before. A receiver keeps the old content of the lines that are missing.
 
 A packet does not say whether the C64 runs in PAL or NTSC. A picture of 240 lines is either a complete NTSC picture or a
 PAL picture that ended early. A receiver that has seen a picture of more than 240 lines since the last start of the
