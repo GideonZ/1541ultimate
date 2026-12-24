@@ -51,6 +51,8 @@ DEFECTS = [
     ("retarget_ignored", "states", "a start with another destination keeps the old one"),
     ("new_options_ignored", "states", "a start with other options keeps the old ones"),
     ("sound_loss", "states", "Wi-Fi sound loses one block in sixteen"),
+    ("sends_twice", "states", "the device sends one Wi-Fi packet in sixteen twice"),
+    ("number_twice", "states", "two different Wi-Fi packets have the same number"),
     ("wrong_sample", "states", "one Wi-Fi sample differs from the Ethernet sample"),
     ("wrong_pixel", "states", "the Wi-Fi picture differs from the Ethernet picture"),
     ("old_screenshot", "hammer", "a screenshot shows the picture before the last change"),

@@ -45,6 +45,7 @@ ARP_SLOW_EVERY = 7
 STOP_S, STOP_SLOW_S = 0.1, 0.5      # most stops are far below the second that the OpenAPI text of stop_wifi allows
 STANDARD_RESTART_S = 0.3            # the Wi-Fi task acts after the setting is stored
 PAUSE_EVERY_S, PAUSE_S = 5.8, 0.1   # the access point of the test bench
+REPEAT_EVERY_S = 8.2                # and it delivers a packet of each connection twice
 UCI = (ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)
 HEAP = 2_000_000
 RING = 4 * 65536 + 65536
@@ -181,6 +182,7 @@ class SimBench(sb.Bench):
         self.sinks: dict[str, sb.Sink] = {}
         self.next_port = 30000
         self.wifi_starts = self.wifi_stops = 0
+        self.repeat_at: dict[str, float] = {}  # by destination: when the network delivers a packet twice next
         self.held: list = []                   # (release time, stream, datagram)
         self.burst_at = 0.0
         self.in_flight = 0                     # screenshots being asked for at once
@@ -301,8 +303,18 @@ class SimBench(sb.Bench):
             takers = [s for s in sinks if s.bind in (host, "") and (s.joined == host or s.multicast_all)]
         else:
             takers = [s for s in sinks if s.bind == ""][-1:] if host == RECEIVER else []
+        times = [0.0]
+        if stream.interface == "wifi" and not sr.is_palette_datagram(data):
+            if self.time >= self.repeat_at.get(stream.ip, 0.0) or self.has("sends_twice") and data[0] % 16 == 9:
+                times += [0.0001]
+                self.repeat_at[stream.ip] = self.time + REPEAT_EVERY_S
+            elif self.has("number_twice") and data[0] % 64 == 9:
+                times += [0.0001]
         for sink in takers:
-            sink.feed(data, self.time, f"{DEVICE_WIFI if stream.interface == 'wifi' else DEVICE_WIRED}:53248")
+            for later in times:
+                if later and self.has("number_twice"):
+                    data = data[:-1] + bytes([data[-1] ^ 1])
+                sink.feed(data, self.time + later, f"{DEVICE_WIFI if stream.interface == 'wifi' else DEVICE_WIRED}:53248")
 
     def emit_palette(self, stream: Stream) -> None:
         """From a task of its own, once a second and after a change."""

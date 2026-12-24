@@ -64,6 +64,7 @@ RESTART_S = 1.0                 # the restart of the Wi-Fi video, with its ARP w
 FIRST_PACKET_S = 4.0            # MEASURE: the longest a start needs to its first packets
 MAX_LOSS = 0.005                # DEFAULT_MAX_LOSS of wifi_stream_test.py
 LOSS_FLOOR = 2                  # packets a short recording may lose on a radio link
+REPEAT_S = 0.005                # a copy that the network made arrives this soon after the packet
 HEAP_TOLERANCE = 32768          # --heap-tolerance of the Wi-Fi stream soak
 REQUEST_S = 10.0
 SHIFTS = 4                      # the colour shifts the test picture cycles through
@@ -187,9 +188,15 @@ class Sink:
         self.address = address          # "ip:port", as the list reports it
         self.log: list[tuple[float, bytes]] = []
         self.senders: set[str] = set()
+        self.repeated = 0               # copies that are not in the log, since the last check
         self.udp: sr.UdpReceiver | None = None
 
     def feed(self, data: bytes, now: float, sender: str | None = None) -> None:
+        # A Wi-Fi network can deliver a packet twice, which a receiver ignores. Measured: one packet
+        # in 8.2 s of each stream, on two devices, 0.02 to 0.2 ms apart and with the same bytes.
+        if any(data == old and now - at < REPEAT_S for at, old in self.log[-4:]):
+            self.repeated += 1
+            return
         self.log.append((now, data))
         if sender:
             self.senders.add(sender)
@@ -815,6 +822,9 @@ class Rig:
         counts.received += received
         counts.missing += missing
         # Each window is judged on its own: a long run does not make room for a gap.
+        repeated, sink.repeated = sink.repeated, 0
+        expect(repeated <= (max(LOSS_FLOOR, MAX_LOSS * received) if running.interface == WIFI else 0),
+               f"{NAMES[key]}: {repeated} of {received} packets came twice")
         expect(missing <= max(LOSS_FLOOR, MAX_LOSS * received),
                f"{NAMES[key]}: {missing} packets lost of {received + missing}")
         return data
