@@ -298,3 +298,16 @@ python3 tests/e2e/io/printer/printer_stall_test.py -H u64 --profile deep --contr
 printer, and reports a bench fault instead of judging the firmware if that
 drive is slow. `--print-hashes` prints the page hashes to refresh
 `REFERENCE_SHA256` when the renderer changes on purpose.
+
+## Printing while the host reads C64 memory (`printer_polled_test.py`)
+
+Issue #1120: a REST memory read halts the 6510 while the IEC processor keeps running, and a C64 that
+prints stops for good in the KERNAL. `printer_polled_e2e.prg` (source `printer_polled_e2e.asm`, `make`
+rebuilds it) is the c64bridge loop printing the pass number as four hex digits; the suite reads 4096
+bytes every 30 ms until 200 reads are done (ceiling 300 s) and checks that the C64 never stops, that no pass ends with an error and that
+the printed numbers have no gap, repeat or damaged line. The printer is switched off and on before the
+job, so no bytes of an earlier job head the file; a failing file is saved to a temporary path that is printed.
+
+```sh
+python3 tests/e2e/io/printer/printer_polled_test.py -H u64
+```

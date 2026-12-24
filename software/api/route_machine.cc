@@ -363,7 +363,11 @@ API_DOC(GET, machine, readmem,
                 "What comes back for an address that a ROM or an I/O register also occupies "
                 "depends on the bank configuration at the moment of the read, so a read at $E000 "
                 "returns the KERNAL or the RAM underneath it depending on the processor port. "
-                "Pause the machine first if the values have to be consistent with each other.")
+                "Pause the machine first if the values have to be consistent with each other. On the U64, "
+                "U64-II and C64U a running machine is read without stopping the processor, so the bytes "
+                "are not a snapshot, and a 4 KB read takes about 150 ms instead of about 16 ms. A "
+                "multi-byte value (a pointer, a counter) can be read mid-update, because the bytes "
+                "are read about 35 us apart.")
     PATH("/v1/machine:readmem", "readMemory", "")
     PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "D020")
     PARAM("length", "integer(1..65536)", "Number of bytes to read.", "256", "2")

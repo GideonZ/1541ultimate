@@ -364,6 +364,9 @@ SUITES: Sequence[Suite] = (
     # not in the registered arguments.
     Suite("e2e", "printer-stall", "tests/e2e/io/printer/printer_stall_test.py",
           "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
+    # The print loop of c64bridge while the host reads C64 memory every 30 ms (#1120), 200 reads.
+    Suite("e2e", "printer-polled", "tests/e2e/io/printer/printer_polled_test.py",
+          "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
     # usb-mouse drives the mouse over REST and needs no hardware; it runs the
     # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from two in
     # smoke to every one in deep, where it also sweeps PAL and NTSC and takes
