@@ -21,7 +21,6 @@ TAPS = ((0, 7), (2, -20), (4, 44), (6, -95), (8, 320), (9, 512), (10, 320), (12,
 TAP_SHIFT = 10
 FILTER_START = 10       # pairs of the first block at 24 kHz that depend on the state before the stream
 AUTO_STEPS = 2          # how far a mono sample of `auto` may be from each side
-FRAME_DISTANCE = 8      # the largest difference of the two frame numbers of one picture
 ANCHOR_PAIRS = 64
 ANCHOR_VALUES = 16      # different values an anchor needs, to be found in one place only
 ANCHORS = 6
@@ -81,20 +80,28 @@ def pictures(datagrams: list[bytes], result: Comparison, label: str) -> tuple[li
     return frames, stats.frames_partial + stats.frames_ended_early + receiver.open_frames()
 
 
+def signed(distance: int) -> int:
+    """The distance of two 16 bit numbers, from -32,768 to 32,767."""
+    return (distance + 0x8000 & 0xFFFF) - 0x8000
+
+
 def compare_video(wired: list[bytes], wifi: list[bytes]) -> Comparison:
     result = Comparison("pictures", needed=PICTURES_NEEDED)
     references = {frame.number: frame for frame in pictures(wired, result, "wired")[0]}
     received, result.incomplete = pictures(wifi, result, "Wi-Fi")
     result.received = len(received) + result.incomplete
     sr.decode_frames(received)
-    # The two streams may number a picture differently by a fixed distance: the one most pictures agree on.
+    # Each stream counts its frames from a number of its own: the distance is the one most pictures agree on.
+    numbers: dict[bytes, list[int]] = {}
+    for number, frame in references.items():
+        numbers.setdefault(bytes(frame.indices), []).append(number)
     votes: Counter = Counter()
     for frame in received:
-        for distance in range(-FRAME_DISTANCE, FRAME_DISTANCE + 1):
-            other = references.get((frame.number + distance) & 0xFFFF)
-            if other is not None and other.indices == frame.indices:
-                votes[distance] += 1
-    result.offset = max(votes, key=lambda d: (votes[d], -abs(d)), default=0)
+        votes.update(signed(number - frame.number) for number in numbers.get(bytes(frame.indices), ()))
+    if votes:
+        result.offset = max(votes, key=lambda d: (votes[d], -abs(d)))
+    elif references and received:       # no picture is right: compare the middle of both, to show what differs
+        result.offset = signed(list(references)[len(references) // 2] - received[len(received) // 2].number)
     for frame in received:
         other = references.get((frame.number + result.offset) & 0xFFFF)
         if other is None:

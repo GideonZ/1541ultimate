@@ -88,7 +88,8 @@ def case_video() -> None:
     found(sc.compare_video(wired, wifi_video((11, 13, 14), spoil=(13, 100 * 384 + 7))),
           "frame 13", "1 pixels differ", "x 7 y 100")
     found(sc.compare_video(wired, []), "nothing was compared")
-    found(sc.compare_video(wired_video((100,)), wifi_video((11,))), "nothing was compared")
+    found(sc.compare_video([], wifi_video((11,))), "nothing was compared")
+    found(sc.compare_video(wired_video((100,)), wifi_video((11,))), "1 wrong of 1 compared")
 
 
 def case_video_unreadable() -> None:
@@ -129,7 +130,7 @@ def compare_packets(pictures: list[list[bytes]]) -> list[bytes]:
 def case_video_numbering() -> None:
     """Frame numbers that differ by a fixed distance, and pictures that do not tell the distance."""
     wired = wired_video(range(10, 30))
-    for distance in (-sc.FRAME_DISTANCE, sc.FRAME_DISTANCE):
+    for distance in (-8, 8, 0x8000 - 1, -5000):
         result = sc.compare_video(wired, wifi_video((20, 21), distance))
         result.check()
         expect((result.compared, result.offset) == (2, distance), f"distance {distance}: {result}")

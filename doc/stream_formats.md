@@ -24,7 +24,7 @@ The header has the same size over Ethernet and WiFi.
 | Bytes | Field | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
 | 0-1 | Packet number | | |
-| 2-3 | Frame number. A step of more than one means that frames were left out. | | |
+| 2-3 | Frame number, from any start value. A step of more than one means that frames were left out. | | |
 | 4-5 | Bit 15: last packet of the picture. Bits 0-14: | number of the first line in this packet, from 0 | number of this packet within the picture, from 0 |
 | 6-7 | Pixels per line | 384 | 384 |
 | 8 | | lines in this packet: 4 | half the number of lines of the picture, rounded down: 136 for 272, 120 for 240. Valid in the last packet only. |
