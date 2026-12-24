@@ -188,7 +188,12 @@ def after_a_failure() -> None:
 
 
 def after_an_interrupt() -> None:
-    code, bench, out = run_main("races", case="PAL and NTSC", interrupt=True)
+    # A shell starts a command in the background with this signal ignored.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        code, bench, out = run_main("races", case="PAL and NTSC", interrupt=True)
+    finally:
+        signal.signal(signal.SIGINT, before)
     sb.expect(code == "interrupted", f"exit code {code}: {out[-600:]}")
     time.sleep(0.3)         # a thread that is still alive would start a stream now
     left_clean(bench, out)
