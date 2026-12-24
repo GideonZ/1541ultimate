@@ -579,8 +579,8 @@ function handle(k,d){
   for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;frame={lines:d.length/192,colours};}
  if(k===67){waiting={lines:d[0]|d[1]<<8,code:d.slice(2)};decodeNext();}
  if(k===65)play(d);
- if(k===83){let [i,f,v,a,m,d]=JSON.parse(new TextDecoder().decode(d));
- stats.textContent=i+' | '+f+' fps received, '+d+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
+ if(k===83){let [i,f,v,a,m,shown]=JSON.parse(new TextDecoder().decode(d));
+ stats.textContent=i+' | '+f+' fps received, '+shown+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
   +(m?' | '+m:'');}}
 (async()=>{let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
  for(;;){let {value,done}=await reader.read();if(done)break;

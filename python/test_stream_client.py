@@ -420,6 +420,13 @@ class PageTests(unittest.TestCase):
         console.log(JSON.stringify([ethernet, early, first, posted.map(m => [m.lines, ...m.code])]));""")
         self.assertEqual(got, [[240, 240, 1, 2], [240, 100], [[272, 1]], [[272, 1], [272, 3]]])
 
+    def test_the_page_shows_the_statistics(self):
+        report = ["wifi", 50.1, [3.2, 1], [1.1, 2], "stereo", 49.9]
+        got = page("handle(83, new TextEncoder().encode(%s)); console.log(JSON.stringify(stats.textContent));"
+                   % json.dumps(json.dumps(report)))
+        self.assertEqual(got, "wifi | 50.1 fps received, 49.9 drawn | Video 3.2 Mbit/s, 1 lost | "
+                              "Audio 1.1 Mbit/s, 2 lost | stereo")
+
     def test_the_page_fills_a_gap_with_the_sound_before_and_keeps_both_sides(self):
         got = page(PLAYED_JS + """
         function block(at, missing) {
