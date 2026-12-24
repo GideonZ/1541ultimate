@@ -598,6 +598,9 @@ SUITES: Sequence[Suite] = (
     # GET /v1/streams reports exactly the running streams, on both interfaces and for every option, time limit and bus mode.
     Suite("e2e", "stream-list", "tests/e2e/network/stream_list_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # The short stream check: each stream on and off beside the others, screenshots, one menu start, one refusal.
+    Suite("e2e", "stream-core", "tests/e2e/network/stream_core_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     # Every state of Wi-Fi and Ethernet video and sound and the steps between them: list, packets, silence of
     # what is off, a screenshot, Wi-Fi equal to Ethernet. deep takes all 64 steps.
     Suite("e2e", "stream-states", "tests/e2e/network/stream_states_test.py",
@@ -607,6 +610,15 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Simultaneous starts and stops, abandoned screenshots, reset and menu, receivers that are gone, time limits.
     Suite("e2e", "stream-races", "tests/e2e/network/stream_races_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Every option of the start calls, judged by the packets and the list, and every value the calls refuse.
+    Suite("e2e", "stream-start-options", "tests/e2e/network/stream_start_options_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Streams menu and REST starting and stopping each other's streams; saves the Data Streams store to flash.
+    Suite("e2e", "stream-menu-rest", "tests/e2e/network/stream_menu_rest_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # All four streams running while the video standard, the SID setup, the palette and other settings change.
+    Suite("e2e", "stream-live-changes", "tests/e2e/network/stream_live_changes_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Drives the machine's online file search (Assembly 64, or CommoServe on a
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
