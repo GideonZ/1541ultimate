@@ -42,7 +42,7 @@ REQUEST_STEP_S = 0.02
 # and ten tries for a host that is slow to answer or does not exist.
 ARP_S, ARP_SLOW_S = 0.1, 1.0
 ARP_SLOW_EVERY = 7
-STOP_S, STOP_SLOW_S = 0.1, 0.5      # the OpenAPI text of stop_wifi allows half a second
+STOP_S, STOP_SLOW_S = 0.1, 0.5      # most stops are far below the second that the OpenAPI text of stop_wifi allows
 STANDARD_RESTART_S = 0.3            # the Wi-Fi task acts after the setting is stored
 PAUSE_EVERY_S, PAUSE_S = 5.8, 0.1   # the access point of the test bench
 UCI = (ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)

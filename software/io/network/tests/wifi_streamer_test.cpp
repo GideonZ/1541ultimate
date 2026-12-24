@@ -330,6 +330,16 @@ TEST(WifiStreamerTest, StopHardwareWaitsForWhicheverEndsLast)
     }
 }
 
+TEST(WifiStreamerTest, StopWaitsForAFullRingOfTheLargestPictures)
+{
+    // Four pictures of 59,000 bytes at the 370 kB/s that sound leaves, and a pause of the radio of 0.1 s
+    Bench b;
+    b.block.regs[WSTR_CONTROL] = WSTR_CTRL_VIDEO_ON;
+    b.block.regs[WSTR_STATUS] = WSTR_STAT_VIDEO_BUSY;
+    b.block.stop_ticks = pdMS_TO_TICKS(4 * 59000 / 370 + 100);
+    EXPECT_TRUE(WifiStreamer::stop_hardware(&b.block));
+}
+
 TEST(WifiStreamerTest, StopHardwareEndsAtTheLimitWhenBlockStaysBusy)
 {
     Bench b;

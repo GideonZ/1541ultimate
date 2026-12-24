@@ -223,7 +223,7 @@ API_DOC(PUT, streams, stop_wifi,
     SUMMARY("Stop a data stream over WiFi")
     DESCRIPTION("Stops the named stream on the WiFi interface. Stopping a stream that is not "
                 "running is not an error. A stream started with `start` keeps running until `stop`. "
-                "Video completes its frame first, so the call can take up to half a second.")
+                "Video sends the frames it has stored first, so the call can take up to a second.")
     PATH("/v1/streams/{stream}:stop_wifi", "stopStreamWifi", "")
     PATH_PARAM("stream", "string", "Which stream to act on.", "video")
     PATH_PARAM_ENUM("stream", "video,audio")

@@ -71,7 +71,7 @@ class WifiStreamer
 public:
     // A stream that is switched off first sends the rest of its frame or its queued packets,
     // which takes longer when other traffic shares the line.
-    static const int release_timeout_ms = 500;
+    static const int release_timeout_ms = 1000;
     static const int shot_timeout_ms = 100;
     static const int shot_attempts = 3;
 

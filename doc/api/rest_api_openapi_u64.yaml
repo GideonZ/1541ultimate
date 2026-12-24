@@ -3870,7 +3870,7 @@ paths:
       tags:
         - Streams
       summary: Stop a data stream over WiFi
-      description: 'Stops the named stream on the WiFi interface. Stopping a stream that is not running is not an error. A stream started with `start` keeps running until `stop`. Video completes its frame first, so the call can take up to half a second.'
+      description: 'Stops the named stream on the WiFi interface. Stopping a stream that is not running is not an error. A stream started with `start` keeps running until `stop`. Video sends the frames it has stored first, so the call can take up to a second.'
       operationId: stopStreamWifi
       parameters:
         - name: stream
