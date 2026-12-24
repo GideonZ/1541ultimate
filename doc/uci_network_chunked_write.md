@@ -4,7 +4,7 @@
 | --- | --- |
 | Author | JC-000 |
 | Version | 0.3, September 2, 2026 |
-| Status | Proposal for discussion on [GideonZ/1541ultimate#807](https://github.com/GideonZ/1541ultimate/issues/807) |
+| Status | Implemented in [GideonZ/1541ultimate#835](https://github.com/GideonZ/1541ultimate/pull/835), for [#807](https://github.com/GideonZ/1541ultimate/issues/807) |
 
 Sections 1 and 2 are normative and follow the structure of *UCI — Network Target*
 v1.0. They state constants and required behaviour; they do not explain mechanism.
@@ -72,8 +72,11 @@ A total of zero names an empty payload, completed by the chunk that announces
 it.
 
 The handle shall name a socket opened by this target through
-`NET_CMD_OPEN_TCP` or `NET_CMD_OPEN_UDP`. A handle that does not is reported on
-the chunk that completes the payload, not earlier.
+`NET_CMD_OPEN_TCP`, `NET_CMD_OPEN_UDP` or `NET_CMD_OPEN_UDP_LOCAL`, and the
+socket shall not be receive-only. A UDP socket is receive-only when it was opened
+by `NET_CMD_OPEN_UDP_LOCAL` with host 0.0.0.0, or after `NET_CMD_SET_PEER` with
+0.0.0.0 port 0 or a `NET_CMD_SET_PEER` that failed to connect. A handle that does
+not meet this is reported on the chunk that completes the payload, not earlier.
 
 Response: The chunk that completes the payload responds with a 2-byte value,
 LSB first, being the number of bytes written to the socket. A chunk that does
@@ -94,7 +97,8 @@ Status: `00,OK`, except as follows, tested in this order.
    The payload is discarded.
 5. The chunk that completes the payload is answered `12,SEND ERROR: <errno>` if
    the socket could not be written. A handle that does not name a socket opened
-   by this target is reported here as `12,SEND ERROR: 9`.
+   by this target is reported here as `12,SEND ERROR: 9`, and a receive-only
+   socket as `12,SEND ERROR: <errno>` with nothing sent.
 
 ### 2.2. Payload in progress
 
@@ -272,12 +276,12 @@ which some chunk placed.
 The cost is two bytes per chunk, reducing the largest chunk from 890 bytes to
 888.
 
-## Appendix C — Command number, and a proposal about numbering
+## Appendix C — Command number, and a suggestion about numbering
 
 *Not part of the specification.*
 
-`0x12` is the next number above those in use in this firmware, and should not be
-used. `xlar54/ultimateii-dos-lib`, at commit
+`0x12` was the next number above those in use when this was written, and should
+not be used. `xlar54/ultimateii-dos-lib`, at commit
 [`3a38e690`](https://github.com/xlar54/ultimateii-dos-lib/blob/3a38e690eaa5893d6cee4caaae0435677da7b945/src/lib/ultimate_lib.h#L76-L79),
 defines `NET_CMD_TCP_LISTENER_START` `0x12`, `…_STOP` `0x13`,
 `GET_LISTENER_STATE` `0x14` and `GET_LISTENER_SOCKET` `0x15` at
@@ -290,7 +294,7 @@ builds that sample into `u-echoserver.prg`.)
 Those numbers are spoken for by programs in the field whether or not this
 firmware implements them. Taking `0x12` here would mean that if TCP listeners are
 ever added they cannot have the numbers existing programs already send. This
-document therefore proposes `0x16`.
+command therefore uses `0x16`.
 
 That collision was avoidable, and the general case is worth addressing. The
 published specification for this target stops at `0x11` and says nothing about
@@ -311,12 +315,12 @@ Two things would prevent a repeat, and neither requires a firmware change:
 
 *Not part of the specification.*
 
-A spike implementing this document was built on upstream `test-merge` at
-`d33b7802`, as `30a88b4d` (the tests, red) and `8c922633` (the firmware,
-green), and run on both the REST and the native (6502 agent) routes. The spike
-has been rebased four times: from `d2acbd4e` to `ed8bc28d`, from there to
-`d33b7802`, from there to `883f608d`, and from there to `ac2fe909`, where the
-branch now sits as `cedea616` (the tests) and `e278828b` (the firmware). Of the
+The first implementation of this document was built on upstream `test-merge` at
+`d33b7802`, as `30a88b4d` (the tests, red) and `8c922633` (the firmware, green),
+both hashes from before the rebase, and run on both the REST and the native
+(6502 agent) routes. The branch was rebased four times: from `d2acbd4e` to
+`ed8bc28d`, from there to `d33b7802`, from there to `883f608d`, and from there
+to `ac2fe909`, as `cedea616` (the tests) and `e278828b` (the firmware). Of the
 files this document cites, only `software/network/config/lwipopts.h` changed
 across any of those moves, and its edits there touched none of the settings cited
 here. Neither the third move nor the fourth changed any file cited
@@ -329,41 +333,41 @@ The bench machine, as `/v1/info` reports it:
 
 | | |
 | --- | --- |
-| Machine | Ultimate 64 Elite, unique id `601A96` |
+| Machine | Ultimate 64 Elite |
 | Firmware | 3.15 |
 | FPGA | 124 for the `ed8bc28d` and `d33b7802` runs, 125 for the `883f608d` run |
 | Core | 1.4F |
 
-The suite registers 20 scenarios and runs each on both routes, 40 combinations.
-Ten of the scenarios, 20 combinations, are of this command. It is
-`tests/e2e/io/command_interface/net_target_test.py`, registered in the **deep**
-profile, so `./run-tests` at its default profile does not select it; these
-figures come from `./run-tests --profile deep -s uci-net-target`.
+At the time of these runs the suite registered 20 scenarios and ran each on
+both routes, 40 combinations. Ten of the scenarios, 20 combinations, are of
+this command. It is `tests/e2e/io/command_interface/net_target_test.py`,
+registered in the **deep** profile, so `./run-tests` at its default profile
+does not select it; these figures come from `./run-tests --profile deep -s
+uci-net-target`.
 
 | Build | Result |
 | --- | --- |
 | baseline, `ed8bc28d` | 20 of 20 chunked combinations fail, every one citing `21,UNKNOWN COMMAND`; the 20 pre-existing combinations pass |
-| with the spike, `d33b7802` | 40 of 40 combinations pass, 197 checks |
-| with the spike, `883f608d` | 40 of 40 combinations pass, 197 checks — identical |
+| with the command, `d33b7802` | 40 of 40 combinations pass, 197 checks |
+| with the command, `883f608d` | 40 of 40 combinations pass, 197 checks — identical |
 
-The branch now sits on `ac2fe909`, two commits later, and has not been
-re-measured there; those two touch `u2p_ecp5.lpf`, `routes.cc` and the two
-OpenAPI documents, none of which this branch or this document reaches.
+Master has been merged since. On 2026-12-24 the suite (45 scenarios, 86 runs per
+pass) ran on a U64 Elite and a C64 Ultimate; results are in #835.
 
-The baseline run took 937 s, the run with the spike 1323 s, and the
+The baseline run took 937 s, the `d33b7802` run 1323 s, and the
 `883f608d` run 1085 s on each of the two UI transports the deep profile sweeps.
 
 The two rows come from different bases, and that is worth stating rather than
-leaving for a reader to notice. The baseline row was measured at `ed8bc28d`; the
-spike row at `d33b7802`, seven upstream commits later, after the branch was
-rebased. The baseline row is a claim about the *absence* of this command, and no
-commit between the two adds it — `4d4f6a72` adds four commands in that window,
-at `0x51`-`0x54` on the control target. The spike row, which is the claim about
-what this command *does*, was measured twice: at `d33b7802`, and again after the
-rebase at `883f608d`. Both give 40 of 40 and the same 197 checks. That agreement
-is worth more than a repeat, because `883f608d` rebuilds the U64 bitstream and
-the bench moved from FPGA 124 to 125 between the two runs, so the second is the
-same result on different gateware rather than the same run twice.
+leaving for a reader to notice. The baseline row was measured at `ed8bc28d`;
+the first row with the command at `d33b7802`, seven upstream commits later,
+after the branch was rebased. The baseline row is a claim about the *absence*
+of this command, and no commit between the two adds it — `4d4f6a72` adds four
+commands in that window, at `0x51`-`0x54` on the control target. The claim
+about what this command *does* was measured twice: at `d33b7802`, and again
+after the rebase at `883f608d`. Both give 40 of 40 and the same 197 checks.
+That agreement is worth more than a repeat, because `883f608d` rebuilds the U64
+bitstream and the bench moved from FPGA 124 to 125 between the two runs, so the
+second is the same result on different gateware rather than the same run twice.
 
 What these figures do not cover is worth stating as plainly. They are a claim
 of parity with the previous image, not a general clearance of `883f608d`: they
@@ -413,11 +417,11 @@ each of those scenarios fails for the defect it names.
 
 ### Byte weight
 
-Measured at `ed8bc28d`, baseline against the spike, with `make u2_rv_swonly`.
+Measured at `ed8bc28d`, without and with the command, using `make u2_rv_swonly`.
 The same comparison at `d33b7802` gives the same figure on the U64 image, +524
 bytes, so the cost is a property of the change rather than of the base:
 
-| | baseline | with the spike |
+| | baseline | with the command |
 | --- | --- | --- |
 | `ultimate.bin` | 760,952 bytes | 761,456 bytes |
 | U2 application image | 743.1 KiB | 743.6 KiB |
