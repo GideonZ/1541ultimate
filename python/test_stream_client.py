@@ -431,9 +431,12 @@ class PageTests(unittest.TestCase):
           }
           return record;
         }
-        for (let b = 0; b < 20; b++) play(block(384 * b, 0));
+        for (let b = 0; b < 20; b++) { audio.currentTime = 1 + b * 0.008; play(block(384 * b, 0)); }
+        const before = buffers.length;
+        audio.currentTime = 1 + 21 * 0.008;
         play(block(384 * 21, 384));
-        const [left, right] = buffers[buffers.length - 1];
+        if (buffers.length !== before + 1) throw new Error('the block after the gap was not played');
+        const [left, right] = buffers[before];
         const gap = Array.from(left.subarray(0, 384));
         console.log(JSON.stringify([Math.max(...gap.map(Math.abs)) * 32768,
           Math.max(...gap.map((v, i) => Math.abs(right[i] - v / 2))) * 32768]));""")
