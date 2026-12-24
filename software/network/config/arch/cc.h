@@ -72,8 +72,18 @@ typedef u32_t sys_prot_t;
 #include <stdlib.h>
 
 #define LWIP_PLATFORM_DIAG(x)    { printf x ; }
+#ifdef LWIP_SHORT_ASSERT
+/* The U2, whose flash is nearly full: one shared function, without the message text.
+   Spelled out at every check, this took about 17 KB. File and line find the check. */
+#ifdef __cplusplus
+extern "C"
+#endif
+void lwip_assert_failed(const char *file, int line) __attribute__((noreturn, cold));
+#define LWIP_PLATFORM_ASSERT(x)  lwip_assert_failed(__FILE__, __LINE__)
+#else
 #define LWIP_PLATFORM_ASSERT(x)  { printf("Assertion \"%s\" failed at line %d in %s\n", \
                                      #x, __LINE__, __FILE__); for(;;); }
+#endif
 
 /* Plaform specific diagnostic output */
 #ifndef LWIP_PLATFORM_DIAG

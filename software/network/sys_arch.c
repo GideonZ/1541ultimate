@@ -622,3 +622,12 @@ void sys_assert( const char *pcMessage )
 /*-------------------------------------------------------------------------*
  * End of File:  sys_arch.c
  *-------------------------------------------------------------------------*/
+
+#ifdef LWIP_SHORT_ASSERT
+/* A failed lwIP check: report where, and stop */
+void lwip_assert_failed(const char *file, int line)
+{
+	printf("lwIP assertion failed at line %d in %s\n", line, file);
+	for(;;);
+}
+#endif
