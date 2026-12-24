@@ -64,6 +64,8 @@ SOUND_HEADER_BYTES = 4
 SOUND_PAIRS = 384               # of a block at 48 kHz, half of it at 24 kHz
 SOUND_FULL = 1424               # a packet with this many complete bytes ends after an even number of pairs
 SOUND_PACKET_LIMIT = 1440
+BLOCKS_AHEAD = 250              # a step of up to this many blocks is the next block or a gap
+BLOCKS_BEHIND = 16              # a packet of up to this many blocks back is late
 SOUND_STRAIGHT_0 = 0x01
 SOUND_STRAIGHT_1 = 0x02
 SOUND_MONO = 0x04
@@ -438,7 +440,7 @@ class Frame:
     @property
     def complete(self) -> bool:
         if self.coded:
-            return self.last_index is not None and len(self.chunks) == self.last_index + 1
+            return self.last_index is not None and all(i in self.chunks for i in range(self.last_index + 1))
         return self.height is not None and len(self.lines) == self.height
 
     @property
@@ -457,7 +459,7 @@ class Frame:
 
     def right_lines(self) -> int:
         """How many lines from the top a coded picture with a lost packet still gives."""
-        return decode_picture(self.code, self.height or PAL_LINES)[1]
+        return decode_picture(self.code, PAL_LINES if self.height is None else self.height)[1]
 
     @property
     def packed(self) -> bytes:
@@ -663,6 +665,12 @@ class VideoReceiver:
             frame.chunks[packet.index] = packet.code
             if packet.last:
                 frame.last_index, frame.height = packet.index, packet.lines
+                # What arrived before the last packet with a higher number is no part of the picture.
+                for index in [i for i in frame.chunks if i > packet.index]:
+                    del frame.chunks[index]
+                    stats.malformed += 1
+                    if len(stats.errors) < MAX_ERROR_TEXTS:
+                        stats.errors.append(f"frame {packet.frame} has packet {index} after its last")
         else:
             if packet.last:
                 height = packet.first_line + packet.lines
@@ -698,13 +706,18 @@ class VideoReceiver:
         with self._lock:
             waiting = [frame for frame in self._flight.values() if frame.coded][-1:]
             for frame in [*self._not_drawn, *waiting]:
-                lines = frame.height or PAL_LINES
+                lines = PAL_LINES if frame.height is None else frame.height
                 pixels, right = decode_picture(frame.code, lines)
                 if frame.complete:
                     right = lines
                 self._canvas[:right * BYTES_PER_LINE] = pack_indices(pixels[:right * PIXELS_PER_LINE])
             self._not_drawn = []
             return self._canvas
+
+    def open_frames(self) -> int:
+        """Pictures of which some packets have arrived and that are neither complete nor given up."""
+        with self._lock:
+            return len(self._flight)
 
     def partial_frame(self) -> Frame | None:
         """The newest picture with packets missing, still open or given up."""
@@ -947,6 +960,11 @@ class AudioReceiver:
             self._filled += pairs   # the second packet of a divided block
             self._keep_samples(packet.samples)
             return
+        if sequence.last is not None:
+            step = (packet.number - sequence.last) % COUNTER_MODULUS
+            if BLOCKS_AHEAD < step < COUNTER_MODULUS - BLOCKS_BEHIND:
+                # The stream has started again, or was away too long to fill: nothing is missing.
+                sequence.last, self._block, self._filled = None, 0, 0
         previous, open_pairs = sequence.last, self._block - self._filled
         late = sequence.reordered
         skipped = sequence.note(packet.number)

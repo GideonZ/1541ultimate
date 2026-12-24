@@ -9,7 +9,8 @@ Each UDP packet holds one stream packet. Numbers of more than one byte have the 
 Video packets, and audio packets over Ethernet, start with a packet number that counts up by one and wraps after
 65535. A gap means that packets were lost. They are not sent again. A coded picture over WiFi needs all of its packets,
 in order. Sound packets over WiFi carry a block number instead, which the two packets of a divided block share. A WiFi
-stream starts at number 0, also when a change between PAL and NTSC restarts it.
+stream starts at packet number 0 and block number 0, also when a change between PAL and NTSC restarts it. The frame
+number does not: it counts the frames of the C64 and goes on when a stream is stopped and started.
 
 | Stream | Default port | Over Ethernet | Over WiFi |
 | --- | --- | --- | --- |
@@ -45,6 +46,10 @@ last one have arrived. A picture of random pixels takes about 54,000 bytes.
 
 A receiver shows 2 * byte 8 lines of the last packet. The device may fail to store all lines of a picture in time. In
 PAL, byte 8 is then below 136, and in NTSC below 120. A receiver keeps the old content of the lines that are missing.
+
+A packet does not say whether the C64 runs in PAL or NTSC. A picture of 240 lines is either a complete NTSC picture or a
+PAL picture that ended early. A receiver that has seen a picture of more than 240 lines since the last start of the
+stream can take it as PAL.
 
 The code always describes 272 lines. Lines that the picture does not have are colour 0. In NTSC, a receiver shows the
 first 240.
@@ -320,7 +325,16 @@ def decode_sound(packet):
 
 ### Lost sound
 
-The block number and byte 3 say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
+A receiver compares the block number of a packet with the newest one it has seen: `d = (number - newest) mod 65536`.
+
+| `d` | The packet is |
+| --- | --- |
+| 0 | the second packet of a divided block, or a repeated packet |
+| 1 to 250 | of the next block, or of a later one after a gap of at most 2 seconds |
+| 65520 to 65535 | late, at most 16 blocks behind. Drop it. |
+| anything else | of a stream that has started again, or that was away for more than 2 seconds. Fill nothing, and go on from this block. |
+
+For a gap, the block number and byte 3 say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
 stay together. It should fill the gap like this:
 
 1. Take the last 20 ms before the gap, left plus right. Find the distance from 2 to 80 ms at which the sound before it
@@ -338,11 +352,11 @@ long time has to adapt to the rate at which the packets arrive.
 ### A picture
 
 The one video packet of a picture that is black with a block of 8 x 8 pixels of colour 1, its left upper corner at
-pixel 16 of line 8. It is the first packet of a PAL stream: packet 0 and frame 0, the last packet of the picture,
+pixel 16 of line 8. It is packet 0 of a PAL stream, of frame 1234, the last packet of the picture,
 136 for 272 lines.
 
 ```hex
-00 00 00 00 00 80 80 01 88 04 02 00 ff ff fe ff
+00 00 d2 04 00 80 80 01 88 04 02 00 ff ff fe ff
 fa df 6c 72 cc 93 ad f4 cf cf 61 ff ff ff ff ff
 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff
 ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff

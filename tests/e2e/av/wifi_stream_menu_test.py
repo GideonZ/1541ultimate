@@ -4,7 +4,7 @@
 Both streams are started from the menu to the saved destinations, the sound with each of the six
 combinations of channel mode and sample rate, and stopped from the menu. A stream started over REST
 shows the stop entry, and a REST start takes no notice of the menu settings. A start that fails shows
-one popup. The settings are put back afterwards.
+one popup. Afterwards the settings store holds in memory and in flash what each held before.
 
     ./run-tests --suite wifi-stream-menu u64
 """
@@ -24,8 +24,8 @@ import cli  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from api import UltimateApi  # noqa: E402
-from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
-                    format_exception, suite_fail, suite_ok, suite_skip, teardown_step)
+from report import (Failure, check, check_skip, check_start, format_exception,  # noqa: E402
+                    suite_fail, suite_ok, suite_skip, teardown_step)
 from ui_backend import MODE_OVERLAY, make_browser  # noqa: E402
 
 SUITE = "wifi_stream_menu_test"
@@ -33,7 +33,6 @@ SUITE = "wifi_stream_menu_test"
 STORE = "Data Streams"
 DESTINATION = {"video": "WiFi Stream VIC to", "audio": "WiFi Stream Audio to"}
 CHANNELS, RATE = "WiFi Audio Channels", "WiFi Audio Sample Rate"
-SETTINGS = (*DESTINATION.values(), CHANNELS, RATE)
 LABEL = {"video": "VIC Stream (WiFi)", "audio": "Audio Stream (WiFi)"}
 MODES = {"Auto": "auto", "Stereo": "stereo", "Mono": "mono"}
 RATES = {"48 kHz": 48000, "24 kHz": 24000}
@@ -73,8 +72,7 @@ def choose(api: UltimateApi, stream: str, stop: bool, popup: str = "") -> None:
     with streams_menu(api) as (browser, choices):
         label, stops = entry(choices, stream)
         expect(stops == stop, f"the menu offers to {'stop' if stops else 'start'} the {stream} stream: {choices}")
-        browser.choose_overlay_item(choices, label)
-        browser.press("ENTER")
+        browser.choose_overlay_item(choices, label)  # and presses ENTER on it
         if stop:
             return
         browser.wait_for_text("Send to")
@@ -85,6 +83,27 @@ def choose(api: UltimateApi, stream: str, stop: bool, popup: str = "") -> None:
             browser.wait_until_gone(popup)
             time.sleep(SETTLE_SECONDS)
             expect("OK" not in browser.screen(), f"a second popup followed:\n{browser.screen()}")
+
+
+@contextlib.contextmanager
+def preserved_settings(api: UltimateApi):
+    """Leave the settings store in memory and in flash as each is now, also when the two differ.
+
+    A start from the menu writes the whole store to flash, so every setting of it is taken."""
+    memory = api.configs.category(STORE)
+    flash: dict = {}
+    try:
+        api.configs.load_from_flash(STORE)
+        flash = api.configs.category(STORE)
+        yield
+    finally:
+        # Setting a value marks the store as changed, so the save writes it.
+        for item, value in flash.items():
+            teardown_step(f"restore {item} in flash", lambda i=item, v=value: api.configs.set(STORE, i, v))
+        if flash:
+            teardown_step("save the settings", lambda: api.configs.save_to_flash(STORE))
+        for item, value in memory.items():
+            teardown_step(f"restore {item}", lambda i=item, v=value: api.configs.set(STORE, i, v))
 
 
 def listed(api: UltimateApi, stream: str) -> dict | None:
@@ -147,25 +166,20 @@ def main() -> int:
     args = parser.parse_args()
     api = UltimateApi(args.host, args.password or None, args.timeout)
     address = ws.receiver_address(api, args.receiver)
-    original: dict[str, str] = {}
     try:
         ws.require_wifi(api, address)
-        for item in SETTINGS:
-            original[item] = api.configs.current(STORE, item)
-        run_cases(api, address)
+        with preserved_settings(api):
+            try:
+                run_cases(api, address)
+            finally:
+                for stream in ("audio", "video"):
+                    teardown_step(f"stop {stream}", lambda s=stream: ws.stop_stream(api, s))
     except ws.Unsupported as exc:
         suite_skip(SUITE, str(exc))
         return 0
     except (Failure, OSError) as exc:
         suite_fail(SUITE, format_exception(exc))
         return 1
-    finally:
-        for stream in ("audio", "video"):
-            if original:
-                teardown_step(f"stop {stream}", lambda s=stream: ws.stop_stream(api, s))
-        for item, value in original.items():
-            teardown_step(f"restore {item}", lambda i=item, v=value: api.configs.set(STORE, i, v))
-    detail("settings restored")
     suite_ok(SUITE)
     return 0
 

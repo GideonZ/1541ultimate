@@ -183,7 +183,7 @@ def prop_document(text: str):
     receiver.feed(video, 0.0)
     expect(receiver.snapshot().frames_complete == 1, f"the picture example: {receiver.snapshot().errors}")
     frame = receiver.frames()[0]
-    expect((frame.number, frame.height, frame.indices) == (0, 272, se.picture_dot()), "the picture example")
+    expect((frame.number, frame.height, frame.indices) == (1234, 272, se.picture_dot()), "the picture example")
     expect(frame.code == vectors("picture")["dot"][1], "the picture example is not that of the vectors")
     expect(sr.decode_sound(sound) == (0, se.sound_ramp(), True), "the sound example")
     expect([sound] == vectors("sound")["ramp"][1], "the sound example is not that of the vectors")
@@ -206,7 +206,7 @@ def case_document():
     prop_document(text)
     for label, old, new in (("a division after 1,425 bytes", ">= 1424:", ">= 1425:"),
                             ("another start value", "start = 300 if", "start = 299 if"),
-                            ("another frame number in the picture example", "```hex\n00 00 00 00", "```hex\n00 00 01 00")):
+                            ("another frame number in the picture example", "```hex\n00 00 d2 04", "```hex\n00 00 d3 04")):
         expect(old in text, f"{old!r} is not in the document")
         must_fail(label, lambda old=old, new=new: prop_document(text.replace(old, new, 1)))
 
@@ -314,6 +314,36 @@ def case_video_early_end():
     stats = receiver.snapshot()
     expect(stats.frames_ended_early == 2 and stats.frames_complete == 2 and stats.malformed == 0
            and stats.frames_partial == 0 and dict(stats.heights) == {272: 1, 240: 1}, f"{stats}")
+
+
+def case_video_ended_before_its_second_line():
+    bars = vectors("picture")["bars"][1]
+    for height in (0, 1):
+        receiver = sr.VideoReceiver()
+        for packet in se.picture_packets(bars, 1, 0, 272):
+            receiver.feed(packet, 0.0)
+        before = bytes(receiver.canvas)
+        for packet in se.picture_packets(se.encode_picture(b""), 2, 1, height):
+            receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect(stats.frames_ended_early == 1 and bytes(receiver.canvas) == before,
+               f"a picture of {height} lines: {stats.frames_ended_early} ended early, the canvas changed")
+
+
+def case_video_packet_past_the_end():
+    source = noise_picture()
+    packets = se.picture_packets(se.encode_picture(source), 5)
+    stray = packets[1][:4] + struct.pack("<H", len(packets) + 2) + packets[1][6:]
+    for label, sent, complete in (("with a packet missing", packets[:2] + packets[3:], 0), ("whole", packets, 1)):
+        receiver = sr.VideoReceiver()
+        for packet in [stray, *sent]:
+            receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect((stats.frames_complete, stats.malformed) == (complete, 1),
+               f"a picture {label} after a packet past its end: {stats.frames_complete} complete, "
+               f"{stats.malformed} malformed")
+        if complete:
+            expect(receiver.frames()[0].indices == source, "the picture differs")
 
 
 def case_video_rates():
@@ -589,6 +619,29 @@ def case_audio_wifi_divided_and_lost():
     expect(stats.sequence.missing == 0 and stats.sequence.received == 3 and stats.datagrams == 4,
            f"a divided block counts once: {stats.sequence}")
     expect(list(receiver.samples) == interleaved(source), "the divided block differs")
+
+
+def case_audio_block_numbers():
+    """The rule of the document for a block number: next or a gap, late, or a stream that starts afresh."""
+    packet = silent_block(0, half=False)[2:]
+
+    def feed(*numbers):
+        receiver = sr.AudioReceiver("wifi", keep_samples=10 ** 6)
+        for index, number in enumerate(numbers):
+            receiver.feed(struct.pack("<H", number & 0xFFFF) + packet, index * 0.008)
+        sequence = receiver.snapshot().sequence
+        return sequence.missing, sequence.reordered, len(receiver.samples) // 2 // 384
+
+    for label, numbers, expected in (
+            ("250 ahead is a gap", (1000, 1250), (249, 0, 251)),
+            ("251 ahead starts afresh", (1000, 1251), (0, 0, 2)),
+            ("16 behind is late", (1000, 984, 1001), (0, 1, 2)),
+            ("17 behind starts afresh", (1000, 983, 984), (0, 0, 3)),
+            ("a gap after a fresh start counts", (1000, 10, 12), (1, 0, 4)),
+            ("a wrap", (65535, 0, 1), (0, 0, 3)),
+            ("a restart from 109", (*range(100, 110), *range(50)), (0, 0, 60)),
+            ("a restart late in a stream", (40000, 0, 1), (0, 0, 3))):
+        expect(feed(*numbers) == expected, f"{label}: (missing, late, blocks kept) {feed(*numbers)}, not {expected}")
 
 
 def case_audio_unknown_format():
@@ -881,6 +934,8 @@ CASES = (
     ("video frames assemble in PAL and NTSC and are decoded when read", case_video_frames_and_lines),
     ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
+    ("a picture that ended before its second line leaves the canvas", case_video_ended_before_its_second_line),
+    ("a packet past the end of a picture is malformed and completes nothing", case_video_packet_past_the_end),
     ("frame rate from arrival times and frame numbers", case_video_rates),
     ("malformed video packets are counted, not raised", case_video_malformed_is_counted),
     ("a picture that the device ended early is counted apart", case_video_early_end),
@@ -895,6 +950,7 @@ CASES = (
     ("Wi-Fi probe skips only unsupported features or link down", case_wifi_probe_errors),
     ("mono and stereo blocks in turn, at 48 and 24 kHz", case_audio_wifi_modes),
     ("a divided block and lost packets leave silence in their place", case_audio_wifi_divided_and_lost),
+    ("block numbers: a gap up to 250 ahead, late up to 16 behind, a fresh start otherwise", case_audio_block_numbers),
     ("a sound packet of an unknown format is a block of silence", case_audio_unknown_format),
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),

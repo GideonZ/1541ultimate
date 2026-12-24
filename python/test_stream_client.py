@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import unittest
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-from stream_client import (PICTURE_DECODER_JS, SOUND_JS, Audio, Client, Handler, Stats, Video,
+from stream_client import (PAGE, PICTURE_DECODER_JS, SOUND_JS, Audio, Client, Handler, Stats, Video,
                            sound_packet)
 
 # The encoders and the receiver library of the device tests.
@@ -140,6 +140,51 @@ class DecodeTests(unittest.TestCase):
         audio.feed(packets[9], True)
         self.assertIsNone(audio.feed(packets[8], True))
 
+    def test_block_numbers(self):
+        packet = se.encode_sound([(0, 0)] * 384, "stereo")[0][2:]
+
+        def missing(*numbers):
+            audio = Audio()
+            records = [audio.feed(struct.pack("<H", number & 0xFFFF) + packet, True) for number in numbers]
+            return [None if r is None else fields(r)[2] // 384 for r in records][1:]
+
+        for label, numbers, expected in (
+                ("250 ahead is a gap", (1000, 1250), [125]),     # a gap is filled up to one second
+                ("251 ahead starts afresh", (1000, 1251), [0]),
+                ("16 behind is late", (1000, 984), [None]),
+                ("17 behind starts afresh", (1000, 983, 984), [0, 0]),
+                ("a restart late in a stream", (32769, 0, 1), [0, 0]),
+                ("a restart at the end of the numbers", (65000, 0), [0])):
+            self.assertEqual(missing(*numbers), expected, label)
+
+    def test_lost_halves_of_divided_blocks_count(self):
+        packets = se.encode_sound(se.sound_divided() * 4, "stereo")
+        audio = Audio()
+        for data in packets[0::2]:
+            audio.feed(data, True)
+        # The loss of the last second half shows only with the block after it.
+        self.assertEqual(audio.lost, 3)
+        v = SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="wifi",
+                            no_audio=False, video_port=0, audio_port=0)
+        client = Client(v)
+        for sock in client.sockets:
+            self.addCleanup(sock.close)
+        audio_sock = next(sock for sock, kind in client.sockets.items() if kind == "audio")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            for data in packets[0::2]:
+                sender.sendto(data, audio_sock.getsockname())
+        for _ in range(20):
+            client.receive()
+        client.since -= 1
+        client.receive()
+        self.assertEqual(json.loads(client.report)[3][1], 3, "the page's count of lost sound")
+
+    def test_the_help_says_which_sound_setting_is_closer(self):
+        text = subprocess.run([sys.executable, str(Path(__file__).with_name("stream_client.py")), "--help"],
+                              capture_output=True, text=True, check=True).stdout
+        self.assertIn("24000 with stereo is closer to the Ethernet sound than 48000 with mono",
+                      " ".join(text.split()))
+
     def test_unknown_sound_format_is_silence(self):
         first, third = se.encode_sound(se.sound_stereo() * 2, "stereo")[0:3:2]
         audio = Audio()
@@ -147,6 +192,63 @@ class DecodeTests(unittest.TestCase):
         rate, _, missing, pairs = fields(audio.feed(struct.pack("<HB", 1, 0x20) + b"\xff" * 9, True))
         self.assertEqual((rate, missing, pairs), (48000, 0, [(0, 0)] * 384))
         self.assertEqual(fields(audio.feed(third, True))[2], 0)
+
+
+class DrawnTests(unittest.TestCase):
+    def test_the_report_holds_the_pictures_the_page_drew(self):
+        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="wifi",
+                                        no_audio=True, video_port=0, audio_port=0))
+        for sock in client.sockets:
+            self.addCleanup(sock.close)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.client = client
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            self.addCleanup(connection.close)
+            for path, status in (("/drawn/30", 200), ("/drawn/12", 200), ("/drawn/x", 404)):
+                connection.request("PUT", path)
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, status, path)
+            client.since -= 1
+            client.receive()
+            report = json.loads(client.report)
+        self.assertEqual(report[1], 0, "pictures received")
+        self.assertAlmostEqual(report[5], 42 / 1.05, delta=3)
+
+
+# The page's play() with a clock and an audio output that records what it is given.
+PLAY_JS = r"""
+const played = [], clock = {currentTime: 0};
+const audio = {get currentTime() { return clock.currentTime; },
+  createBuffer(c, n, rate) { const d = [new Float32Array(n), new Float32Array(n)];
+    return {duration: n / rate, getChannelData: i => d[i]}; },
+  createBufferSource() { return {connect() {}, start(at, offset) {
+    played.push({at, offset: offset || 0, duration: this.buffer.duration, now: clock.currentTime}); }}; }};
+const gain = {gain: {value: 1}};
+let next = 0, history = new Int16Array(0);
+function run(lost, jitter) {
+  next = 0; history = new Int16Array(0); played.length = 0;
+  const delays = []; let missing = 0, dropped = 0;
+  for (let b = 0; b < 400; b++) {
+    if (b >= 100 && b < 100 + lost) { missing += 384; continue; }
+    clock.currentTime = 1 + b * 0.008 + ((b * 7919) % 13) / 13 * jitter;
+    const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer);
+    view.setUint32(0, 48000, true); view.setUint32(5, missing, true);
+    const count = played.length;
+    play(record);
+    missing = 0;
+    if (played.length === count) { dropped++; continue; }
+    const p = played[count];
+    // Delay from the arrival of a block to the end of its sound.
+    delays[b] = p.at + p.duration - p.offset - 1 - b * 0.008;
+    if (p.at < p.now - 1e-9) throw new Error('sound scheduled in the past');
+  }
+  return {before: delays[99], after: delays[100 + lost], last: delays[399], dropped};
+}
+console.log(JSON.stringify([0, 0.004].map(j => [1, 3, 8, 15, 30, 125].map(n => [n, j, run(n, j)]))));
+"""
 
 
 @unittest.skipUnless(NODE, "Node is not installed, so the page's JavaScript is not tested")
@@ -162,6 +264,38 @@ class PageTests(unittest.TestCase):
             [c.hex() for c in codes])
         expected = [hashlib.sha256(sr.decode_picture(code)[0]).hexdigest() for code in codes]
         self.assertEqual(node(script), expected)
+
+    def test_the_delay_of_the_sound_stays_after_lost_packets(self):
+        functions = SOUND_JS + PAGE[PAGE.index("function play(d)"):PAGE.index("function handle(k,d)")]
+        for results in node(functions + PLAY_JS):
+            for lost, jitter, result in results:
+                label = "{} blocks lost, jitter {} ms: {}".format(lost, jitter * 1000, result)
+                self.assertEqual(result["dropped"], 0, label)
+                for key in ("after", "last"):
+                    self.assertAlmostEqual(result[key], result["before"], delta=0.001, msg=label)
+
+    def test_the_timing_of_a_gap(self):
+        # next, now, gap and block in seconds: a gap shorter than the queue, a longer one of which a part has
+        # passed, one that has passed altogether, and a queue that is too long.
+        got = node(SOUND_JS + """console.log(JSON.stringify([[1.05, 1, .02, .008], [1.05, 1.08, .04, .008],
+            [1.05, 2, .04, .008], [1.3, 1, .02, .008]].map(a => playTime(...a))));""")
+        for result, expected in zip(got, ((1.05, 0, 1.078), (1.08, 0.03, 1.098), (2.06, 0.04, 2.068), None)):
+            if expected is None:
+                self.assertIsNone(result)
+                continue
+            for value, want in zip((result["at"], result["skip"], result["next"]), expected):
+                self.assertAlmostEqual(value, want)
+
+    def test_the_page_reports_the_pictures_it_draws(self):
+        counter = PAGE[PAGE.index("let drawn=0;"):PAGE.index("async function change")]
+        script = """const sent = [], draws = []; let frame = null, tick, report;
+        const requestAnimationFrame = f => tick = f, setInterval = f => report = f, draw = f => draws.push(f);
+        const fetch = (path, options) => sent.push([path, options.method]);
+        """ + counter + """
+        for (const next of [1, 2, null, 3]) { frame = next; tick(); }
+        report(); report();
+        console.log(JSON.stringify(sent));"""
+        self.assertEqual(node(script), [["/drawn/3", "PUT"], ["/drawn/0", "PUT"]])
 
     def test_gaps_of_1_3_and_15_packets_are_filled(self):
         tone = lambda n: int(8000 * math.sin(2 * math.pi * n / 109.4))

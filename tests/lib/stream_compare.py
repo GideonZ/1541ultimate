@@ -26,6 +26,7 @@ ANCHOR_PAIRS = 64
 ANCHOR_VALUES = 16      # different values an anchor needs, to be found in one place only
 ANCHORS = 6
 MAX_REPORTS = 8
+PICTURES_NEEDED = 0.9   # of the Wi-Fi pictures
 
 
 @dataclass
@@ -36,6 +37,16 @@ class Comparison:
     wrong: int = 0
     reports: list[str] = field(default_factory=list)
     offset: int = 0             # wired frame number or pair minus that of Wi-Fi
+    incomplete: int = 0         # Wi-Fi pictures with packets or lines missing
+    needed: float = 0.5         # the share of the received that has to be compared
+
+    @property
+    def share(self) -> float:
+        return self.compared / self.received if self.received else 0.0
+
+    def __str__(self) -> str:
+        text = f"{self.compared} of {self.received} {self.what} compared ({self.share:.1%})"
+        return text + (f", {self.incomplete} incomplete" if self.incomplete else "")
 
     def note(self, text: str) -> None:
         self.wrong += 1
@@ -49,28 +60,32 @@ class Comparison:
                           + "; ".join(self.reports))
         if not self.compared:
             raise Failure(f"{self.what}: nothing was compared")
-        if self.compared < self.received // 2:
-            raise Failure(f"{self.what}: only {self.compared} of {self.received} received could be compared")
+        if self.compared < self.needed * self.received:
+            raise Failure(f"{self.what}: only {self}, at least {self.needed:.0%} are needed")
 
 
 # -------------------------------------------------------------------- video --
 
 
-def pictures(datagrams: list[bytes]) -> list[sr.Frame]:
-    """The complete pictures of one video stream."""
+def pictures(datagrams: list[bytes], result: Comparison, label: str) -> tuple[list[sr.Frame], int]:
+    """The complete pictures of one video stream and the number of the others. Malformed packets are wrong."""
     receiver = sr.VideoReceiver()
     frames: list[sr.Frame] = []
     receiver.on_frame = frames.append
     for data in datagrams:
         receiver.feed(data, 0.0)
-    return frames
+    stats = receiver.snapshot()
+    for error in stats.errors:
+        result.note(f"{label}: malformed packet: {error}")
+    result.wrong += stats.malformed - len(stats.errors)
+    return frames, stats.frames_partial + stats.frames_ended_early + receiver.open_frames()
 
 
 def compare_video(wired: list[bytes], wifi: list[bytes]) -> Comparison:
-    result = Comparison("pictures")
-    references = {frame.number: frame for frame in pictures(wired)}
-    received = pictures(wifi)
-    result.received = len(received)
+    result = Comparison("pictures", needed=PICTURES_NEEDED)
+    references = {frame.number: frame for frame in pictures(wired, result, "wired")[0]}
+    received, result.incomplete = pictures(wifi, result, "Wi-Fi")
+    result.received = len(received) + result.incomplete
     sr.decode_frames(received)
     # The two streams may number a picture differently by a fixed distance: the one most pictures agree on.
     votes: Counter = Counter()
