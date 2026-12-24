@@ -16,6 +16,9 @@ Every iteration is one video standard and has two parts:
            The place of every loss is recorded. Losses among the first or last packets of a
            stream in three cycles or more fail the run, however few they are.
 
+The sound has the default settings. Before the first iteration, a steady part runs once each with
+48 kHz stereo, 24 kHz stereo and 24 kHz mono.
+
 The standard alternates between PAL and NTSC from one iteration to the next on a device that
 can switch; the switch resets the machine, so every iteration starts the streams afresh.
 At the end a screenshot and a start of both Wi-Fi streams have to succeed at the first attempt:
@@ -81,12 +84,14 @@ def expect(condition: object, message: str) -> None:
 
 def screenshots(api: UltimateApi, video, lines: int) -> list[str]:
     """One screenshot by every client at the same time; what was wrong with any."""
+    frame = video.frames()[-1]
+    streamed = frame.indices  # decoded once, not by every client
     def one(index: int) -> str | None:
         raw = index % 2 == 0
         try:
             client = UltimateApi(api.host, api.rest.password, api.rest.timeout)
             indices = ws.decode_screenshot(ws.fetch_screenshot(client, raw), raw, lines)
-            expect(indices == video.frames()[-1].indices, "the screenshot differs from the streamed frame")
+            expect(indices == streamed, "the screenshot differs from the streamed frame")
         except (Failure, OSError, ws.Unsupported) as exc:
             return format_exception(exc)
         return None
@@ -95,7 +100,7 @@ def screenshots(api: UltimateApi, video, lines: int) -> list[str]:
 
 
 def steady(api: UltimateApi, args, address: str, standard: str, seconds: float,
-           deadline: float | None = None) -> dict:
+           deadline: float | None = None, sound: dict | None = None) -> dict:
     lines = ws.lines_of(standard)
     ws.load_fixture(api, ws.MODE_BARS)
     ftp = wl.FtpLoad(api.host, args.password or None, args.timeout)
@@ -107,7 +112,7 @@ def steady(api: UltimateApi, args, address: str, standard: str, seconds: float,
     with ws.Run(api, address) as run:
         wired_audio = run.audio(wifi=False)
         wired_video = run.video(wifi=False, palette=1)
-        audio = run.audio()
+        audio = run.audio(**(sound or {}))
         video = run.video(palette=1)
         time.sleep(1.5)
         timeline = wl.Timeline(video, audio)
@@ -146,7 +151,10 @@ def steady(api: UltimateApi, args, address: str, standard: str, seconds: float,
         progress_done()
         result["ftp"] = ftp.finish()
         result["rest"] = rest.finish()
-        result["audio"] = wl.audio_summary(audio.snapshot())
+        stats = audio.snapshot()
+        result["audio"] = wl.audio_summary(stats)
+        result["sound"] = sound or {}
+        result["format_fault"] = ws.format_faults(stats, sound or {})
         result["video"] = wl.video_summary(video.snapshot())
         result["wired_audio"] = wl.audio_summary(wired_audio.snapshot())
         result["wired_video"] = wl.video_summary(wired_video.snapshot())
@@ -241,6 +249,8 @@ def judge(summary: dict, args) -> None:
         expect(missing <= args.max_loss * total and wait <= wl.MAX_STALL_S,
                f"{missing} of {total} audio packets missing, longest wait {wait * 1000:.0f} ms")
         expect(not sum(p["audio"]["malformed"] for p in steadies), "malformed audio packets")
+        faults = [p["format_fault"] for p in steadies if p["format_fault"]]
+        expect(not faults, f"{faults}")
 
     def video_ok() -> None:
         for p in steadies:
@@ -250,7 +260,7 @@ def judge(summary: dict, args) -> None:
             expect(stats["frames_ended_early"] == 0,
                    f"{p['standard']}: {stats['frames_ended_early']} frames ended early")
             expect(stats["frames_partial"] <= max(1, 0.02 * stats["frames_complete"]),
-                   f"{p['standard']}: {stats['frames_partial']} frames lost lines")
+                   f"{p['standard']}: {stats['frames_partial']} frames lost packets or lines")
             nominal = ws.VIC_HZ[p["standard"]]
             expect(p["timeline"]["min_fps"] >= 0.25 * nominal,
                    f"{p['standard']}: a 10 s window had {p['timeline']['min_fps']:.1f} fps")
@@ -356,6 +366,11 @@ def main() -> int:
         palette = ws.uci_palette(uci_lib.Uci(api.machine), ws.CTRL_GET_PALETTE)
         iteration = 0
         started = time.monotonic()
+        for sound in ws.LONG_RUN_SOUND:
+            detail(f"steady part with {sound}")
+            summary["phases"].append(steady(api, args, address, ws.current_standard(api), steady_seconds,
+                                            sound=sound))
+        modes_seconds = time.monotonic() - started
         while True:
             standard = standards[iteration % len(standards)]
             if standard != ws.current_standard(api):
@@ -368,7 +383,7 @@ def main() -> int:
                                     "min_ever_free": reading and reading["min_ever_free"]})
             wl.write_summary(path, summary)
             iteration += 1
-            per_iteration = (time.monotonic() - started) / iteration
+            per_iteration = (time.monotonic() - started - modes_seconds) / iteration
             remaining = duration - (time.monotonic() - started)
             if remaining < per_iteration:
                 if remaining > 0:

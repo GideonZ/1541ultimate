@@ -24,39 +24,117 @@ PALETTE = bytes.fromhex("000000 efefef 8d2f34 6ad4cd 9835a4 4cb442 2c29b1 efef5d
 # A packet this many numbers behind is a late duplicate; a larger step back is a restarted stream.
 REORDER = 8
 
-def packbits(data, size):
-    out = bytearray()
-    i = 0
-    while i < len(data):
-        count = data[i]
-        i += 1
-        length = count + 1 if count < 128 else 1
-        if count == 128 or i + length > len(data):
-            raise ValueError("Invalid PackBits run")
-        out.extend(data[i:i + length] * (1 if count < 128 else 257 - count))
-        i += length
-        if len(out) > size:
-            raise ValueError("Oversized PackBits packet")
-    if len(out) != size:
-        raise ValueError("Short PackBits packet")
-    return out
+# Over Wi-Fi a block of 8 ms has this many pairs at 48 kHz, half of it at 24 kHz. A packet with SOUND_FULL
+# complete bytes ends after an even number of pairs, and the block goes on in a second packet.
+SOUND_PAIRS = 384
+SOUND_FULL = 1424
 
-def mulaw(value):
-    value ^= 255
-    magnitude = (((value & 15) * 8 + 132) << ((value >> 4) & 7)) - 132
-    return -magnitude if value & 128 else magnitude
+def sound_packet(data):
+    """One Wi-Fi sound packet: the first pair of its block, the pairs as 16 bit stereo PCM, and whether it is mono.
 
-MULAW = [struct.pack("<h", mulaw(i)) for i in range(256)]
+    About 16% of one core of an Intel i7-6700K at 125 packets a second of stereo at 48 kHz."""
+    if not 4 < len(data) <= 1440 or data[2] >> 4 or data[2] & 6 == 6:
+        raise ValueError("Invalid audio packet")
+    flags, mono = data[2], bool(data[2] & 4)
+    size = SOUND_PAIRS // 2 if flags & 8 else SOUND_PAIRS
+    first = 2 * data[3]
+    if first >= size:
+        raise ValueError("Invalid audio packet")
+    body = data[4:]
+    held = count = at = 0               # bits not yet used, the next one lowest
+    before, difference, mean = [0, 0], [0, 0], [1024, 1024]
+    pcm = []
+    limit = 8 * (SOUND_FULL - 4)
+    channels = (0,) if mono else (0, 1)
+    for i in range(size - first):
+        for c in channels:
+            if count < 32:
+                chunk = body[at:at + 8]
+                held |= int.from_bytes(chunk, "little") << count
+                count += 8 * len(chunk)
+                at += len(chunk)
+            k = (mean[c] >> 4).bit_length()
+            ones = (~held & (held + 1)).bit_length() - 1
+            if ones < 8:
+                used = ones + 1 + k
+                u = ones << k | (held >> (ones + 1)) & ((1 << k) - 1)
+            else:
+                used, u = 28, (held >> 8) & 0xFFFFF
+            if used > count:
+                raise ValueError("Short audio packet")
+            held >>= used
+            count -= used
+            d = -(u >> 1) - 1 if u & 1 else u >> 1
+            if flags >> c & 1 and i >= 2:
+                d += difference[c]
+            before[c] += d
+            difference[c] = d
+            mean[c] += u - (mean[c] >> 3)
+        left = before[0]
+        right = left if mono else left + before[1]
+        pcm.append(left)
+        pcm.append(right)
+        if i & 1 and 8 * at - count >= limit:
+            break
+    if 4 + (8 * at - count + 7) // 8 != len(data) or not -32768 <= min(pcm) <= max(pcm) <= 32767:
+        raise ValueError("Invalid audio packet")
+    return first, struct.pack("<{}h".format(len(pcm)), *pcm), mono
 
-def audio_packet(data, wifi):
-    if not wifi and len(data) == 770:
-        return struct.pack("<IB", 48000, 2) + data[2:]
-    if wifi and len(data) in (196, 388):
-        fmt = data[2]
-        if data[3] == 0 and not fmt & ~5 and len(data) == (196 if fmt & 1 else 388):
-            pcm = b"".join(MULAW[b] for b in data[4:]) if fmt & 1 else data[4:]
-            return struct.pack("<IB", 24000 if fmt & 4 else 48000, 1) + pcm
-    raise ValueError("Invalid audio packet")
+def audio_record(rate, mono, missing, pcm):
+    """The page's sound record: rate, mono, pairs that are missing before these, stereo PCM."""
+    return struct.pack("<IBI", rate, mono, missing) + pcm
+
+class Audio:
+    """Turns sound packets into records, and finds what is missing between them."""
+
+    def __init__(self):
+        self.block = None       # number of the newest block
+        self.size = SOUND_PAIRS
+        self.filled = 0         # pairs of that block that have arrived
+        self.rate = 48000
+        self.mono = None
+        self.unknown = False
+
+    def feed(self, data, wifi):
+        """The record of one packet, or None for a packet that adds nothing."""
+        if not wifi:
+            if len(data) != 770:
+                raise ValueError("Invalid audio packet")
+            self.mono = False
+            return audio_record(48000, False, 0, data[2:])
+        if len(data) < 4:
+            raise ValueError("Invalid audio packet")
+        number, flags = struct.unpack_from("<HB", data)
+        # Of a packet in an unknown format only the number and the format mean anything.
+        unknown = bool(flags >> 4)
+        if unknown:
+            if not self.unknown:
+                print("Unknown sound format {}: playing silence".format(flags >> 4))
+                self.unknown = True
+            first, pcm, mono, size, rate = 0, b"", False, self.size, self.rate
+        else:
+            first, pcm, mono = sound_packet(data)
+            size = SOUND_PAIRS // 2 if flags & 8 else SOUND_PAIRS
+            rate = 24000 if flags & 8 else 48000
+        missing = 0
+        if number == self.block:
+            if not first or first < self.filled:
+                return None     # a repeated packet
+            missing = first - self.filled
+        elif self.block is not None:
+            step = (number - self.block) % 65536
+            if 65536 - step <= REORDER:
+                return None     # late
+            # A larger step back is a restarted stream, which leaves nothing to fill.
+            if step < 32768:
+                missing = self.size - self.filled + (step - 1) * size + first
+        self.block, self.size, self.rate = number, size, rate
+        self.mono = None if unknown else mono
+        if unknown:
+            pcm = bytes(4 * size)
+        self.filled = first + len(pcm) // 4
+        # A gap of more than a second is not worth filling.
+        return audio_record(rate, mono, min(missing, rate), pcm)
 
 class Video:
     def __init__(self):
@@ -66,38 +144,56 @@ class Video:
         self.number = None
         self.ended = False
         self.extent = 0
+        self.chunks = {}
+        self.last = None
     def feed(self, data):
-        if len(data) < 12:
+        """("palette", RGB), ("frame", packed pixels or None) for Ethernet, ("code", record or None) for Wi-Fi."""
+        if len(data) <= 12:
             raise ValueError("Short video packet")
         _, number, line, width, count, bpp, encoding = struct.unpack_from("<HHHHBBH", data)
-        if width != 384 or bpp != 4 or encoding not in (0, 1):
-            raise ValueError("Invalid video header")
-        if len(data) == 60 and line == 239 and count == 1 and encoding == 1:
+        if len(data) == 60 and line == 239 and encoding == 1:
+            if width != 384 or count != 1 or bpp != 4:
+                raise ValueError("Invalid video header")
             self.palette = data[12:]
             return "palette", self.palette
-        last, line = bool(line & 0x8000), line & 0x7fff
-        end = line + count
-        if end > 272 or (not count and (not last or len(data) != 12)):
+        if width != 384 or bpp != 4 or encoding not in (0, 2):
+            raise ValueError("Invalid video header")
+        last, position = bool(line & 0x8000), line & 0x7fff
+        body = data[12:]
+        if encoding == 2:
+            if len(body) > 1440 or (not last and len(body) != 1440) or (last and count > 136):
+                raise ValueError("Invalid video code")
+        elif not count or position + count > 272 or len(body) != count * 192:
             raise ValueError("Invalid video lines")
-        body = packbits(data[12:], count * 192) if encoding else data[12:]
-        if len(body) != count * 192:
-            raise ValueError("Invalid video length")
+        result = "code" if encoding == 2 else "frame"
         frame = None
         if number != self.number:
             if self.number is not None and (self.number - number) % 65536 <= REORDER:
                 return None, None
-            if self.number is not None and not self.ended:
+            if self.number is not None and not self.ended and encoding == 0:
                 frame = self.picture()
             self.number, self.ended, self.extent = number, False, 0
-        if not self.ended:
+            self.chunks, self.last = {}, None
+        if self.ended:
+            return result, frame
+        if encoding == 2:
+            self.chunks[position] = body
+            if last:
+                self.last, self.extent = position, 2 * count
+            # A picture needs all its packets; with one missing, the page keeps the previous picture.
+            if self.last is not None and all(i in self.chunks for i in range(self.last + 1)):
+                self.ended = True
+                frame = struct.pack("<H", self.extent) + b"".join(self.chunks[i] for i in range(self.last + 1))
+        else:
             # Each packet replaces only its own lines, preserving lost lines.
-            self.pixels[line * 192:end * 192] = body
+            end = position + count
+            self.pixels[position * 192:end * 192] = body
             self.extent = max(self.extent, end)
-            if self.extent > 240 or (last and count and end == 240):
+            if self.extent > 240 or (last and end == 240):
                 self.height = 272 if self.extent > 240 else 240
             if last:
                 self.ended, frame = True, self.picture()
-        return "frame", frame
+        return result, frame
     def picture(self):
         return bytes(self.pixels[:self.height * 192])
 
@@ -158,7 +254,8 @@ class Client:
         self.interface, self.video = interface, Video()
         self.stats = {kind: Stats() for kind in ("video", "audio")}
         self.senders = {}
-        self.frame, self.audio = None, deque(maxlen=40)
+        self.sound = Audio()
+        self.frame, self.code, self.audio = None, None, deque(maxlen=40)
         self.report, self.frames = b"", 0
         self.since = self.last_packet = time.monotonic()
         self.hinted = False
@@ -187,9 +284,8 @@ class Client:
                 for sock, kind in self.sockets.items():
                     options = {"palette": 1} if kind == "video" else {}
                     if interface == "wifi":
-                        for name in ("frame_interval",) if kind == "video" else ("sample_rate",):
+                        for name in ("frame_interval",) if kind == "video" else ("channel_mode", "sample_rate"):
                             options[name] = getattr(self.args, name)
-                        options["encoding"] = getattr(self.args, kind + "_encoding")
                         options = {name: value for name, value in options.items() if value is not None}
                     # Recorded before the request so a lost reply still gets a stop.
                     self.started.add((kind, interface))
@@ -218,10 +314,15 @@ class Client:
                         if name == "palette":
                             continue
                         if frame is not None:
-                            self.frame = frame
+                            if name == "code":
+                                self.code = frame
+                            else:
+                                self.frame = frame
                             self.frames += 1
                     else:
-                        self.audio.append(audio_packet(data, self.interface == "wifi"))
+                        item = self.sound.feed(data, self.interface == "wifi")
+                        if item is not None:
+                            self.audio.append(item)
                     self.stats[kind].note(data)
                     self.last_packet = time.monotonic()
                 except (ValueError, BlockingIOError):
@@ -232,19 +333,21 @@ class Client:
                 self.hinted = True
             elapsed = now - self.since
             if elapsed >= 1:
+                sound = {None: None, False: "stereo", True: "mono"}[self.sound.mono]
                 self.report = json.dumps([self.interface, round(self.frames / elapsed, 1),
-                    *[(round(s.octets * 8 / elapsed / 1e6, 2), s.lost) for s in self.stats.values()]]).encode()
+                    *[(round(s.octets * 8 / elapsed / 1e6, 2), s.lost) for s in self.stats.values()],
+                    sound]).encode()
                 self.frames, self.since = 0, now
                 for s in self.stats.values():
                     s.octets = 0
     def records(self, viewer):
-        previous = (None, None, None)
+        previous = (None, None, None, None)
         while not self.closed:
             with self.lock:
                 if self.viewer is not viewer:
                     return
-                current = self.video.palette, self.frame, self.report
-                items = [record(k, x) for k, x, old in zip((b"P", b"F", b"S"), current, previous)
+                current = self.video.palette, self.frame, self.code, self.report
+                items = [record(k, x) for k, x, old in zip((b"P", b"F", b"C", b"S"), current, previous)
                          if x and x is not old]
                 items.extend(record(b"A", a) for a in self.audio)
                 self.audio.clear()
@@ -312,18 +415,113 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-# Records: little-endian uint32 length (including type), then P RGB, F packed
-# pixels, A uint32 rate + uint8 channels + int16 PCM, or S JSON statistics.
+# The page decodes Wi-Fi pictures in a Web Worker, so that sound never waits for a picture.
+PICTURE_DECODER_JS = r"""
+class PictureDecoder {
+  constructor() {
+    this.a = new Uint16Array(4096); this.b = new Uint16Array(4096); this.pic = new Uint8Array(386 * 273);
+    this.ga = new Uint16Array(4096); this.gb = new Uint16Array(4096);
+    const rot = (c, k) => ((c << k) | (c >> (12 - k))) & 4095;
+    for (let c = 0; c < 4096; c++) { this.ga[c] = c ^ rot(c, 1) ^ rot(c, 9); this.gb[c] = c ^ rot(c, 3) ^ rot(c, 11); }
+    // first percentage of an unused entry, by above, left, node
+    this.first = new Uint16Array(4096);
+    for (let n = 0; n < 16; n++) for (let w = 0; w < 16; w++) for (let node = 1; node < 16; node++) {
+      const s = 3 - (31 - Math.clz32(node)), x = ((16 | n) >> (s + 1)) === node, y = ((16 | w) >> (s + 1)) === node, i = n >> s & 1, j = w >> s & 1;
+      this.first[n << 8 | w << 4 | node] = x && y && i !== j ? (i ? 300 : 212) : x ? (i ? 480 : 32) : y ? (j ? 480 : 32) : 256;
+    }
+  }
+  // The code of one picture to 384 x 272 colour numbers.
+  decode(code) {
+    const { a, b, ga, gb, first, pic } = this, end = code.length;
+    a.fill(256); b.fill(256); pic.fill(0);
+    let at = 3, range = 0xFFFFFF, v = ((code[0] | 0) << 16 | (code[1] | 0) << 8 | (code[2] | 0)) >>> 0;
+    for (let y = 1; y <= 272; y++) {               // a border of colour 0 above, left and right
+      let o = y * 386 + 1, w = 0;
+      for (let x = 0; x < 384; x++, o++) {
+        const n = pic[o - 386], c = w | n << 4, i = ga[c | pic[o - 387] << 8], j = gb[c | pic[o - 385] << 8], f = n << 8 | w << 4;
+        let node = 1;
+        for (let s = 0; s < 4; s++) {
+          let p = a[i ^ node], q = b[j ^ node];
+          if (p === 256) p = first[f | node];
+          if (q === 256) q = first[f | node];
+          const bound = (range >>> 9) * ((p + q) >> 1);
+          if (v < bound) {
+            range = bound; node = node << 1 | 1;
+            if (p !== 511) p += (511 - p >> 3) || 1;
+            if (q !== 511) q += (511 - q >> 3) || 1;
+          } else {
+            v -= bound; range -= bound; node <<= 1;
+            if (p !== 1) p -= (p >> 3) || 1;
+            if (q !== 1) q -= (q >> 3) || 1;
+          }
+          while (range < 65536) { v = (v << 8 | (at < end ? code[at] : 0)) >>> 0; at++; range <<= 8; }
+          // the entry of this bit, not of the next
+          const m = node >> 1; a[i ^ m] = p; b[j ^ m] = q;
+        }
+        w = node & 15; pic[o] = w;
+      }
+    }
+    const out = new Uint8Array(384 * 272);
+    for (let y = 0; y < 272; y++) out.set(pic.subarray((y + 1) * 386 + 1, (y + 1) * 386 + 385), y * 384);
+    return out;
+  }
+}
+"""
+
+# Fills a gap of `missing` sample pairs between `history` and `next`, both interleaved stereo: the sound before the
+# gap goes on with the period that matches it best, fades to silence over 40 ms and blends into `next` over 2 ms.
+SOUND_JS = r"""
+function fillGap(history, missing, next, rate) {
+  const gap = new Int16Array(2 * missing), out = next.slice();
+  const span = rate / 50, low = rate / 500, high = rate * 0.08, fade = rate * 0.04, have = history.length >> 1;
+  const blend = Math.min(rate / 500, next.length >> 1);
+  if (!missing || have < span + low) return { gap, next: out };
+  const sum = new Float64Array(have);
+  for (let i = 0; i < have; i++) sum[i] = history[2 * i] + history[2 * i + 1];
+  let best = -2, lag = low;
+  for (let k = low; k < high && k + span <= have; k++) {
+    let dot = 0, se = 0, te = 0;
+    for (let i = have - span; i < have; i++) { const s = sum[i - k], t = sum[i]; dot += s * t; se += s * s; te += t * t; }
+    const r = se * te > 0 ? dot / Math.sqrt(se * te) : 0;
+    if (r > best + 1e-3) { best = r; lag = k; }
+  }
+  for (let i = 0; i < missing + blend; i++) {
+    const level = Math.max(0, 1 - i / fade), from = 2 * (have - lag + i % lag);
+    for (let c = 0; c < 2; c++) {
+      const value = history[from + c] * level;
+      if (i < missing) gap[2 * i + c] = Math.round(value);
+      else {
+        const w = blend > 1 ? (i - missing) / (blend - 1) : 1;
+        out[2 * (i - missing) + c] = Math.round(next[2 * (i - missing) + c] * w + value * (1 - w));
+      }
+    }
+  }
+  return { gap, next: out };
+}
+"""
+
+# Records: little-endian uint32 length (including type), then P RGB, F packed pixels of an Ethernet picture,
+# C uint16 lines + code of a Wi-Fi picture, A uint32 rate + uint8 mono + uint32 missing pairs + int16 stereo PCM,
+# or S JSON statistics.
 PAGE = """<!doctype html><meta charset="utf-8"><title>Ultimate 64 streams</title>
 <style>body{background:#202020;color:white;font:16px sans-serif;text-align:center}
 canvas{image-rendering:pixelated;width:min(96vw,768px);height:auto}button{margin:6px}</style>
 <h1>Ultimate 64</h1><button onclick="change('ethernet')">Ethernet</button>
 <button onclick="change('wifi')">Wi-Fi</button><button onclick="shot()">Screenshot</button>
 <button id="sound">Enable sound</button><p id="stats">Waiting for video</p><canvas width="384" height="272"></canvas>
-<script>
+<script id="decoder" type="text/js-worker">""" + PICTURE_DECODER_JS + """
+const decoder=new PictureDecoder();
+onmessage=e=>{const pic=decoder.decode(e.data.code);postMessage({lines:e.data.lines,colours:pic},[pic.buffer]);};
+</script>
+<script>""" + SOUND_JS + """
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const stats=document.querySelector('#stats'), sound=document.querySelector('#sound');
-let palette=new Uint8Array(48), audio, next=0, gain, frame;
+let palette=new Uint8Array(48), audio, next=0, gain, frame, waiting, busy=false, history=new Int16Array(0);
+const worker=new Worker(URL.createObjectURL(new Blob([document.querySelector('#decoder').textContent],
+ {type:'text/javascript'})));
+// Only the newest picture waits for the worker, so a slow page skips pictures.
+function decodeNext(){if(!busy&&waiting){worker.postMessage(waiting);waiting=null;busy=true;}}
+worker.onmessage=e=>{busy=false;frame=e.data;decodeNext();};
 function redraw(){if(frame){draw(frame);frame=null;}requestAnimationFrame(redraw);}
 requestAnimationFrame(redraw);
 async function change(i){let r=await fetch('/'+i,{method:'PUT'});if(!r.ok)alert(await r.text());}
@@ -333,21 +531,33 @@ async function shot(){let r=await fetch('/screenshot.png');if(!r.ok)return alert
 sound.onclick=async()=>{if(!audio){audio=new (window.AudioContext||window.webkitAudioContext)();
  gain=audio.createGain();gain.connect(audio.destination);gain.gain.value=0;}
  await audio.resume();gain.gain.value=1-gain.gain.value;sound.textContent=gain.gain.value?'Mute sound':'Enable sound';};
-function draw(d){if(canvas.height!==d.length/192)canvas.height=d.length/192;
- let im=ctx.createImageData(384,canvas.height);
- for(let i=0,j=0;i<d.length*2;i++){let c=((d[i>>1]>>(4*(i&1)))&15)*3;
+function draw(f){const lines=f.lines;
+ if((lines===240||lines===272)&&canvas.height!==lines)canvas.height=lines;
+ const rows=Math.min(lines,canvas.height);if(!rows)return;
+ let im=ctx.createImageData(384,rows);
+ for(let i=0,j=0;i<384*rows;i++){let c=f.colours[i]*3;
  im.data[j++]=palette[c];im.data[j++]=palette[c+1];im.data[j++]=palette[c+2];im.data[j++]=255;}
  ctx.putImageData(im,0,0);}
+function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=v.getUint32(5,true);
+ let pcm=new Int16Array(d.slice(9).buffer), filled=fillGap(history,missing,pcm,rate);
+ let all=new Int16Array(filled.gap.length+filled.next.length);all.set(filled.gap);all.set(filled.next,filled.gap.length);
+ let kept=new Int16Array(history.length+all.length);kept.set(history);kept.set(all,history.length);
+ history=kept.slice(Math.max(0,kept.length-rate/5));
+ if(!audio||!gain.gain.value||!all.length)return;
+ let now=audio.currentTime;if(next>now+0.18)return;if(next<now)next=now+0.06;
+ // The output stays stereo; a mono block has the same samples on both sides.
+ let b=audio.createBuffer(2,all.length/2,rate);
+ for(let c=0;c<2;c++){let a=b.getChannelData(c);for(let i=0;i<a.length;i++)a[i]=all[2*i+c]/32768;}
+ let s=audio.createBufferSource();s.buffer=b;s.connect(gain);s.start(next);next+=b.duration;}
 function handle(k,d){
  if(k===80)palette=d;
- if(k===70)frame=d;
- if(k===65&&audio&&gain.gain.value){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),ch=d[4];
- let now=audio.currentTime;if(next>now+0.18)return;if(next<now)next=now+0.06;
- let b=audio.createBuffer(ch,(d.length-5)/(2*ch),rate);
- for(let c=0;c<ch;c++){let a=b.getChannelData(c);for(let i=0;i<a.length;i++)a[i]=v.getInt16(5+2*(i*ch+c),true)/32768;}
- let s=audio.createBufferSource();s.buffer=b;s.connect(gain);s.start(next);next+=b.duration;}
- if(k===83){let [i,f,v,a]=JSON.parse(new TextDecoder().decode(d));
- stats.textContent=i+' | '+f+' fps | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost';}}
+ if(k===70){let colours=new Uint8Array(d.length*2);
+  for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;frame={lines:d.length/192,colours};}
+ if(k===67){waiting={lines:d[0]|d[1]<<8,code:d.slice(2)};decodeNext();}
+ if(k===65)play(d);
+ if(k===83){let [i,f,v,a,m]=JSON.parse(new TextDecoder().decode(d));
+ stats.textContent=i+' | '+f+' fps | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
+  +(m?' | '+m:'');}}
 (async()=>{let reader=(await fetch('/records')).body.getReader(), pending=new Uint8Array(0);
  for(;;){let {value,done}=await reader.read();if(done)break;
  let d=new Uint8Array(pending.length+value.length);d.set(pending);d.set(value,pending.length);
@@ -360,10 +570,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("host")
     p.add_argument("--interface", choices=("ethernet", "wifi"), default="ethernet")
-    p.add_argument("--video-encoding", choices=("packbits", "raw"))
-    p.add_argument("--audio-encoding", choices=("pcm", "mulaw"))
+    p.add_argument("--channel-mode", choices=("auto", "stereo", "mono"), help="Wi-Fi sound, default auto")
     p.add_argument("--frame-interval", type=int, choices=range(1, 256), metavar="N")
-    p.add_argument("--sample-rate", type=int, choices=(24000, 48000))
+    p.add_argument("--sample-rate", type=int, choices=(48000, 24000), help="Wi-Fi sound, default 48000")
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
         p.add_argument("--" + kind + "-port", type=int, default=port)
     for flag in ("no-audio", "no-browser"):

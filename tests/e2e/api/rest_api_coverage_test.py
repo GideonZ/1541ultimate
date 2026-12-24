@@ -930,7 +930,7 @@ def _streams_cases() -> list[Case]:
 
     for stream in ("video", "audio"):
         path = f"/v1/streams/{stream}:start_wifi"
-        refusal("PUT", path, "refuses an unknown encoding", path, ip="127.0.0.1", encoding="no-such-encoding")
+        refusal("PUT", path, "refuses an unknown channel mode", path, ip="127.0.0.1", channel_mode="no-such-mode")
     refusal("PUT", "/v1/streams/{stream}:stop_wifi", "refuses an unknown stream", "/v1/streams/no-such-stream:stop_wifi")
     refusal("GET", "/v1/machine:screenshot", "refuses an unknown format", "/v1/machine:screenshot", format="no-such-format")
 

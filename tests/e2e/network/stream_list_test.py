@@ -47,13 +47,16 @@ WIFI = ("video", "audio")
 PORTS = {"video": 11000, "audio": 11001, "debug": 11002}
 # What a stream over Ethernet always sends.
 WIRED_FORMAT = {"video": {"encoding": "raw", "frame_interval": 1, "palette": 0},
-                "audio": {"encoding": "pcm", "sample_rate": 48000, "channels": 2}}
+                "audio": {"encoding": "pcm", "sample_rate": 48000, "channel_mode": "stereo"}}
 # What `start_wifi` sends without options.
-WIFI_FORMAT = {"video": {"encoding": "packbits", "frame_interval": 1, "palette": 0},
-               "audio": {"encoding": "pcm", "sample_rate": 24000, "channels": 1}}
+WIFI_FORMAT = {"video": {"encoding": "context", "frame_interval": 1, "palette": 0},
+               "audio": {"encoding": "rice", "sample_rate": 48000, "channel_mode": "auto"}}
 # The fields of an entry that `start_wifi` takes as options.
-WIFI_OPTIONS = {"video": ("ip", "encoding", "frame_interval", "palette"),
-                "audio": ("ip", "encoding", "sample_rate")}
+WIFI_OPTIONS = {"video": ("ip", "frame_interval", "palette"),
+                "audio": ("ip", "channel_mode", "sample_rate")}
+# Starts that answer 400 and leave a running stream as it is.
+WIFI_REFUSED = {"video": ({"channel_mode": "mono"}, {"sample_rate": 48000}),
+                "audio": ({"channel_mode": ""}, {"channel_mode": "left"}, {"sample_rate": 44100})}
 # FreeRTOSConfig.h defines 200 ticks/second.
 LIMIT_TICKS, LIMIT_MS = 600, 3000
 
@@ -201,16 +204,19 @@ def wifi_streams(bench: Bench) -> None:
         detail(f"source {bench.learn_source('wifi')}")
         bench.expect()
     ip = {stream: f"{bench.local}:{PORTS[stream]}" for stream in PORTS}
-    options = {"video": ({}, {"encoding": "raw"}, {"frame_interval": 255}, {"palette": 1},
-                         {"encoding": "raw", "frame_interval": 3, "palette": 1}),
-               "audio": ({}, {"encoding": "mulaw"}, {"sample_rate": 48000},
-                         {"encoding": "mulaw", "sample_rate": 48000})}
+    options = {"video": ({}, {"frame_interval": 255}, {"palette": 1}, {"frame_interval": 3, "palette": 1}),
+               "audio": [given for _, given in ws.sound_options()]}
     for stream in WIFI:
         with check(f"{stream} over WiFi: every option, another receiver, and stopped"):
             for given in options[stream]:
                 ws.start_wifi(api, stream, bench.local, **given)
                 bench.expect(bench.entry(stream, "wifi", ip[stream], **given))
             ws.start_wifi(api, stream, f"{bench.local}:12345")
+            bench.expect(bench.entry(stream, "wifi", f"{bench.local}:12345"))
+            for given in WIFI_REFUSED[stream]:
+                code, _ = ws.call_stream(api, stream, "start_wifi", ip=ip[stream], **given)
+                if code != 400:
+                    raise Failure(f"{stream}:start_wifi {given} answered HTTP {code}, expected 400")
             bench.expect(bench.entry(stream, "wifi", f"{bench.local}:12345"))
             ws.stop_stream(api, stream)
             bench.expect()
@@ -227,8 +233,8 @@ def wifi_streams(bench: Bench) -> None:
             ws.stop_stream(api, gone["stream"], gone["interface"] == "wifi")
             bench.expect(*entries)
     with check("a listed WiFi stream can be started again from its entry"):
-        ws.start_wifi(api, "video", bench.local, encoding="raw", frame_interval=2, palette=1)
-        ws.start_wifi(api, "audio", bench.local, encoding="mulaw", sample_rate=48000)
+        ws.start_wifi(api, "video", bench.local, frame_interval=2, palette=1)
+        ws.start_wifi(api, "audio", bench.local, channel_mode="stereo", sample_rate=24000)
         listed = api.streams.running()
         bench.stop_all()
         bench.expect()

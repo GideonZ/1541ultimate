@@ -209,12 +209,13 @@ def case_streams(api: UltimateApi, address: str, standard: str, max_loss: float)
     ws.load_fixture(api, ws.MODE_FLIP)
     with check(f"{standard}: screenshots of a picture that changes every frame are never torn"), \
             ws.Run(api, address) as run:
-        flips = []
+        log = ws.FrameLog()
         video = run.video()
-        video.on_frame = lambda frame: flips.append(_flip_or_none(frame))
+        video.on_frame = log
         audio = run.audio()
         ws.wait_until(lambda: video.snapshot().frames_complete >= 3, 5.0, "Wi-Fi frames")
         clients, started, ended = burst(api)
+        flips = [_flip_or_none(frame) for frame in log.decoded()]
         seen = set()
         for client in clients:
             for raw, _, body in client.results:

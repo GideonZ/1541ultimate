@@ -9,8 +9,8 @@ The calls, as the firmware's REST API describes them:
 
     PUT /v1/streams/<name>:start?ip=<host:port>[&palette=1]
     PUT /v1/streams/<name>:stop
-    PUT /v1/streams/video:start_wifi?ip=<host:port>[&encoding=raw][&frame_interval=N][&palette=1]
-    PUT /v1/streams/audio:start_wifi?ip=<host:port>[&sample_rate=48000][&encoding=mulaw]
+    PUT /v1/streams/video:start_wifi?ip=<host:port>[&frame_interval=N][&palette=1]
+    PUT /v1/streams/audio:start_wifi?ip=<host:port>[&channel_mode=auto|stereo|mono][&sample_rate=48000|24000]
     PUT /v1/streams/<name>:stop_wifi
     GET /v1/machine:screenshot[?format=raw]
 
@@ -255,9 +255,10 @@ def require_wifi(api: UltimateApi, address: str) -> None:
                 stop_stream(api, "audio")
             except Failure as exc:
                 detail(f"stopping the probe stream: {format_exception(exc)}")
-    sizes = set(sink.snapshot().packet_sizes)
-    if not sizes <= set(sr.WIFI_AUDIO_PACKET_SIZES):
-        raise Failure(f"the Wi-Fi probe stream sent packets of {sorted(sizes)} bytes")
+    stats = sink.snapshot()
+    if stats.malformed or stats.unknown_format:
+        raise Failure(f"the Wi-Fi probe stream sent {stats.malformed} malformed packets and "
+                      f"{stats.unknown_format} of an unknown format: {stats.errors}")
     _SUPPORT[key] = ""
 
 
@@ -370,16 +371,33 @@ def flip_colour(indices: bytes) -> int:
     return colour
 
 
-class DominantColours:
-    """Collects the most common colour of every frame, for pictures that change."""
+class FrameLog:
+    """Every complete frame of a receiver, as its `on_frame`. A Wi-Fi picture takes too long to decode
+    while packets arrive, so `decoded()` does it after the recording."""
 
     def __init__(self) -> None:
-        self.colours: Counter = Counter()
+        self.frames: list[sr.Frame] = []
 
     def __call__(self, frame: sr.Frame) -> None:
-        value = Counter(frame.packed).most_common(1)[0][0]
-        if value >> 4 == value & 15:
-            self.colours[value & 15] += 1
+        self.frames.append(frame)
+
+    def decoded(self) -> list[sr.Frame]:
+        frames = list(self.frames)
+        sr.decode_frames(frames)
+        return frames
+
+
+class DominantColours(FrameLog):
+    """The most common colour of every frame, for pictures that change."""
+
+    @property
+    def colours(self) -> Counter:
+        found: Counter = Counter()
+        for frame in self.decoded():
+            value = Counter(frame.packed).most_common(1)[0][0]
+            if value >> 4 == value & 15:
+                found[value & 15] += 1
+        return found
 
 
 # ----------------------------------------------------------------- palettes --
@@ -473,6 +491,37 @@ def check_ladder(samples, rate: float, standard: str) -> str:
 
 def audio_rate(standard: str, half: bool) -> float:
     return AUDIO_RATE_FULL[standard] / (2 if half else 1)
+
+
+def block_rate(standard: str) -> float:
+    """Blocks of Wi-Fi sound a second, at either sample rate: one packet or two each."""
+    return AUDIO_RATE_FULL[standard] / sr.SOUND_PAIRS
+
+
+CHANNEL_MODES = ("auto", "stereo", "mono")
+# The sound settings, other than the defaults, that the long runs take through a phase each.
+LONG_RUN_SOUND = tuple({"channel_mode": mode, "sample_rate": rate}
+                       for mode, rate in (("stereo", 48000), ("stereo", 24000), ("mono", 24000)))
+SAMPLE_RATES = (48000, 24000)
+
+
+def sound_options() -> list[tuple[str, dict]]:
+    """A label and the start options for each channel mode at each sample rate, the defaults first."""
+    return [(f"{mode} at {rate // 1000} kHz", {} if (mode, rate) == ("auto", 48000)
+             else {"channel_mode": mode, "sample_rate": rate})
+            for rate in SAMPLE_RATES for mode in CHANNEL_MODES]
+
+
+def format_faults(stats: sr.AudioStats, options: dict) -> str | None:
+    """What in the format bytes of a Wi-Fi sound stream does not match its start options."""
+    mode, rate = options.get("channel_mode", "auto"), options.get("sample_rate", 48000)
+    wrong = [flags for flags in stats.formats
+             if flags >> 4 or bool(flags & sr.SOUND_HALF_RATE) != (rate == 24000)
+             or (mode != "auto" and bool(flags & sr.SOUND_MONO) != (mode == "mono"))]
+    if wrong:
+        counts = {f"{flags:#04x}": stats.formats[flags] for flags in wrong}
+        return f"format bytes {counts} in a stream started as {mode} at {rate}"
+    return None
 
 
 # -------------------------------------------------------------- screenshots --
