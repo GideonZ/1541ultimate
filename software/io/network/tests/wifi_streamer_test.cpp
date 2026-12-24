@@ -312,6 +312,24 @@ TEST(WifiStreamerTest, StopHardwareSwitchesStreamsOffAndWaitsForBusyBitsAndGrab)
     EXPECT_FALSE(b.block.shot_pending());
 }
 
+TEST(WifiStreamerTest, StopHardwareWaitsForWhicheverEndsLast)
+{
+    for (int last = 0; last < 3; last++) {
+        Bench b;
+        b.block.regs[WSTR_CONTROL] = WSTR_CTRL_VIDEO_ON | WSTR_CTRL_AUDIO_ON;
+        b.block.regs[WSTR_STATUS] = WSTR_STAT_VIDEO_BUSY | WSTR_STAT_AUDIO_BUSY;
+        b.block.regs[WSTR_SHOT] = 1;
+        b.block.stop_ticks = (last == 0) ? 9 : 3;
+        b.block.audio_stop_ticks = (last == 1) ? 9 : 3;
+        b.block.shot_countdown = (last == 2) ? 9 : 3;
+
+        EXPECT_TRUE(WifiStreamer::stop_hardware(&b.block));
+        EXPECT_FALSE(b.block.video_busy());
+        EXPECT_FALSE(b.block.audio_busy());
+        EXPECT_FALSE(b.block.shot_pending());
+    }
+}
+
 TEST(WifiStreamerTest, StopHardwareEndsAtTheLimitWhenBlockStaysBusy)
 {
     Bench b;
@@ -470,6 +488,25 @@ TEST(WifiStreamerTest, TemplateWriteRefusedWhileStreamOn)
     EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
     EXPECT_EQ(1, b.block.count("alloc"));
     EXPECT_EQ(0, b.block.stream_address_writes_while_busy);
+}
+
+TEST(WifiStreamerTest, EachStreamStartsAndStopsBesideTheOther)
+{
+    Bench b;
+    uint8_t header[WSTR_TEMPLATE_SIZE];
+    header_of(header, 1);
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, WSTR_CHANNELS_AUTO, false));
+    EXPECT_FALSE(b.streamer.video_on());
+    EXPECT_TRUE(b.streamer.audio_on());
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
+    EXPECT_EQ((int)(WSTR_CTRL_VIDEO_ON | WSTR_CTRL_AUDIO_ON), (int)b.block.regs[WSTR_CONTROL]);
+    EXPECT_EQ(WSTR_OK, b.streamer.stop_video());
+    EXPECT_FALSE(b.streamer.video_on());
+    EXPECT_TRUE(b.streamer.audio_on());
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
+    EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
+    EXPECT_TRUE(b.streamer.video_on());
+    EXPECT_FALSE(b.streamer.audio_on());
 }
 
 TEST(WifiStreamerTest, StopFreesBufferOnlyAfterBusyClears)

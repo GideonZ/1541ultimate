@@ -32,6 +32,8 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
 // The mode bits of the device menu's sound settings. `channels` is Auto, Stereo or Mono and
 // `rate` is 48 or 24 kHz, each counted from 0.
 int stream_wifi_sound_mode(int channels, int rate);
+// The channels of a mode, 0 to 2 as above, which is also the order of wstr_channels_t.
+int stream_sound_channels(int mode);
 
 // Breaks a message at spaces into lines that fit a popup on the 40 column screen.
 void stream_popup_text(const char *text, char *out, int size);

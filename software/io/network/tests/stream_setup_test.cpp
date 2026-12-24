@@ -245,11 +245,14 @@ TEST(StreamOptionsTest, BadValuesAndMisplacedOptions)
         { 0, NULL, NULL, "0", NULL, interval },
         { 0, NULL, NULL, "256", NULL, interval },
         { 0, NULL, NULL, "99999999999", NULL, interval },
+        { 0, NULL, NULL, "4294967297", NULL, interval }, // 1 in 32 bits
         { 0, NULL, NULL, "-1", NULL, interval },
         { 0, NULL, NULL, "2x", NULL, interval },
         { 0, NULL, NULL, "", NULL, interval },
         { 1, NULL, NULL, NULL, "44100", "Sample_rate must be 24000 or 48000" },
         { 1, NULL, NULL, NULL, "", "Sample_rate must be 24000 or 48000" },
+        { 1, NULL, NULL, NULL, "48", "Sample_rate must be 24000 or 48000" },
+        { 1, NULL, NULL, NULL, "480000", "Sample_rate must be 24000 or 48000" },
         { 1, NULL, NULL, "2", NULL, "Frame_interval is only valid for the video stream" },
         { 0, NULL, NULL, NULL, "24000", "Sample_rate is only valid for the audio stream" },
         { 0, "2", NULL, NULL, NULL, palette_error },
@@ -271,6 +274,13 @@ TEST(StreamMenuTest, SettingsGiveTheSixSoundModes)
     EXPECT_EQ(STREAM_MODE_STEREO | STREAM_MODE_HALF_RATE, stream_wifi_sound_mode(1, 1));
     EXPECT_EQ(STREAM_MODE_MONO, stream_wifi_sound_mode(2, 0));
     EXPECT_EQ(STREAM_MODE_MONO | STREAM_MODE_HALF_RATE, stream_wifi_sound_mode(2, 1));
+    // A start reads the channels back from the mode, counted the same way.
+    for (int channels = 0; channels < 3; channels++) {
+        for (int rate = 0; rate < 2; rate++) {
+            const int mode = STREAM_ID_AUDIO | STREAM_MODE_WIFI | stream_wifi_sound_mode(channels, rate);
+            EXPECT_EQ(channels, stream_sound_channels(mode));
+        }
+    }
 }
 
 static std::string wrapped(const char *text)
@@ -290,6 +300,22 @@ TEST(StreamMenuTest, PopupTextFitsTheScreen)
     char small[8];
     stream_popup_text("Out of memory", small, sizeof(small));
     EXPECT_EQ(std::string("Out of "), std::string(small));
+}
+
+TEST(StreamMenuTest, PopupLinesHoldUpTo36Characters)
+{
+    const std::string nine = "aaaaaaaaa "; // with its space, a quarter of a line
+    const std::string full = nine + nine + nine + "aaaaaa";
+    EXPECT_EQ(full, wrapped(full.c_str()));
+    EXPECT_EQ(nine + nine + nine + "aaaaaa\nbb", wrapped((full + " bb").c_str()));
+    EXPECT_EQ(nine + nine + "aaaaaaaaa\naaaaaaa", wrapped((full + "a").c_str()));
+    // Every further line is measured from its own start.
+    const std::string line = nine + nine + nine + "aaaaaa";
+    EXPECT_EQ(line + "\n" + line + "\nbb", wrapped((line + " " + line + " bb").c_str()));
+    // A word that does not fit a line stays whole.
+    const std::string word(45, 'x');
+    EXPECT_EQ(word, wrapped(word.c_str()));
+    EXPECT_EQ("ab\n" + word, wrapped(("ab " + word).c_str()));
 }
 
 TEST(PaletteRouteTest, WifiStreamGetsPaletteThroughWifi)
