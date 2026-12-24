@@ -688,6 +688,10 @@ class VideoReceiver:
                                         f"{frame.height}")
         if frame.complete:
             del self._flight[packet.frame]
+            # Older pictures still in flight lost a packet. They are drawn before this one, which is newer.
+            for number in list(self._flight):
+                if 0 < ((frame.number - number) & (COUNTER_MODULUS - 1)) < COUNTER_HALF:
+                    self._retire(self._flight.pop(number))
             if frame.coded and frame.height not in HEIGHTS:
                 # The device could not store all lines of this picture.
                 stats.frames_ended_early += 1
@@ -763,10 +767,6 @@ class VideoReceiver:
         self._recent[frame.number] = frame
         while len(self._recent) > self._keep:
             self._recent.popitem(last=False)
-        # Frames older than this one that are still part-assembled lost a packet.
-        for number in list(self._flight):
-            if 0 < ((frame.number - number) & (COUNTER_MODULUS - 1)) < COUNTER_HALF:
-                self._retire(self._flight.pop(number))
         if self.on_frame is not None:
             self.on_frame(frame)
 

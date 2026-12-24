@@ -330,6 +330,35 @@ def case_video_ended_before_its_second_line():
                f"a picture of {height} lines: {stats.frames_ended_early} ended early, the canvas changed")
 
 
+def case_video_canvas_after_a_lost_packet():
+    """Pictures that the canvas has not shown yet are drawn oldest first, so that a lost packet leaves the
+    lines of the picture before, and a newer picture stays on top of the one with the loss."""
+    source = noise_picture()
+    broken = se.picture_packets(se.encode_picture(source), 2, 100)
+    del broken[25]
+    bars, dot = se.picture_bars(), se.picture_dot()
+    receiver = sr.VideoReceiver()
+
+    def show(*packets):
+        for packet in packets:
+            receiver.feed(packet, 0.0)
+
+    def shown():
+        return sr.unpack_indices(bytes(receiver.canvas))
+
+    show(*se.picture_packets(vectors("picture")["bars"][1], 1, 0))
+    show(*broken)
+    right = receiver.partial_frame().right_lines()
+    expect(100 < right < 272, f"{right} lines right, too few or too many to test with")
+    show(*se.picture_packets(vectors("picture")["dot"][1], 3, 200, 100))
+    expect(shown() == dot[:100 * 384] + source[100 * 384:right * 384] + bars[right * 384:],
+           "a picture that ended early is not on top of the one with a lost packet")
+    for packet in broken:
+        show(packet[:2] + struct.pack("<H", 4) + packet[4:])
+    show(*se.picture_packets(vectors("picture")["bars"][1], 5, 300))
+    expect(shown() == bars, "a picture with a lost packet covers a newer one")
+
+
 def case_video_packet_past_the_end():
     source = noise_picture()
     packets = se.picture_packets(se.encode_picture(source), 5)
@@ -935,6 +964,7 @@ CASES = (
     ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
     ("a picture that ended before its second line leaves the canvas", case_video_ended_before_its_second_line),
+    ("the canvas after a lost packet", case_video_canvas_after_a_lost_packet),
     ("a packet past the end of a picture is malformed and completes nothing", case_video_packet_past_the_end),
     ("frame rate from arrival times and frame numbers", case_video_rates),
     ("malformed video packets are counted, not raised", case_video_malformed_is_counted),
