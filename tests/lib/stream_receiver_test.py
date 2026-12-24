@@ -19,6 +19,7 @@ import struct
 import sys
 import time
 import zlib
+from types import SimpleNamespace
 from pathlib import Path
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
@@ -913,6 +914,24 @@ def case_tap_sees_every_datagram():
            f"the tap saw {len(seen)} datagrams")
 
 
+def case_time_of_arrival():
+    """A packet has the time at which it arrived, also when the thread reads it later."""
+    seen = []
+    udp = sr.UdpReceiver(SimpleNamespace(feed=lambda _data, now, _sender: seen.append(now)))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+        sent = []
+        for _ in range(3):
+            sent.append(time.monotonic())
+            out.sendto(b"late", ("127.0.0.1", udp.port))
+            time.sleep(0.1)
+        with udp:
+            deadline = time.monotonic() + 2.0
+            while len(seen) < 3 and time.monotonic() < deadline:
+                time.sleep(0.01)
+    late = [now - at for now, at in zip(seen, sent, strict=True)]
+    expect(all(-0.002 < delay < 0.05 for delay in late), f"packets are stamped {late} s after they were sent")
+
+
 def case_address_probe_is_not_a_packet():
     sink = sr.AudioReceiver("wifi")
     with sr.UdpReceiver(sink, name="probe") as udp, \
@@ -1017,6 +1036,7 @@ CASES = (
     ("a sound packet of an unknown format is a block of silence", case_audio_unknown_format),
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),
+    ("a packet has its time of arrival, not that of its reading", case_time_of_arrival),
     ("the address probe of a stream start is not counted as a packet", case_address_probe_is_not_a_packet),
     ("screenshot PNG and raw decode", case_screenshot_formats),
     ("the colour bars check finds a wrong column and a black picture", case_bars_picture),

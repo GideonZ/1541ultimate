@@ -107,7 +107,7 @@ class Receiver(sr.UdpReceiver):
         if interface == ETHERNET and sr.is_multicast(group):
             self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                                   socket.inet_aton(group) + socket.inet_aton("0.0.0.0"))
-        self._sock.settimeout(0.1)
+        self.stamp_arrivals()
 
 
 def expect(condition: object, message: str) -> None:
