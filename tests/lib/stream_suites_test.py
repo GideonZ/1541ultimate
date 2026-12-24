@@ -47,11 +47,11 @@ class FakeBrowser:
     """The Streams menu with every stream off. `log` holds the entry chosen, which the real browser also
     presses ENTER on, and every key pressed after that."""
 
-    ENTRIES = ["VIC Stream", "Debug Stream", "Audio Stream", "VIC Stream (WiFi)", "Audio Stream (WiFi)"]
+    ENTRIES = ("VIC Stream", "Debug Stream", "Audio Stream", "VIC Stream (WiFi)", "Audio Stream (WiFi)")
 
     def __init__(self, log: list, entries: list[str] | None = None) -> None:
         self.log = log
-        self.entries = entries or self.ENTRIES
+        self.entries = entries or list(self.ENTRIES)
         self.backend = SimpleNamespace(ensure_ready=lambda: None,
                                        machine=SimpleNamespace(page_up_key="PAGE_UP", page_down_key="PAGE_DOWN"))
         self.page = None
@@ -103,7 +103,7 @@ def case_routing_menu() -> None:
     sock = SimpleNamespace(close=lambda: None)
     with patched(routing, make_browser=lambda *_: FakeBrowser(log), receiver=lambda *_: (sock, 0),
                  expect_silence=lambda *_: None, expect_stream=lambda *_: "", collect=lambda *_: None), \
-            patched(FakeBrowser, ENTRIES=FakeBrowser.ENTRIES):
+            contextlib.redirect_stdout(io.StringIO()):
         routing.menu_controls(api, "wired", None, "local")
     chosen = [value for kind, value in log if kind == "chosen"]
     for stream, label in (("video", "VIC Stream"), ("audio", "Audio Stream")):
@@ -162,7 +162,7 @@ def menu_run(body) -> FakeConfigs:
     sys.argv = ["menu", "-H", "device"]
     try:
         with patched(menu, UltimateApi=lambda *_: api, run_cases=lambda _api, _address: body(configs),
-                     suite_ok=lambda *_: None, suite_fail=lambda *_: None, detail=lambda *_: None), \
+                     suite_ok=lambda *_: None, suite_fail=lambda *_: None), \
                 patched(menu.ws, require_wifi=lambda *_: None, receiver_address=lambda *_: "host",
                         stop_stream=lambda *_: None), contextlib.redirect_stdout(io.StringIO()):
             menu.main()

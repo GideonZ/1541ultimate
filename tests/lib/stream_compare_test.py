@@ -101,11 +101,15 @@ def case_video_unreadable() -> None:
         return sc.compare_video(wired, [packet for number, packets in enumerate(pictures)
                                         for packet in (spoil(packets) if number < count else packets)])
 
-    malformed = lambda packets: [p[:9] + b"\x05" + p[10:] for p in packets]
+    def malformed(packets):
+        return [p[:9] + b"\x05" + p[10:] for p in packets]
+
     found(compare(malformed, 18), "malformed")
     found(compare(malformed, 1), "malformed")
     # A picture that ended early is not complete, so it cannot be compared.
-    early = lambda packets: [p[:8] + bytes((50,)) + p[9:] for p in packets]
+    def early(packets):
+        return [p[:8] + bytes((50,)) + p[9:] for p in packets]
+
     result = compare(early, 1)
     result.check()
     expect((result.compared, result.received, result.incomplete) == (19, 20, 1), f"{result}")

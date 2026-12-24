@@ -24,8 +24,8 @@ import cli  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from api import UltimateApi  # noqa: E402
-from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
-                    format_exception, suite_fail, suite_ok, suite_skip, teardown_step)
+from report import (Failure, check, check_skip, check_start, format_exception,  # noqa: E402
+                    suite_fail, suite_ok, suite_skip, teardown_step)
 from ui_backend import MODE_OVERLAY, make_browser  # noqa: E402
 
 SUITE = "wifi_stream_menu_test"
