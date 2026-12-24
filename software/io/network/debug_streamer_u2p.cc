@@ -215,6 +215,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             return SSRET_NETWORK_RESOLVE_ERROR;
         }
     }
+    if (timers[streamID]) {
+        xTimerStop(timers[streamID], 50); // the time limit of an earlier start must not end this one
+    }
     next.enable = 1;
     streams[streamID] = next;
 
@@ -232,8 +235,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
 
         }
-    } else if (timers[streamID]) {
-        xTimerStop(timers[streamID], 50); // the time limit of an earlier start
     }
 
     return SSRET_OK;

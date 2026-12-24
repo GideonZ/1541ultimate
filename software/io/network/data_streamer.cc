@@ -271,23 +271,23 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     // the destination, the enable and the opt-in together.
     next.source_ip = source_ip;
     next.enable = 1;
+    if (timers[streamID]) {
+        xTimerStop(timers[streamID], 50); // the time limit of an earlier start must not end this one
+    }
+    // Video and debug share hardware, so the start of one ends the other.
+    const int replaced = (streamID == STREAM_ID_VIDEO) ? STREAM_ID_DEBUG : (streamID == STREAM_ID_DEBUG) ? STREAM_ID_VIDEO : -1;
     taskENTER_CRITICAL();
     my_ip = source_ip;
     memcpy(my_mac, source_mac, 6);
     *stream = next;
-    if (streamID == 0) {
+    if (replaced >= 0) {
+        streams[replaced].enable = 0;
         palette_stream_requested = palette;
     }
     taskEXIT_CRITICAL();
-    if (streamID == 0) {
+    if (replaced >= 0) {
         wakePaletteTask();
-    }
-
-    // Video and debug share hardware, so the start of one ends the other.
-    if (streamID == STREAM_ID_VIDEO) {
-        stopWiredStream(STREAM_ID_DEBUG);
-    } else if (streamID == STREAM_ID_DEBUG) {
-        stopWiredStream(STREAM_ID_VIDEO);
+        calculate_udp_headers(replaced);
     }
 
     // start stream!
@@ -304,8 +304,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
 
         }
-    } else if (timers[streamID]) {
-        xTimerStop(timers[streamID], 50); // the time limit of an earlier start
     }
 
     return SSRET_OK;
@@ -873,7 +871,9 @@ void DataStreamer :: calculate_udp_headers(int id)
     stream_config_t *stream = &streams[id];
 
     if ((my_ip == 0) || (stream->enable == 0)) {
+        taskENTER_CRITICAL(); // REST, menu, DMA service and timers change this register
         U64_ETHSTREAM_ENA &= ~(1 << id); // disable
+        taskEXIT_CRITICAL();
         return;
     }
 
@@ -893,10 +893,16 @@ void DataStreamer :: calculate_udp_headers(int id)
 
     if (id == 2) { // debug stream
         uint8_t mode = cfg->get_value(CFG_STREAM_BUSMODE);
+        taskENTER_CRITICAL();
         U64_ETHSTREAM_ENA &= 0x0F;
         U64_ETHSTREAM_ENA |= (modeBytes[mode & 7] << 4);
+        taskEXIT_CRITICAL();
         debug_bus_mode = (mode < 7) ? modes[mode] : modes[0];
     }
-    // enable
-    U64_ETHSTREAM_ENA |= (1 << id);
+    // enable, unless another task has ended the stream in the meantime
+    taskENTER_CRITICAL();
+    if (stream->enable) {
+        U64_ETHSTREAM_ENA |= (1 << id);
+    }
+    taskEXIT_CRITICAL();
 }
