@@ -38,7 +38,39 @@ const char *stream_start_mode(int streamID, const char *palette, int *mode)
     return NULL;
 }
 
-const char *stream_start_wifi_mode(int streamID, const char *palette, const char *encoding,
+static const char *const channel_modes[] = { "auto", "stereo", "mono" };
+static const int channel_mode_bits[] = { 0, STREAM_MODE_STEREO, STREAM_MODE_MONO };
+
+static int channel_index(int mode)
+{
+    return (mode & STREAM_MODE_MONO) ? 2 : (mode & STREAM_MODE_STEREO) ? 1 : 0;
+}
+
+int stream_wifi_sound_mode(int channels, int rate)
+{
+    return channel_mode_bits[channels] | (rate ? STREAM_MODE_HALF_RATE : 0);
+}
+
+void stream_popup_text(const char *text, char *out, int size)
+{
+    const int width = 36;
+    int line = 0;   // start of the current line
+    int space = -1; // last space in it
+    int i = 0;
+    for (; text[i] && (i < size - 1); i++) {
+        out[i] = text[i];
+        if (text[i] == ' ') {
+            space = i;
+        }
+        if ((i - line >= width) && (space >= line)) {
+            out[space] = '\n';
+            line = space + 1;
+        }
+    }
+    out[i] = 0;
+}
+
+const char *stream_start_wifi_mode(int streamID, const char *palette, const char *channel_mode,
                                    const char *frame_interval, const char *sample_rate, int *mode)
 {
     if (streamID == STREAM_ID_DEBUG) {
@@ -50,12 +82,18 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
     }
     const bool video = (streamID == STREAM_ID_VIDEO);
     int m = *mode | STREAM_MODE_WIFI;
-    if (encoding) {
-        if (strcmp(encoding, video ? "raw" : "mulaw") == 0) {
-            m |= video ? STREAM_MODE_RAW : STREAM_MODE_MULAW;
-        } else if (strcmp(encoding, video ? "packbits" : "pcm") != 0) {
-            return video ? "Encoding must be packbits or raw for video" : "Encoding must be pcm or mulaw for audio";
+    if (channel_mode) {
+        if (video) {
+            return "Channel_mode is only valid for the audio stream";
         }
+        int c = 0;
+        while ((c < 3) && (strcmp(channel_mode, channel_modes[c]) != 0)) {
+            c++;
+        }
+        if (c == 3) {
+            return "Channel_mode must be auto, stereo or mono";
+        }
+        m |= channel_mode_bits[c];
     }
     if (frame_interval) {
         int n;
@@ -71,9 +109,9 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
         if (video) {
             return "Sample_rate is only valid for the audio stream";
         }
-        if (strcmp(sample_rate, "48000") == 0) {
-            m |= STREAM_MODE_FULL_RATE;
-        } else if (strcmp(sample_rate, "24000") != 0) {
+        if (strcmp(sample_rate, "24000") == 0) {
+            m |= STREAM_MODE_HALF_RATE;
+        } else if (strcmp(sample_rate, "48000") != 0) {
             return "Sample_rate must be 24000 or 48000";
         }
     }
@@ -223,13 +261,13 @@ void stream_info_json(JSON_List *streams, const stream_info_t &info)
         ->add("stops_in_ms", info.stops_in_ms);
     // Over Ethernet the format is fixed: raw video of every frame, and 16 bit stereo at 48 kHz.
     if (info.id == STREAM_ID_VIDEO) {
-        obj->add("encoding", (wifi && !(info.mode & STREAM_MODE_RAW)) ? "packbits" : "raw")
+        obj->add("encoding", wifi ? "context" : "raw")
             ->add("frame_interval", stream_mode_interval(info.mode))
             ->add("palette", (info.mode & STREAM_MODE_PALETTE) ? 1 : 0);
     } else if (info.id == STREAM_ID_AUDIO) {
-        obj->add("encoding", (info.mode & STREAM_MODE_MULAW) ? "mulaw" : "pcm")
-            ->add("sample_rate", (wifi && !(info.mode & STREAM_MODE_FULL_RATE)) ? 24000 : 48000)
-            ->add("channels", wifi ? 1 : 2);
+        obj->add("encoding", wifi ? "rice" : "pcm")
+            ->add("sample_rate", (wifi && (info.mode & STREAM_MODE_HALF_RATE)) ? 24000 : 48000)
+            ->add("channel_mode", channel_modes[wifi ? channel_index(info.mode) : 1]);
     } else {
         obj->add("bus_mode", info.bus_mode);
     }

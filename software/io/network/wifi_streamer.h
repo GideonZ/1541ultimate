@@ -16,6 +16,8 @@ public:
     virtual void write(int reg, uint8_t value) = 0;
     // WSTR_BUFFER_SIZE bytes, word aligned; NULL when out of memory.
     virtual uint8_t *alloc_buffer() = 0;
+    // WSTR_RING_SIZE + WSTR_RING_ALIGN bytes, so that an aligned ring fits; NULL when out of memory.
+    virtual uint8_t *alloc_ring() = 0;
     virtual void free_buffer(uint8_t *buffer) = 0;
     // Where the CPU reads what the hardware wrote into a buffer, past the data cache.
     virtual const uint8_t *uncached(const uint8_t *buffer) = 0;
@@ -32,6 +34,7 @@ public:
     uint8_t read(int reg) { return base[reg]; }
     void write(int reg, uint8_t value) { base[reg] = value; }
     uint8_t *alloc_buffer() { return (uint8_t *)malloc(WSTR_BUFFER_SIZE); } // the heap aligns to 8 bytes
+    uint8_t *alloc_ring() { return (uint8_t *)malloc(WSTR_RING_SIZE + WSTR_RING_ALIGN); }
     void free_buffer(uint8_t *buffer) { free(buffer); }
     // Bit 31 selects the uncached view of memory, as for the USB network receive buffers.
     const uint8_t *uncached(const uint8_t *buffer) { return (const uint8_t *)(((uintptr_t)buffer) | 0x80000000u); }
@@ -48,21 +51,24 @@ typedef enum {
     WSTR_ERR_SHORT,      // every attempt of a screenshot ended early
 } wstr_result_t;
 
+typedef enum {
+    WSTR_CHANNELS_AUTO = 0,  // one channel while left and right are practically the same
+    WSTR_CHANNELS_STEREO,
+    WSTR_CHANNELS_MONO,
+} wstr_channels_t;
+
 class WifiStreamer
 {
     WifiStreamerHardware *hw;
-    SemaphoreHandle_t stream_lock;  // control register, templates and the stream buffer
+    SemaphoreHandle_t stream_lock;  // control register, templates and the ring
     SemaphoreHandle_t shot_lock;    // one screenshot at a time
-    uint8_t *video_buffer;          // given to the hardware; freed once it reports the buffer idle
+    uint8_t *video_ring;            // as allocated; freed once the hardware reports the ring idle
     uint8_t *kept_shot_buffer;      // of a grab that timed out; freed once register 82 reads 0
 
     bool wait_clear(int reg, uint8_t mask, int ms);
     void write32(int reg, uint32_t value);
-    bool release_video_buffer();
+    bool release_video_ring();
 public:
-    // Line time left free after each video packet, in halves of its time. Audio and CPU packets
-    // go first without it, and with it a picture of more than about 4 kB takes longer than a VIC frame.
-    static const uint8_t default_pause = 0;
     // A stream that is switched off first sends the rest of its frame or its queued packets,
     // which takes longer when other traffic shares the line.
     static const int release_timeout_ms = 500;
@@ -80,9 +86,9 @@ public:
     // release_timeout_ms. False when the block is still busy. Needs no scheduler.
     static bool stop_hardware(WifiStreamerHardware *hw);
 
-    wstr_result_t start_video(const uint8_t header[WSTR_TEMPLATE_SIZE], int interval, bool packbits);
+    wstr_result_t start_video(const uint8_t header[WSTR_TEMPLATE_SIZE], int interval);
     wstr_result_t stop_video();
-    wstr_result_t start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE], bool half_rate, bool mulaw);
+    wstr_result_t start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE], wstr_channels_t channels, bool half_rate);
     wstr_result_t stop_audio();
     bool video_on();
     bool audio_on();

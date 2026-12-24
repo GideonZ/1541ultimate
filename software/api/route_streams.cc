@@ -44,14 +44,14 @@ API_DOC(GET, streams, none,
     DESCRIPTION("Reports every stream that is running, whether it was started by this API, from the "
                 "menu or over the DMA service. The list is empty when nothing is being sent.\n"
                 "\n"
-                "The order is video, audio, debug, with Ethernet before WiFi. `ip`, `encoding`, "
-                "`frame_interval`, `palette` and `sample_rate` have the same values as the options of "
+                "The order is video, audio, debug, with Ethernet before WiFi. `ip`, `frame_interval`, "
+                "`palette`, `sample_rate` and `channel_mode` have the same values as the options of "
                 "`start_wifi`. `start` takes only `ip` and `palette`, as the format over Ethernet is fixed.\n"
                 "\n"
                 "The streams are sent over UDP, so a listed stream may have no receiver.")
     PATH("/v1/streams", "listStreams", "")
     RESPONSE("200", "application/json", "StreamsResponse", "The running streams.", "")
-    RESPONSE_EXAMPLE("200", "Video over WiFi and audio over Ethernet", "{\n  \"streams\" : [\n    {\n      \"stream\" : \"video\",\n      \"interface\" : \"wifi\",\n      \"source_ip\" : \"192.168.1.21\",\n      \"ip\" : \"192.168.1.10:11000\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"packbits\",\n      \"frame_interval\" : 1,\n      \"palette\" : 0\n    },\n    {\n      \"stream\" : \"audio\",\n      \"interface\" : \"ethernet\",\n      \"source_ip\" : \"192.168.1.20\",\n      \"ip\" : \"239.0.1.65:11001\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"pcm\",\n      \"sample_rate\" : 48000,\n      \"channels\" : 2\n    }\n  ],\n  \"errors\" : []\n}", "")
+    RESPONSE_EXAMPLE("200", "Video over WiFi and audio over Ethernet", "{\n  \"streams\" : [\n    {\n      \"stream\" : \"video\",\n      \"interface\" : \"wifi\",\n      \"source_ip\" : \"192.168.1.21\",\n      \"ip\" : \"192.168.1.10:11000\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"context\",\n      \"frame_interval\" : 1,\n      \"palette\" : 0\n    },\n    {\n      \"stream\" : \"audio\",\n      \"interface\" : \"ethernet\",\n      \"source_ip\" : \"192.168.1.20\",\n      \"ip\" : \"239.0.1.65:11001\",\n      \"stops_in_ms\" : 0,\n      \"encoding\" : \"pcm\",\n      \"sample_rate\" : 48000,\n      \"channel_mode\" : \"stereo\"\n    }\n  ],\n  \"errors\" : []\n}", "")
 )
 API_CALL(GET, streams, none, NULL, ARRAY({ }))
 {
@@ -138,7 +138,8 @@ API_DOC(PUT, streams, start_wifi,
                 "\n"
                 "The stream runs until `stop_wifi`, or until the WiFi link goes down or its address "
                 "changes. The frame rate of the video drops when the link cannot carry every frame. "
-                "The audio is mono.\n"
+                "Video and audio are compressed without loss of pixels or samples, except where "
+                "`sample_rate` or `channel_mode` say otherwise.\n"
                 "\n"
                 "The packets are described in "
                 "https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.")
@@ -147,27 +148,27 @@ API_DOC(PUT, streams, start_wifi,
     PARAM("ip", "string", "Where to send the stream. An address or host name, optionally followed by a port.", "", "192.168.1.10")
     PARAM_FOR("startVideoWifi", "palette", "integer", "1 also sends the VIC palette, in packets of its own.", "0", "")
     PARAM_ENUM_FOR("startVideoWifi", "palette", "0,1")
-    PARAM_FOR("startVideoWifi", "encoding", "string", "`packbits` for compressed packets, `raw` for the packets of the wired stream.", "packbits", "")
-    PARAM_ENUM_FOR("startVideoWifi", "encoding", "packbits,raw")
     PARAM_FOR("startVideoWifi", "frame_interval", "integer(1..255)", "Send at most one frame in this many.", "1", "")
-    PARAM_FOR("startAudioWifi", "encoding", "string", "`pcm` for 16 bit samples, `mulaw` for G.711 mu-law bytes.", "pcm", "")
-    PARAM_ENUM_FOR("startAudioWifi", "encoding", "pcm,mulaw")
-    PARAM_FOR("startAudioWifi", "sample_rate", "integer", "The sample rate in Hz.", "24000", "")
+    PARAM_FOR("startAudioWifi", "channel_mode", "string", "`auto` sends one channel while left and right are practically the same, and stereo otherwise. `stereo` always sends both without loss. `mono` always sends the mean of both, which leaves more of the link for the video.", "auto", "")
+    PARAM_ENUM_FOR("startAudioWifi", "channel_mode", "auto,stereo,mono")
+    PARAM_FOR("startAudioWifi", "sample_rate", "integer", "The sample rate in Hz. `24000` leaves more of the link for the video and removes the highest treble. For stereo sound, `24000` with `stereo` is closer to the original than `mono` with `48000`, at about the same data rate.", "48000", "")
     PARAM_ENUM_FOR("startAudioWifi", "sample_rate", "24000,48000")
     RESPONSE("200", "application/json", "ErrorResponse", "The stream is running.", "")
     RESPONSE_ERROR("400", "Palette must be 0 or 1 and is only valid for the video stream", "startVideoWifi")
-    RESPONSE_ERROR("400", "Encoding must be packbits or raw for video", "startVideoWifi")
+    RESPONSE_ERROR("400", "Channel_mode is only valid for the audio stream", "startVideoWifi")
+    RESPONSE_ERROR("400", "Sample_rate is only valid for the audio stream", "startVideoWifi")
     RESPONSE_ERROR("400", "Frame_interval must be a whole number from 1 to 255", "startVideoWifi")
-    RESPONSE_ERROR("400", "Encoding must be pcm or mulaw for audio", "startAudioWifi")
+    RESPONSE_ERROR("400", "Channel_mode must be auto, stereo or mono", "startAudioWifi")
     RESPONSE_ERROR("400", "Sample_rate must be 24000 or 48000", "startAudioWifi")
     RESPONSE_ERROR("400", "A WiFi stream needs a single host, not a multicast group or broadcast", "")
+    RESPONSE_ERROR("400", "Invalid Parameter", "")
     RESPONSE_ERROR("404", "Network Host Resolve Error", "")
     RESPONSE_ERROR("500", "Out of memory", "")
     RESPONSE_ERROR("501", "The FPGA has no WiFi stream block", "")
     RESPONSE_ERROR("503", "WiFi link is down or has no IP address", "")
     RESPONSE_ERROR("503", "The WiFi stream hardware has not released its buffer yet", "")
 )
-API_CALL(PUT, streams, start_wifi, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "palette", P_OPTIONAL }, { "encoding", P_OPTIONAL },
+API_CALL(PUT, streams, start_wifi, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "palette", P_OPTIONAL }, { "channel_mode", P_OPTIONAL },
                                                    { "frame_interval", P_OPTIONAL }, { "sample_rate", P_OPTIONAL } }))
 {
     const int streamIndex = stream_index(args, resp);
@@ -175,7 +176,7 @@ API_CALL(PUT, streams, start_wifi, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "pale
         return;
     }
     int mode;
-    const char *optionError = stream_start_wifi_mode(streamIndex, args.get_or("palette", NULL), args.get_or("encoding", NULL),
+    const char *optionError = stream_start_wifi_mode(streamIndex, args.get_or("palette", NULL), args.get_or("channel_mode", NULL),
                                                      args.get_or("frame_interval", NULL), args.get_or("sample_rate", NULL), &mode);
     if (optionError) {
         resp->error(optionError);

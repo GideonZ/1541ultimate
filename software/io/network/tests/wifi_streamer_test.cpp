@@ -43,7 +43,10 @@ class FakeBlock : public WifiStreamerHardware
 public:
     std::recursive_mutex m;
     uint8_t regs[256];
-    std::map<uint32_t, uint8_t *> buffers;   // alive, by the address the hardware sees
+    std::map<uint32_t, uint8_t *> buffers;   // screenshot buffers alive, by the address the hardware sees
+    std::map<uint8_t *, uint8_t *> rings;    // ring allocations alive: the returned pointer, and its storage
+    size_t ring_offset;                      // of the returned pointer from a 64 KB boundary
+    int foreign_frees;                       // pointers that no allocation returned
     std::vector<std::string> events;
     int stop_ticks;            // ticks from switching video off to the busy bit clearing
     int audio_stop_ticks;      // ticks from switching audio off to its busy bit clearing
@@ -61,7 +64,7 @@ public:
     int shot_address_writes_while_pending;
     int frees_while_held;
 
-    FakeBlock() : stop_ticks(3), audio_stop_ticks(3), shot_ticks(2), ntsc(false), fail_alloc(false), busy_countdown(never), audio_countdown(never),
+    FakeBlock() : ring_offset(8), foreign_frees(0), stop_ticks(3), audio_stop_ticks(3), shot_ticks(2), ntsc(false), fail_alloc(false), busy_countdown(never), audio_countdown(never),
                   shot_countdown(never), shot_requests(0), template_writes_while_on(0),
                   stream_address_writes_while_busy(0), shot_address_writes_while_pending(0), frees_while_held(0)
     {
@@ -72,6 +75,9 @@ public:
     {
         for (auto &b : buffers) {
             delete[] b.second;
+        }
+        for (auto &r : rings) {
+            delete[] r.second;
         }
     }
 
@@ -183,13 +189,40 @@ public:
         return b;
     }
 
+    uint8_t *alloc_ring()
+    {
+        std::lock_guard<std::recursive_mutex> lock(m);
+        events.push_back("alloc");
+        if (fail_alloc) {
+            return NULL;
+        }
+        // Exactly the size asked of the hardware layer, at the chosen offset from a boundary.
+        uint8_t *storage = new uint8_t[WSTR_RING_SIZE + 2 * WSTR_RING_ALIGN];
+        const uintptr_t aligned = ((uintptr_t)storage + WSTR_RING_ALIGN - 1) & ~(uintptr_t)(WSTR_RING_ALIGN - 1);
+        uint8_t *ring = (uint8_t *)aligned + ring_offset;
+        rings[ring] = storage;
+        return ring;
+    }
+
     void free_buffer(uint8_t *b)
     {
         std::lock_guard<std::recursive_mutex> lock(m);
         events.push_back("free");
+        if (rings.count(b)) {
+            const uint32_t given = reg32(WSTR_STREAM_BUFFER);
+            if (video_busy() && ((uint32_t)(given - (uint32_t)(uintptr_t)b) < WSTR_RING_ALIGN)) {
+                frees_while_held++;
+            }
+            delete[] rings[b];
+            rings.erase(b);
+            return;
+        }
         const uint32_t address = (uint32_t)(uintptr_t)b;
-        if (((address == reg32(WSTR_STREAM_BUFFER)) && video_busy()) ||
-            ((address == reg32(WSTR_SHOT_BUFFER)) && shot_pending())) {
+        if (!buffers.count(address)) {
+            foreign_frees++;
+            return;
+        }
+        if ((address == reg32(WSTR_SHOT_BUFFER)) && shot_pending()) {
             frees_while_held++;
         }
         buffers.erase(address);
@@ -254,7 +287,7 @@ TEST(WifiStreamerTest, StartupReportsBlockThatKeepsItsBuffer)
     // The start that follows does not hand out an address while the old one is in use.
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
-    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_video(header, 1, true));
+    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_video(header, 1));
     EXPECT_EQ(0, b.block.count("alloc"));
     EXPECT_EQ(0, b.block.stream_address_writes_while_busy);
 }
@@ -292,42 +325,91 @@ TEST(WifiStreamerTest, StopHardwareEndsAtTheLimitWhenBlockStaysBusy)
     EXPECT_TRUE(b.block.video_busy());
 }
 
-TEST(WifiStreamerTest, VideoStartWritesTemplateBufferAndControl)
+TEST(WifiStreamerTest, VideoStartWritesTemplateRingAndControl)
 {
     Bench b;
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 0x30);
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 8, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 8));
     for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {
         EXPECT_EQ((int)header[i], (int)b.block.regs[WSTR_VIDEO_TEMPLATE + i]);
     }
-    ASSERT_EQ(1u, b.block.buffers.size());
-    EXPECT_EQ(b.block.buffers.begin()->first, b.block.reg32(WSTR_STREAM_BUFFER));
+    ASSERT_EQ(1u, b.block.rings.size());
+    const uint32_t ring = (uint32_t)(uintptr_t)b.block.rings.begin()->first;
+    EXPECT_EQ((uint32_t)(ring - b.block.ring_offset + WSTR_RING_ALIGN), b.block.reg32(WSTR_STREAM_BUFFER));
     EXPECT_EQ(8, (int)b.block.regs[WSTR_INTERVAL]);
-    EXPECT_EQ((int)WifiStreamer::default_pause, (int)b.block.regs[WSTR_PAUSE]);
-    EXPECT_EQ(WSTR_CTRL_VIDEO_ON | WSTR_CTRL_PACKBITS, (int)b.block.regs[WSTR_CONTROL]);
-    // The control register is written last, once everything it points at is in place.
-    EXPECT_EQ(std::string("W80=03"), b.block.events.back());
-
-    EXPECT_EQ(WSTR_OK, b.streamer.stop_video());
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1, false));
     EXPECT_EQ((int)WSTR_CTRL_VIDEO_ON, (int)b.block.regs[WSTR_CONTROL]);
+    // The control register is written last, once everything it points at is in place.
+    EXPECT_EQ(std::string("W80=01"), b.block.events.back());
 }
 
-TEST(WifiStreamerTest, AudioStartSetsFormatWithStartBit)
+TEST(WifiStreamerTest, RingIsAlignedForEveryHeapOffset)
 {
+    EXPECT_EQ(0x10000, WSTR_RING_ALIGN);
+    EXPECT_EQ(0x40000, WSTR_RING_SIZE);
+    Bench b;
+    uint8_t header[WSTR_TEMPLATE_SIZE];
+    header_of(header, 1);
+    b.block.stop_ticks = 1;
+    // The heap aligns to 8 bytes; the two ends of the range are checked byte by byte.
+    std::vector<size_t> offsets = { 1, 2, 3, WSTR_RING_ALIGN - 1 };
+    for (size_t offset = 0; offset < WSTR_RING_ALIGN; offset += 8) {
+        offsets.push_back(offset);
+    }
+    int wrong = 0;
+    for (size_t offset : offsets) {
+        b.block.ring_offset = offset;
+        b.block.events.clear();
+        if (b.streamer.start_video(header, 1) != WSTR_OK) {
+            wrong++;
+            break;
+        }
+        const uint32_t ring = (uint32_t)(uintptr_t)b.block.rings.begin()->first;
+        const uint32_t given = b.block.reg32(WSTR_STREAM_BUFFER);
+        wrong += (given % WSTR_RING_ALIGN) != 0;
+        wrong += (uint32_t)(given - ring) >= WSTR_RING_ALIGN; // inside the allocation
+        wrong += b.streamer.stop_video() != WSTR_OK;
+        wrong += !b.block.rings.empty(); // the pointer the allocation returned is freed
+    }
+    EXPECT_EQ(0, wrong);
+    EXPECT_EQ(0, b.block.foreign_frees);
+}
+
+TEST(WifiStreamerTest, AudioStartSetsModeAndRateWithStartBit)
+{
+    struct Case {
+        wstr_channels_t channels;
+        bool half_rate;
+        int control;
+    } cases[] = {
+        { WSTR_CHANNELS_AUTO, false, 0x04 },
+        { WSTR_CHANNELS_AUTO, true, 0x24 },
+        { WSTR_CHANNELS_STEREO, false, 0x14 },
+        { WSTR_CHANNELS_STEREO, true, 0x34 },
+        { WSTR_CHANNELS_MONO, false, 0x0C },
+        { WSTR_CHANNELS_MONO, true, 0x2C },
+    };
     Bench b;
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 0x50);
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, true, true));
+    // Video runs beside the audio and keeps its bit.
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
+    for (const Case &c : cases) {
+        b.block.events.clear();
+        b.block.regs[WSTR_AUDIO_TOLERANCE] = 0xEE;
+        ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, c.channels, c.half_rate));
+        EXPECT_EQ(c.control | WSTR_CTRL_VIDEO_ON, (int)b.block.regs[WSTR_CONTROL]);
+        EXPECT_EQ(4, (int)b.block.regs[WSTR_AUDIO_TOLERANCE]);
+        // Tolerance first, then mode, rate and start bit in one write.
+        ASSERT_EQ((size_t)WSTR_TEMPLATE_SIZE + 2, b.block.events.size());
+        EXPECT_EQ(std::string("W91=04"), b.block.events[WSTR_TEMPLATE_SIZE]);
+        EXPECT_EQ(std::string("W80="), b.block.events.back().substr(0, 4));
+        EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
+    }
     for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {
         EXPECT_EQ((int)header[i], (int)b.block.regs[WSTR_AUDIO_TEMPLATE + i]);
     }
-    EXPECT_EQ(WSTR_CTRL_AUDIO_ON | WSTR_CTRL_HALF_RATE | WSTR_CTRL_MULAW, (int)b.block.regs[WSTR_CONTROL]);
-    EXPECT_EQ(0, b.block.count("alloc"));
-    EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, false, false));
-    EXPECT_EQ((int)WSTR_CTRL_AUDIO_ON, (int)b.block.regs[WSTR_CONTROL]);
+    EXPECT_EQ(1u, b.block.rings.size()); // the video ring; audio allocates nothing
 }
 
 TEST(WifiStreamerTest, AudioRestartWaitsForQueuedPackets)
@@ -337,16 +419,16 @@ TEST(WifiStreamerTest, AudioRestartWaitsForQueuedPackets)
     header_of(first, 0x10);
     header_of(second, 0x90);
     b.block.audio_stop_ticks = 6;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, true, false));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, WSTR_CHANNELS_AUTO, true));
     // A stop whose packets drain in time answers once they have left.
     EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
     EXPECT_FALSE(b.block.audio_busy());
 
     // Packets still queued when the restart comes: it waits for them before the template.
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, true, false));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, WSTR_CHANNELS_AUTO, true));
     b.block.write(WSTR_CONTROL, b.block.regs[WSTR_CONTROL] & ~WSTR_CTRL_AUDIO_ON);
     EXPECT_TRUE(b.block.audio_busy());
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(second, false, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(second, WSTR_CHANNELS_MONO, false));
     EXPECT_EQ(0, b.block.template_writes_while_on);
     EXPECT_EQ((int)second[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
 }
@@ -358,16 +440,16 @@ TEST(WifiStreamerTest, AudioBusyTimeoutLeavesTemplateAlone)
     header_of(first, 0x10);
     header_of(second, 0x90);
     b.block.audio_stop_ticks = 100000;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, false, false));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, WSTR_CHANNELS_AUTO, false));
     EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.stop_audio());
-    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_audio(second, false, false));
+    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_audio(second, WSTR_CHANNELS_AUTO, false));
     EXPECT_EQ(0, b.block.template_writes_while_on);
     EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
     EXPECT_EQ(0, (int)(b.block.regs[WSTR_CONTROL] & WSTR_CTRL_AUDIO_ON));
 
     // Once the queue has drained, the next start goes through.
     b.block.audio_countdown = 2;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(second, false, false));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(second, WSTR_CHANNELS_AUTO, false));
     EXPECT_EQ((int)second[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
 }
 
@@ -377,10 +459,10 @@ TEST(WifiStreamerTest, TemplateWriteRefusedWhileStreamOn)
     uint8_t first[WSTR_TEMPLATE_SIZE], second[WSTR_TEMPLATE_SIZE];
     header_of(first, 0x10);
     header_of(second, 0x90);
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(first, 1, true));
-    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, false, false));
-    EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_video(second, 1, true));
-    EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_audio(second, false, false));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(first, 1));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, WSTR_CHANNELS_AUTO, false));
+    EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_video(second, 1));
+    EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_audio(second, WSTR_CHANNELS_AUTO, false));
     EXPECT_EQ(0, b.block.template_writes_while_on);
     EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_VIDEO_TEMPLATE]);
     EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
@@ -394,11 +476,11 @@ TEST(WifiStreamerTest, StopFreesBufferOnlyAfterBusyClears)
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
     b.block.stop_ticks = 5;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ(WSTR_OK, b.streamer.stop_video());
     EXPECT_EQ(0, b.block.frees_while_held);
     EXPECT_EQ(1, b.block.count("free"));
-    EXPECT_EQ(0u, b.block.buffers.size());
+    EXPECT_EQ(0u, b.block.rings.size());
     EXPECT_EQ(0, (int)(b.block.regs[WSTR_CONTROL] & WSTR_CTRL_VIDEO_ON));
 }
 
@@ -408,20 +490,20 @@ TEST(WifiStreamerTest, StopTimeoutKeepsBufferUntilHardwareLetsGo)
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
     b.block.stop_ticks = 100000;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.stop_video());
-    EXPECT_EQ(1u, b.block.buffers.size());
+    EXPECT_EQ(1u, b.block.rings.size());
     EXPECT_EQ(0, b.block.count("free"));
 
     // A new start waits for the same release, and neither allocates nor writes an address.
-    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_video(header, 1, true));
+    EXPECT_EQ(WSTR_ERR_BUSY, b.streamer.start_video(header, 1));
     EXPECT_EQ(1, b.block.count("alloc"));
     EXPECT_EQ(0, b.block.stream_address_writes_while_busy);
 
     b.block.busy_countdown = 2;
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ(1, b.block.count("free"));
-    EXPECT_EQ(1u, b.block.buffers.size());
+    EXPECT_EQ(1u, b.block.rings.size());
     EXPECT_EQ(0, b.block.frees_while_held);
 }
 
@@ -431,7 +513,7 @@ TEST(WifiStreamerTest, AllocationFailureLeavesStreamOff)
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
     b.block.fail_alloc = true;
-    EXPECT_EQ(WSTR_ERR_NO_MEMORY, b.streamer.start_video(header, 1, true));
+    EXPECT_EQ(WSTR_ERR_NO_MEMORY, b.streamer.start_video(header, 1));
     EXPECT_EQ(0, (int)b.block.regs[WSTR_CONTROL]);
     EXPECT_EQ(WSTR_ERR_NO_MEMORY, b.streamer.screenshot([](void *, const uint8_t *, int) { }, NULL));
     EXPECT_EQ(0, b.block.shot_requests);
@@ -497,7 +579,7 @@ TEST(WifiStreamerTest, EarlyEndStatusIsClearedBeforeEachGrabAndVideoStart)
     b.block.regs[WSTR_STATUS] |= WSTR_STAT_SHORT;
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1, true));
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ(0, b.block.regs[WSTR_STATUS] & WSTR_STAT_SHORT);
 }
 

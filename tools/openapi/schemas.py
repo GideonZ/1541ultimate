@@ -437,8 +437,11 @@ SCHEMAS = {
             },
             "encoding": {
                 "type": "string",
-                "enum": ["raw", "packbits", "pcm", "mulaw"],
-                "description": "`raw` or `packbits` for video, `pcm` or `mulaw` for audio. Absent for debug.",
+                "enum": ["raw", "context", "pcm", "rice"],
+                "description": (
+                    "Over Ethernet `raw` for video and `pcm` for audio, over WiFi `context` and `rice`. "
+                    "Absent for debug."
+                ),
             },
             "frame_interval": {
                 "type": "integer",
@@ -450,7 +453,11 @@ SCHEMAS = {
                 "description": "Video only: 1 when the VIC palette is sent as well.",
             },
             "sample_rate": {"type": "integer", "description": "Audio only: the nominal sample rate in Hz."},
-            "channels": {"type": "integer", "description": "Audio only: 2 over Ethernet, 1 over WiFi."},
+            "channel_mode": {
+                "type": "string",
+                "enum": ["auto", "stereo", "mono"],
+                "description": "Audio only: as requested at the start. Always `stereo` over Ethernet.",
+            },
             "bus_mode": {
                 "type": "string",
                 "description": (

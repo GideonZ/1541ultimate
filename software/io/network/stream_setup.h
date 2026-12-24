@@ -8,9 +8,9 @@ class JSON_List;
 // Or'ed into SubsysCommand::mode of a stream start or stop. The stream ID is the low byte.
 #define STREAM_MODE_PALETTE         0x0100  // video: runtime palette packets
 #define STREAM_MODE_WIFI            0x0200  // through the Wi-Fi interface
-#define STREAM_MODE_RAW             0x0400  // Wi-Fi video: packets of the wired stream instead of PackBits
-#define STREAM_MODE_FULL_RATE       0x0800  // Wi-Fi audio: 48 kHz instead of 24 kHz
-#define STREAM_MODE_MULAW           0x1000  // Wi-Fi audio: G.711 mu-law instead of 16 bit
+#define STREAM_MODE_HALF_RATE       0x0400  // Wi-Fi audio: 24 kHz instead of 48 kHz
+#define STREAM_MODE_STEREO          0x0800  // Wi-Fi audio: always two channels
+#define STREAM_MODE_MONO            0x1000  // Wi-Fi audio: always one channel; neither bit: chosen per block
 #define STREAM_MODE_INTERVAL_SHIFT  16      // Wi-Fi video: at most one frame in N, N in bits 16 to 23
 
 static inline int stream_mode_interval(int mode)
@@ -26,8 +26,15 @@ static inline int stream_mode_interval(int mode)
 // Checks the query options of a stream start and folds them into a mode. An option that
 // was not given is NULL. Returns NULL when the options are valid, otherwise the error text.
 const char *stream_start_mode(int streamID, const char *palette, int *mode);
-const char *stream_start_wifi_mode(int streamID, const char *palette, const char *encoding,
+const char *stream_start_wifi_mode(int streamID, const char *palette, const char *channel_mode,
                                    const char *frame_interval, const char *sample_rate, int *mode);
+
+// The mode bits of the device menu's sound settings. `channels` is Auto, Stereo or Mono and
+// `rate` is 48 or 24 kHz, each counted from 0.
+int stream_wifi_sound_mode(int channels, int rate);
+
+// Breaks a message at spaces into lines that fit a popup on the 40 column screen.
+void stream_popup_text(const char *text, char *out, int size);
 
 // The ARP target, or zero if the destination needs a gateway and none is configured.
 uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3]);

@@ -3443,7 +3443,7 @@ paths:
       description: |2-
         Reports every stream that is running, whether it was started by this API, from the menu or over the DMA service. The list is empty when nothing is being sent.
 
-        The order is video, audio, debug, with Ethernet before WiFi. `ip`, `encoding`, `frame_interval`, `palette` and `sample_rate` have the same values as the options of `start_wifi`. `start` takes only `ip` and `palette`, as the format over Ethernet is fixed.
+        The order is video, audio, debug, with Ethernet before WiFi. `ip`, `frame_interval`, `palette`, `sample_rate` and `channel_mode` have the same values as the options of `start_wifi`. `start` takes only `ip` and `palette`, as the format over Ethernet is fixed.
 
         The streams are sent over UDP, so a listed stream may have no receiver.
       operationId: listStreams
@@ -3463,7 +3463,7 @@ paths:
                         source_ip: '192.168.1.21'
                         ip: '192.168.1.10:11000'
                         stops_in_ms: 0
-                        encoding: packbits
+                        encoding: context
                         frame_interval: 1
                         palette: 0
                       - stream: audio
@@ -3473,7 +3473,7 @@ paths:
                         stops_in_ms: 0
                         encoding: pcm
                         sample_rate: 48000
-                        channels: 2
+                        channel_mode: stereo
                     errors: []
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -3487,7 +3487,7 @@ paths:
 
         `ip` may be an address or a host name of a single host, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video and 11001 for audio. When name resolution or the lookup of the host's hardware address fails, the call fails with 404.
 
-        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. The audio is mono.
+        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. Video and audio are compressed without loss of pixels or samples, except where `sample_rate` or `channel_mode` say otherwise.
 
         The packets are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
       operationId: startAudioWifi
@@ -3499,26 +3499,27 @@ paths:
           schema:
             type: string
           example: '192.168.1.10'
-        - name: encoding
+        - name: channel_mode
           in: query
           required: false
-          description: '`pcm` for 16 bit samples, `mulaw` for G.711 mu-law bytes.'
+          description: '`auto` sends one channel while left and right are practically the same, and stereo otherwise. `stereo` always sends both without loss. `mono` always sends the mean of both, which leaves more of the link for the video.'
           schema:
             type: string
             enum:
-              - pcm
-              - mulaw
-            default: pcm
+              - auto
+              - stereo
+              - mono
+            default: auto
         - name: sample_rate
           in: query
           required: false
-          description: The sample rate in Hz.
+          description: 'The sample rate in Hz. `24000` leaves more of the link for the video and removes the highest treble. For stereo sound, `24000` with `stereo` is closer to the original than `mono` with `48000`, at about the same data rate.'
           schema:
             type: integer
             enum:
               - 24000
               - 48000
-            default: 24000
+            default: 48000
       responses:
         '200':
           description: The stream is running.
@@ -3537,10 +3538,14 @@ paths:
                   value:
                     errors:
                       - A WiFi stream needs a single host, not a multicast group or broadcast
-                Encoding must be pcm or mulaw for audio:
+                Invalid Parameter:
                   value:
                     errors:
-                      - Encoding must be pcm or mulaw for audio
+                      - Invalid Parameter
+                Channel_mode must be auto, stereo or mono:
+                  value:
+                    errors:
+                      - Channel_mode must be auto, stereo or mono
                 Sample_rate must be 24000 or 48000:
                   value:
                     errors:
@@ -3605,7 +3610,7 @@ paths:
 
         `ip` may be an address or a host name of a single host, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video and 11001 for audio. When name resolution or the lookup of the host's hardware address fails, the call fails with 404.
 
-        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. The audio is mono.
+        The stream runs until `stop_wifi`, or until the WiFi link goes down or its address changes. The frame rate of the video drops when the link cannot carry every frame. Video and audio are compressed without loss of pixels or samples, except where `sample_rate` or `channel_mode` say otherwise.
 
         The packets are described in https://github.com/GideonZ/1541ultimate/blob/master/doc/stream_formats.md.
       operationId: startVideoWifi
@@ -3627,16 +3632,6 @@ paths:
               - 0
               - 1
             default: 0
-        - name: encoding
-          in: query
-          required: false
-          description: '`packbits` for compressed packets, `raw` for the packets of the wired stream.'
-          schema:
-            type: string
-            enum:
-              - packbits
-              - raw
-            default: packbits
         - name: frame_interval
           in: query
           required: false
@@ -3664,14 +3659,22 @@ paths:
                   value:
                     errors:
                       - A WiFi stream needs a single host, not a multicast group or broadcast
+                Invalid Parameter:
+                  value:
+                    errors:
+                      - Invalid Parameter
                 Palette must be 0 or 1 and is only valid for the video stream:
                   value:
                     errors:
                       - Palette must be 0 or 1 and is only valid for the video stream
-                Encoding must be packbits or raw for video:
+                Channel_mode is only valid for the audio stream:
                   value:
                     errors:
-                      - Encoding must be packbits or raw for video
+                      - Channel_mode is only valid for the audio stream
+                Sample_rate is only valid for the audio stream:
+                  value:
+                    errors:
+                      - Sample_rate is only valid for the audio stream
                 Frame_interval must be a whole number from 1 to 255:
                   value:
                     errors:
@@ -4586,10 +4589,10 @@ components:
           type: string
           enum:
             - raw
-            - packbits
+            - context
             - pcm
-            - mulaw
-          description: '`raw` or `packbits` for video, `pcm` or `mulaw` for audio. Absent for debug.'
+            - rice
+          description: 'Over Ethernet `raw` for video and `pcm` for audio, over WiFi `context` and `rice`. Absent for debug.'
         frame_interval:
           type: integer
           description: 'Video only: at most one frame in this many is sent. Always 1 over Ethernet.'
@@ -4602,9 +4605,13 @@ components:
         sample_rate:
           type: integer
           description: 'Audio only: the nominal sample rate in Hz.'
-        channels:
-          type: integer
-          description: 'Audio only: 2 over Ethernet, 1 over WiFi.'
+        channel_mode:
+          type: string
+          enum:
+            - auto
+            - stereo
+            - mono
+          description: 'Audio only: as requested at the start. Always `stereo` over Ethernet.'
         bus_mode:
           type: string
           description: 'Debug only: what is traced, as named by the `Debug Stream Mode` setting. A change of the setting applies from the next start.'
