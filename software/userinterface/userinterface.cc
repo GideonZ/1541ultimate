@@ -128,6 +128,8 @@ static const char *itype[]      = { "Freeze", "Overlay on HDMI" };
 static const char *cfg_save[]   = { "No", "Ask", "Yes" };
 static const char *navstyles[] = { "Quick Search", "WASD Cursors" };
 static const char *filename_views[] = { "Stored names", "PETSCII names" };
+// The order is LINE_DRAWING_VT100, _UTF8, _ASCII, _CP437 in screen.h.
+static const char *line_drawings[] = { "VT100", "UTF-8", "ASCII", "CP437 (Win telnet)" };
 
 struct t_cfg_definition user_if_config[] = {
 #if U64
@@ -144,6 +146,7 @@ struct t_cfg_definition user_if_config[] = {
     { CFG_USERIF_ULTICOPY_NAME, CFG_TYPE_ENUM, "Ulticopy Uses disk name", "%s", en_dis, 0, 1, 1 },
     { CFG_USERIF_FILENAME_OVERFLOW_SQUEEZE, CFG_TYPE_ENUM, "Filename overflow squeeze", "%s", filename_overflow_squeeze, 0, 3, 0 },
     { CFG_USERIF_CBM_NAMES, CFG_TYPE_ENUM, "Filename view", "%s", filename_views, 0, 1, 0 },
+    { CFG_USERIF_LINE_DRAWING, CFG_TYPE_ENUM, "Telnet Line Drawing", "%s", line_drawings, 0, 3, 0 },
     { 0xFE, CFG_TYPE_SEP, "", "", NULL, 0, 0, 0 },
     { 0xFE, CFG_TYPE_SEP, "Temp Folder", "", NULL, 0, 0, 0 },
     { CFG_USERIF_TEMP_AUTO_CLEANUP, CFG_TYPE_ENUM, "Temp Auto Cleanup", "%s", en_dis, 0, 1, 1 },
@@ -250,6 +253,10 @@ void UserInterface :: effectuate_settings(void)
     filename_overflow_squeeze = cfg->get_value(CFG_USERIF_FILENAME_OVERFLOW_SQUEEZE);
     cbm_names   = cfg->get_value(CFG_USERIF_CBM_NAMES) == 1;
     navmode      = cfg->get_value(CFG_USERIF_NAVIGATION);
+    if (screen) {
+        // This can be another task than the one drawing: run_remote() applies it.
+        screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
+    }
 
 #ifndef NO_FILE_ACCESS
     FileManager *fm = FileManager::getFileManager();
@@ -270,6 +277,9 @@ void UserInterface :: init(GenericHost *h)
     host = h;
     keyboard = h->getKeyboard();
 	screen = h->getScreen();
+    // Only a Telnet screen draws lines with a character set; the C64's ignores it.
+    screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
+    screen->apply_line_drawing();
     initialized = true;
     if (host->is_permanent()) {
     	appear();
@@ -293,6 +303,7 @@ void UserInterface :: run_remote(void)
     appear();
     set_available(true);
     while(host->exists()) {
+        screen->apply_line_drawing(); // a changed setting, before anything is redrawn
         if (pollFocussed() == MENU_EXIT) {
             set_available(false);
             break;

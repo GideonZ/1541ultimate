@@ -49,6 +49,7 @@ class ContextMenu : public UIObject
     int corner;
     int when_done; // what to do when done with this menu (MENU_CLOSE, MENU_EXIT, MENU_HIDE)
     int indent;
+    int win_x, win_y, win_w, win_h; // where the window goes, for when the UI appears again
 
     void page_up(void);
     void page_down(void);
@@ -56,6 +57,8 @@ class ContextMenu : public UIObject
     void down(void);
     void up(void);
     void help(void);
+protected:
+    void create_window(int x, int y, int w, int h);
 public:
     ContextMenu(UserInterface *ui, TreeBrowserState *state, int initial, int y, int when_done = MENU_CLOSE, int indent=0);
     virtual ~ContextMenu(void);
@@ -67,6 +70,7 @@ public:
     void appendAction(Action *a) { actions.append(a); }
     virtual int get_items();
     virtual void init(Window *pwin, Keyboard *keyb);
+    virtual void init(void); // the UI appears again with this menu still open
     virtual void deinit(void);
     virtual int poll(int);
     virtual void draw();

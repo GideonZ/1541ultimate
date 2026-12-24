@@ -1,1 +1,1 @@
-#pragma pack(2)
+#pragma pack(push, 2)

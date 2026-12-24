@@ -178,6 +178,7 @@ SRCS_CC	 =  u2p_init.cc \
 			ftp_client.cc \
 			filesystem_a64.cc \
 			filesystem_ftp.cc \
+			ftp_directory.cc \
 			sntp_time.cc \
 			$(PRJ).cc
 

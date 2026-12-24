@@ -204,6 +204,7 @@ SRCS_CC	 =  u64ii_init.cc \
 			ftp_client.cc \
 			filesystem_a64.cc \
 			filesystem_ftp.cc \
+			ftp_directory.cc \
 			dma_uart.cc \
 			esp32.cc \
 			network_esp32.cc \
