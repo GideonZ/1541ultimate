@@ -1,7 +1,9 @@
 """Synthetic packet and localhost tests for the demo viewer."""
+import contextlib
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import math
 from pathlib import Path
@@ -81,6 +83,38 @@ class DecodeTests(unittest.TestCase):
         early, = se.picture_packets(b"abcd", 8, 3, 100)
         self.assertEqual(v.feed(early), ("code", struct.pack("<H", 100) + b"abcd"))
         self.assertEqual(v.feed(early), ("code", None))
+
+    def test_malformed_packets_are_refused(self):
+        def header(line, count, width=384, bpp=4, encoding=0, size=192):
+            return struct.pack("<HHHHBBH", 0, 1, line, width, count, bpp, encoding) + bytes(size)
+
+        for label, bad in (
+                ("no code", header(0x8000, 100, encoding=2, size=0)),
+                ("more code than a packet holds", header(0x8000, 100, encoding=2, size=1441)),
+                ("another number of bits", header(0, 1, bpp=8)),
+                ("a palette of another width", header(239, 1, width=320, encoding=1, size=48)),
+                ("a palette of another line count", header(239, 2, encoding=1, size=48)),
+                ("a palette of another depth", header(239, 1, bpp=8, encoding=1, size=48)),
+                ("uncoded with the size of a palette", header(239, 1, size=48)),
+                ("coded with the size of a palette", header(239, 1, encoding=2, size=48))):
+            with self.subTest(label), self.assertRaises(ValueError):
+                Video().feed(bad)
+        data, = se.encode_block([(0, 0)] * 384, "mono")[0]
+        loud, = se.encode_block([(40000, 40000)] * 384, "mono")[0]
+        for label, bad in (("mono with a second prediction", data[:2] + bytes([data[2] | 2]) + data[3:]),
+                           ("a sample outside 16 bits", loud)):
+            with self.subTest(label), self.assertRaises(ValueError):
+                sound_packet(bad)
+        with self.assertRaises(ValueError):
+            Audio().feed(bytes(769), False)
+
+    def test_a_lost_packet_of_one_picture_is_not_made_up_from_the_next(self):
+        first, second = (se.picture_packets(bytes([value]) * 4000, frame, 3 * frame) for frame, value in
+                         ((0, 1), (1, 2)))
+        v = Video()
+        for packets in (first[:2], second[:1] + second[2:]):
+            for data in packets:
+                self.assertEqual(v.feed(data), ("code", None))
 
     def test_restart(self):
         v = Video()
@@ -183,8 +217,29 @@ class DecodeTests(unittest.TestCase):
     def test_the_help_says_which_sound_setting_is_closer(self):
         text = subprocess.run([sys.executable, str(Path(__file__).with_name("stream_client.py")), "--help"],
                               capture_output=True, text=True, check=True).stdout
+        self.assertIn("--channel-mode {auto,stereo,mono}", text)
         self.assertIn("24000 with stereo is closer to the Ethernet sound than 48000 with mono",
                       " ".join(text.split()))
+
+    def test_a_repeated_second_half_is_not_played_again(self):
+        first, second = se.encode_sound(se.sound_divided(), "stereo")
+        audio = Audio()
+        audio.feed(first, True)
+        audio.feed(second, True)
+        self.assertIsNone(audio.feed(second, True))
+        self.assertEqual(audio.lost, 0)
+
+    def test_an_unknown_format_leaves_the_rate_and_is_reported_once(self):
+        packets = se.encode_sound(se.sound_stereo() * 2, "stereo", half=True)
+        audio = Audio()
+        audio.feed(packets[0], True)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            for number in (1, 2):
+                record = audio.feed(struct.pack("<HB", number, 0x20) + bytes(9), True)
+                rate, _, missing, pairs = fields(record)
+                self.assertEqual((rate, missing, len(pairs)), (24000, 0, 192))
+                self.assertIsNone(audio.mono, "the page would still name a mode")
+        self.assertEqual(out.getvalue().count("Unknown sound format 2"), 1)
 
     def test_unknown_sound_format_is_silence(self):
         first, third = se.encode_sound(se.sound_stereo() * 2, "stereo")[0:3:2]
@@ -193,6 +248,39 @@ class DecodeTests(unittest.TestCase):
         rate, _, missing, pairs = fields(audio.feed(struct.pack("<HB", 1, 0x20) + b"\xff" * 9, True))
         self.assertEqual((rate, missing, pairs), (48000, 0, [(0, 0)] * 384))
         self.assertEqual(fields(audio.feed(third, True))[2], 0)
+
+
+class WifiRecordTests(unittest.TestCase):
+    def test_coded_pictures_and_mono_sound_reach_the_page(self):
+        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="wifi",
+                                        no_audio=False, video_port=0, audio_port=0))
+        for sock in client.sockets:
+            self.addCleanup(sock.close)
+        code = b"abcd"
+        packets = {"video": se.picture_packets(code, 1)[0], "audio": silent_mono_packet()}
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            for sock, kind in client.sockets.items():
+                sender.sendto(packets[kind], sock.getsockname())
+        deadline = time.monotonic() + 2
+        while client.code is None or not client.audio:
+            self.assertLess(time.monotonic(), deadline)
+            client.receive()
+        with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 1)):
+            client.receive()
+        report = json.loads(client.report)
+        self.assertEqual((report[1], report[4]), (1.0, "mono"))
+        client.viewer = viewer = object()
+        data, records = next(client.records(viewer)), {}
+        while data:
+            size, = struct.unpack_from("<I", data)
+            records[data[4:5]], data = data[5:4 + size], data[4 + size:]
+        self.assertEqual(records[b"C"], struct.pack("<H", 272) + code)
+        self.assertNotIn(b"F", records)
+
+
+def silent_mono_packet():
+    data, = se.encode_sound([(0, 0)] * 384, "mono")
+    return data
 
 
 class DrawnTests(unittest.TestCase):
@@ -217,6 +305,35 @@ class DrawnTests(unittest.TestCase):
             report = json.loads(client.report)
         self.assertEqual(report[1], 0, "pictures received")
         self.assertEqual(report[5], 21)
+        with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 2)):
+            client.receive()
+        self.assertEqual(json.loads(client.report)[5], 0, "pictures drawn since the last report")
+
+
+# The page's picture and sound functions with a canvas, a decoder worker and an audio output that record.
+HANDLE_JS = r"""
+const posted = [], images = [], buffers = [], canvas = {height: 272}, stats = {}, sound = {};
+const ctx = {createImageData: (w, h) => ({data: new Uint8Array(4 * w * h), height: h}),
+  putImageData: im => images.push(im)};
+const document = {querySelector: () => ({textContent: ''})};
+class Worker { postMessage(message) { posted.push(message); } }
+const Blob = class {}, URL = {createObjectURL: () => ''};
+let tick; const requestAnimationFrame = f => tick = f, setInterval = () => 0, fetch = () => 0;
+"""
+
+PLAYED_JS = r"""
+audio = {currentTime: 1, createBuffer(c, n) { const d = [new Float32Array(n), new Float32Array(n)];
+    buffers.push(d); return {getChannelData: i => d[i]}; },
+  createBufferSource() { return {connect() {}, start() {}}; }};
+gain = {gain: {value: 1}};
+"""
+
+
+def page(script):
+    """Runs `script` against the page's functions that draw, decode and play."""
+    functions = (PAGE[PAGE.index("let palette="):PAGE.index("async function change")]
+                 + PAGE[PAGE.index("function draw(f)"):PAGE.index("(async()=>")])
+    return node(HANDLE_JS + SOUND_JS + functions + script)
 
 
 # The page's play() with a clock and an audio output that records what it is given.
@@ -286,6 +403,51 @@ class PageTests(unittest.TestCase):
                 continue
             for value, want in zip((result["at"], result["skip"], result["next"]), expected):
                 self.assertAlmostEqual(value, want)
+
+    def test_the_page_shows_the_lines_and_colours_it_is_given(self):
+        got = page("""
+        const palette_ = new Uint8Array(48); for (let i = 0; i < 16; i++) palette_[3 * i] = i;
+        handle(80, palette_);
+        handle(70, new Uint8Array(192 * 240).fill(0x21)); tick();
+        const ethernet = [canvas.height, images[0].height, images[0].data[0], images[0].data[4]];
+        // A picture that ended early is drawn over the top of the one before.
+        worker.onmessage({data: {lines: 100, colours: new Uint8Array(384 * 272)}}); tick();
+        const early = [canvas.height, images[1].height];
+        // While the worker decodes, only the newest picture waits for it.
+        for (const value of [1, 2, 3]) handle(67, Uint8Array.from([16, 1, value]));
+        const first = posted.map(m => [m.lines, ...m.code]);
+        worker.onmessage({data: {lines: 272, colours: new Uint8Array(384 * 272)}});
+        console.log(JSON.stringify([ethernet, early, first, posted.map(m => [m.lines, ...m.code])]));""")
+        self.assertEqual(got, [[240, 240, 1, 2], [240, 100], [[272, 1]], [[272, 1], [272, 3]]])
+
+    def test_the_page_fills_a_gap_with_the_sound_before_and_keeps_both_sides(self):
+        got = page(PLAYED_JS + """
+        function block(at, missing) {
+          const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer);
+          view.setUint32(0, 48000, true); view.setUint32(5, missing, true);
+          for (let i = 0; i < 384; i++) {
+            const v = Math.round(8000 * Math.sin(2 * Math.PI * (at + i) / 109.4));
+            view.setInt16(9 + 4 * i, v, true); view.setInt16(11 + 4 * i, v >> 1, true);
+          }
+          return record;
+        }
+        for (let b = 0; b < 20; b++) { audio.currentTime = 1 + b * 0.008; play(block(384 * b, 0)); }
+        const before = buffers.length;
+        audio.currentTime = 1 + 21 * 0.008;
+        play(block(384 * 21, 384));
+        if (buffers.length !== before + 1) throw new Error('the block after the gap was not played');
+        const [left, right] = buffers[before];
+        const gap = Array.from(left.subarray(0, 384));
+        console.log(JSON.stringify([Math.max(...gap.map(Math.abs)) * 32768,
+          Math.max(...gap.map((v, i) => Math.abs(right[i] - v / 2))) * 32768]));""")
+        self.assertGreater(got[0], 6000, "the gap is silent")
+        self.assertLess(got[1], 2, "the sides differ from what was sent")
+
+    def test_a_history_too_short_to_search_leaves_the_gap_silent(self):
+        got = node(SOUND_JS + """
+        const r = fillGap(new Int16Array(1000).fill(5000), 100, new Int16Array(768).fill(7), 48000);
+        console.log(JSON.stringify([Math.max(...r.gap), Math.min(...r.next), Math.max(...r.next)]));""")
+        self.assertEqual(got, [0, 7, 7])
 
     def test_the_page_reports_the_pictures_it_draws(self):
         counter = PAGE[PAGE.index("let drawn=0;"):PAGE.index("async function change")]

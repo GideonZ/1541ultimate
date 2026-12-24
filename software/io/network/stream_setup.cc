@@ -41,7 +41,7 @@ const char *stream_start_mode(int streamID, const char *palette, int *mode)
 static const char *const channel_modes[] = { "auto", "stereo", "mono" };
 static const int channel_mode_bits[] = { 0, STREAM_MODE_STEREO, STREAM_MODE_MONO };
 
-static int channel_index(int mode)
+int stream_sound_channels(int mode)
 {
     return (mode & STREAM_MODE_MONO) ? 2 : (mode & STREAM_MODE_STEREO) ? 1 : 0;
 }
@@ -267,7 +267,7 @@ void stream_info_json(JSON_List *streams, const stream_info_t &info)
     } else if (info.id == STREAM_ID_AUDIO) {
         obj->add("encoding", wifi ? "rice" : "pcm")
             ->add("sample_rate", (wifi && (info.mode & STREAM_MODE_HALF_RATE)) ? 24000 : 48000)
-            ->add("channel_mode", channel_modes[wifi ? channel_index(info.mode) : 1]);
+            ->add("channel_mode", channel_modes[wifi ? stream_sound_channels(info.mode) : 1]);
     } else {
         obj->add("bus_mode", info.bus_mode);
     }

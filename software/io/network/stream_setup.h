@@ -32,6 +32,8 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
 // The mode bits of the device menu's sound settings. `channels` is Auto, Stereo or Mono and
 // `rate` is 48 or 24 kHz, each counted from 0.
 int stream_wifi_sound_mode(int channels, int rate);
+// The channels of a mode, 0 to 2 as above, which is also the order of wstr_channels_t.
+int stream_sound_channels(int mode);
 
 // The longest destination, `host:port`, that a start takes and that the settings hold.
 #define STREAM_DEST_LENGTH 36

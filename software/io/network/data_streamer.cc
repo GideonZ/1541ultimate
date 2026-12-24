@@ -440,12 +440,6 @@ static SubsysResultCode_e wifi_start_failed(SubsysCommand *cmd, SubsysResultCode
     return result;
 }
 
-static wstr_channels_t wifi_channel_mode(int mode)
-{
-    return (mode & STREAM_MODE_MONO) ? WSTR_CHANNELS_MONO
-         : (mode & STREAM_MODE_STEREO) ? WSTR_CHANNELS_STEREO : WSTR_CHANNELS_AUTO;
-}
-
 SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int streamID)
 {
     if (!wifiStreamer) {
@@ -493,7 +487,7 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
         if (streamID == STREAM_ID_VIDEO) {
             result = wifiStreamer->start_video(header, stream_mode_interval(mode));
         } else {
-            result = wifiStreamer->start_audio(header, wifi_channel_mode(mode), (mode & STREAM_MODE_HALF_RATE) != 0);
+            result = wifiStreamer->start_audio(header, (wstr_channels_t)stream_sound_channels(mode), (mode & STREAM_MODE_HALF_RATE) != 0);
         }
     }
     if (result == WSTR_OK) {
