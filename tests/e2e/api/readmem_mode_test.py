@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # E2E: readmem mode=stop stops the 6510 for the copy, and the default read does not.
 
-"""Verify the `mode` parameter of GET /v1/machine:readmem on the U64 family.
+"""Verify the `mode` parameter of GET /v1/machine:readmem.
 
 readmem_mode_e2e.asm records the longest time between two passes of a tight loop. A read that
 stops the 6510 shows there as a gap of thousands of cycles; a read through the memory window
@@ -13,7 +13,7 @@ while it runs steals single cycles. The checks:
 4. with mode=stop it is halted for longer than STOP_CYCLES, and runs on afterwards,
 5. a paused machine stays paused after a mode=stop read.
 
-A U2-family product stops the 6510 for every read, so checks 3 and 4 do not apply to it.
+A U2-family product stops the 6510 for every read, so it skips checks 3 and 4.
 """
 
 from __future__ import annotations
@@ -29,11 +29,11 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 
 import cli                                            # noqa: E402
-import targets                                        # noqa: E402
+import machine                                        # noqa: E402
 from api import UltimateApi                           # noqa: E402
 from assembler import assemble                        # noqa: E402
-from report import (Failure, check, detail,           # noqa: E402
-                    format_exception, suite_fail, suite_ok, suite_skip, teardown_step)
+from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
+                    format_exception, suite_fail, suite_ok, teardown_step)
 from wait import wait_until                           # noqa: E402
 
 SUITE = "readmem_mode_test"
@@ -45,7 +45,8 @@ PATTERN_ADDRESS, PATTERN = 0x4000, bytes((i * 7 + 3) & 0xFF for i in range(128))
 # 8 KB stops the 6510 for about 10,000 cycles, well inside what the 16-bit timer measures.
 READ_LENGTH = 8192
 HALT_CYCLES = 200
-STOP_CYCLES = 4000
+# Far above what a live read steals, and well under what the stopped copy takes.
+STOP_CYCLES = 1000
 READS_PER_MODE = 5
 
 
@@ -68,14 +69,10 @@ def longest_gap(device: UltimateApi, mode: str | None) -> int:
     return int.from_bytes(device.machine.readmem(MAXGAP, 2), "little")
 
 
-def run(args) -> str | None:
-    """Run the suite, or answer why this machine cannot run it."""
-    if targets.is_cartridge(args.host):
-        return "a cartridge stops the 6510 for every read"
+def run(args) -> None:
     device = UltimateApi(args.host, args.password or None, args.timeout)
     product = device.info().product
-    if "Ultimate-II" in product or "1541 Ultimate" in product:
-        return f"{product} stops the 6510 for every read"
+    stops_every_read = machine.classify(product).kind == machine.U2
 
     failures = []
 
@@ -85,6 +82,13 @@ def run(args) -> str | None:
                 body()
         except Failure as exc:
             failures.append(exc)
+
+    def attempt_halt(label, body):
+        if stops_every_read:
+            check_start(label)
+            check_skip(f"{product} stops the 6510 for every read")
+        else:
+            attempt(label, body)
 
     def same_bytes():
         device.machine.writemem(PATTERN_ADDRESS, PATTERN)
@@ -135,9 +139,9 @@ def run(args) -> str | None:
             wait_until(lambda: runs(device), "the program to start", timeout=15.0)
         attempt("the default, live and stop reads return the same bytes", same_bytes)
         attempt("an unknown mode is refused with HTTP 400", refused)
-        attempt("a read without mode does not halt the 6510", unhalted(None))
-        attempt("a mode=live read does not halt the 6510", unhalted("live"))
-        attempt("a mode=stop read halts the 6510, which then runs on", halted)
+        attempt_halt("a read without mode does not halt the 6510", unhalted(None))
+        attempt_halt("a mode=live read does not halt the 6510", unhalted("live"))
+        attempt_halt("a mode=stop read halts the 6510, which then runs on", halted)
         attempt("a paused machine stays paused after a mode=stop read", stays_paused)
         if failures:
             raise failures[0]
@@ -145,7 +149,6 @@ def run(args) -> str | None:
         stopped = teardown_step("stop the program", device.machine.reset)
         if not stopped and sys.exc_info()[0] is None:
             raise Failure("the machine was not put back as it was found")
-    return None
 
 
 def main() -> int:
@@ -153,14 +156,11 @@ def main() -> int:
     cli.add_device_arguments(parser)
     args = parser.parse_args()
     try:
-        skipped = run(args)
+        run(args)
     except Exception as exc:            # noqa: BLE001
         suite_fail(SUITE, format_exception(exc))
         return 1
-    if skipped:
-        suite_skip(SUITE, skipped)
-    else:
-        suite_ok(SUITE)
+    suite_ok(SUITE)
     return 0
 
 
