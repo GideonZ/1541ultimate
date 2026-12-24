@@ -260,12 +260,21 @@ def time_limit_and_debug(rig: sb.Rig, level: sb.Level) -> None:
     rig.stopped(sb.VIDEO, sb.ETHERNET)
     rig.stopped(sb.AUDIO, sb.ETHERNET)
     rig.check(rig.mark(), shot=False)       # both ended by themselves, the Wi-Fi streams go on
+    sink = rig.sink((sb.AUDIO, sb.ETHERNET))
+    rig.bench.dma(sb.AUDIO, True, sink.address, LIMIT_TICKS)
+    rig.start(sb.AUDIO, sb.ETHERNET)      # a start without a limit, while the limit of the one before still counts
+    rig.start(sb.VIDEO, sb.ETHERNET)
+    rig.bench.sleep(LIMIT_TICKS / 200 + sb.DRAIN_S)
+    rig.check(rig.mark(), shot=False)
     debug = rig.sink((sb.DEBUG, sb.ETHERNET))
     mark = rig.mark()
-    rig.start(sb.DEBUG, sb.ETHERNET, sink=debug)
+    rig.start(sb.DEBUG, sb.ETHERNET, sink=debug)    # video and debug share hardware: one ends the other
     rig.check(mark, touched=((sb.DEBUG, sb.ETHERNET),))
+    code, _ = rig.bench.call(sb.VIDEO, "start", ip="no-stream-receiver.invalid")
+    sb.expect(code == 404, f"a start to an unknown host answered HTTP {code}")
+    rig.check_list()                      # a start that fails leaves debug running
     mark = rig.mark()
-    rig.start(sb.VIDEO, sb.ETHERNET)      # video and debug share the wire: debug ends
+    rig.start(sb.VIDEO, sb.ETHERNET)
     rig.check(mark, touched=((sb.VIDEO, sb.ETHERNET),))
     finish(rig, heap, "after a time limit and the debug stream")
 

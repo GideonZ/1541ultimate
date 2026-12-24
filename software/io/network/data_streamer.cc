@@ -159,14 +159,18 @@ void DataStreamer :: S_timer(TimerHandle_t a)
     int streamID = (int)pvTimerGetTimerID(a);
     printf("S_timer %p %d\n", a, streamID);
     if ((streamID >= 0) && (streamID <= 3)) {
-        stream_config_t *stream = &(dataStreamer->streams[streamID]);
-        stream->enable = 0;
-        if (streamID == 0) {
-            dataStreamer->palette_stream_requested = false;
-            dataStreamer->wakePaletteTask();
-        }
-        dataStreamer->calculate_udp_headers(streamID);
+        dataStreamer->stopWiredStream(streamID);
     }
+}
+
+void DataStreamer :: stopWiredStream(int streamID)
+{
+    streams[streamID].enable = 0;
+    if (streamID == STREAM_ID_VIDEO) {
+        palette_stream_requested = false;
+        wakePaletteTask();
+    }
+    calculate_udp_headers(streamID);
 }
 
 void DataStreamer :: S_palette_task(void *context)
@@ -279,6 +283,13 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         wakePaletteTask();
     }
 
+    // Video and debug share hardware, so the start of one ends the other.
+    if (streamID == STREAM_ID_VIDEO) {
+        stopWiredStream(STREAM_ID_DEBUG);
+    } else if (streamID == STREAM_ID_DEBUG) {
+        stopWiredStream(STREAM_ID_VIDEO);
+    }
+
     // start stream!
     calculate_udp_headers(streamID);
 
@@ -293,6 +304,8 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
 
         }
+    } else if (timers[streamID]) {
+        xTimerStop(timers[streamID], 50); // the time limit of an earlier start
     }
 
     return SSRET_OK;
@@ -308,6 +321,9 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
     // Not called from the menu, and a destination name is given in the path. A WiFi start
     // from there never falls back to the saved destination.
     if ((cmd->user_interface == NULL) && (singleHost || (cmd->path.length() > 0))) {
+        if (cmd->path.length() > STREAM_DEST_LENGTH) {
+            return SSRET_INVALID_PARAMETER;
+        }
         strncpy(dest_host, cmd->path.c_str(), 36);
     } else {
         const char *default_host = cfg->get_string(setting);
@@ -359,10 +375,10 @@ SubsysResultCode_e DataStreamer :: resolveDestination(SubsysCommand *cmd, int st
 
     next.dest_port = 11000 + streamID;
     if (behind_colon) {
-        sscanf(behind_colon, "%d", &next.dest_port);
+        next.dest_port = stream_port(behind_colon);
     }
     if (!next.dest_port) {
-        if (cmd->user_interface) cmd->user_interface->popup("Destination Port cannot be 0.", BUTTON_OK);
+        if (cmd->user_interface) cmd->user_interface->popup("Invalid destination port.", BUTTON_OK);
         return SSRET_INVALID_PARAMETER;
     }
 
@@ -597,13 +613,7 @@ SubsysResultCode_e DataStreamer :: stopStream(SubsysCommand *cmd)
     }
     const bool wifi = (cmd->mode & STREAM_MODE_WIFI) != 0;
     if (!wifi) {
-        stream_config_t *stream = &streams[streamID];
-        stream->enable = 0;
-        if (streamID == 0) {
-            palette_stream_requested = false;
-            wakePaletteTask();
-        }
-        calculate_udp_headers(streamID);
+        stopWiredStream(streamID);
     }
     // A stop answers once the stream bit is clear. A buffer the hardware still holds after
     // the time limit stays allocated until the hardware lets go of it.

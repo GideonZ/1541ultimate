@@ -553,8 +553,8 @@ class Rig:
         self.started(Running(stream, interface, sink.address, tuple(options.items())))
 
     def started(self, running: Running) -> None:
-        if running.stream == VIDEO and running.interface == ETHERNET:
-            self.model.pop((DEBUG, ETHERNET), None)
+        if running.interface == ETHERNET and running.stream in (VIDEO, DEBUG):     # they share hardware
+            self.model.pop((DEBUG if running.stream == VIDEO else VIDEO, ETHERNET), None)
         self.model[running.key] = running
         self.last.pop(running.key, None)
         self.restarted.discard(running.key)

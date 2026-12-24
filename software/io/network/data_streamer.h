@@ -89,6 +89,7 @@ class DataStreamer : public ObjectWithMenu
     static NetworkInterface *wifiInterface();
 
     void calculate_udp_headers(int id);
+    void stopWiredStream(int streamID);
     void send_udp_packet(NetworkInterface *intf, uint32_t ip, uint16_t port);
     bool openPaletteSocket(int link);
     void closePaletteSocket(int link);

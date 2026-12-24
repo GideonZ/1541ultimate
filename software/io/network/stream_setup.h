@@ -33,6 +33,19 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
 // `rate` is 48 or 24 kHz, each counted from 0.
 int stream_wifi_sound_mode(int channels, int rate);
 
+// The longest destination, `host:port`, that a start takes and that the settings hold.
+#define STREAM_DEST_LENGTH 36
+
+// The number of a UDP port, or 0 if the text is anything but a number from 1 to 65535.
+static inline int stream_port(const char *text)
+{
+    int port = 0;
+    for (; (*text >= '0') && (*text <= '9') && (port <= 0xFFFF); text++) {
+        port = 10 * port + (*text - '0');
+    }
+    return (*text || (port > 0xFFFF)) ? 0 : port;
+}
+
 // Breaks a message at spaces into lines that fit a popup on the 40 column screen.
 void stream_popup_text(const char *text, char *out, int size);
 

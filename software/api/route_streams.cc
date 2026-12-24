@@ -81,8 +81,8 @@ API_DOC(PUT, streams, start,
                 "wired port, or the gateway's when the host is on another subnet. When name "
                 "resolution or the hardware-address lookup fails, the call fails with 404.\n"
                 "\n"
-                "Video and debug share hardware and cannot both run on the wire, so starting "
-                "video on the wire stops debug first.\n"
+                "Video and debug share hardware and cannot both run on the wire, so a "
+                "start of one that succeeds ends the other.\n"
                 "\n"
                 "The stream leaves through the wired Ethernet port, whichever interface carried "
                 "this request. Without an Ethernet link that has an IP address the call fails, "
@@ -98,6 +98,7 @@ API_DOC(PUT, streams, start,
     PARAM_ENUM("palette", "0,1")
     RESPONSE("200", "application/json", "ErrorResponse", "The stream is running.", "")
     RESPONSE_ERROR("400", "Palette must be 0 or 1 and is only valid for the video stream", "")
+    RESPONSE_ERROR("400", "Invalid Parameter", "")
     RESPONSE_ERROR("404", "Unrecognized stream name 'screen'", "")
     RESPONSE_ERROR("404", "Network Host Resolve Error", "")
     RESPONSE_ERROR("503", "Wired Ethernet link is down or has no IP address", "")
@@ -116,8 +117,10 @@ API_CALL(PUT, streams, start, NULL, ARRAY ( { { "ip", P_REQUIRED }, { "palette",
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
-    if (streamIndex == STREAM_ID_VIDEO) { // video streams require debug to be off
-        stream_command(DataStreamer :: S_stopStream, STREAM_ID_DEBUG, "");
+    if (!*args["ip"]) { // an empty path would start the stream to the saved destination
+        resp->error("Invalid Parameter");
+        resp->json_response(HTTP_BAD_REQUEST);
+        return;
     }
     SubsysResultCode_t retval = stream_command(DataStreamer :: S_startStream, mode, args["ip"]);
     resp->error(SubsysCommand::error_string(retval.status));

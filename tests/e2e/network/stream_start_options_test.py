@@ -286,14 +286,13 @@ def destinations_refused(rig: sb.Rig) -> list[tuple]:
     subnet = host.rsplit(".", 1)[0] + ".255"     # MEASURE: assumes a /24 network
     cases = []
     for command in ("start_wifi", "start") if rig.wifi else ("start",):
-        cases += [(command, f"{host}:0", 400, "Invalid Parameter"),
-                  (command, "no-stream-receiver.invalid", 404, "Network Host Resolve Error"),
-                  (command, "x" * 120, 404, "Network Host Resolve Error"),
+        cases += [(command, ip, 400, "Invalid Parameter")
+                  for ip in ("", ":11000", f"{host}:", f"{host}:0", f"{host}:65536", f"{host}:text", "x" * 120)]
+        cases += [(command, "no-stream-receiver.invalid", 404, "Network Host Resolve Error"),
                   (command, quote("a b;c"), 404, "Network Host Resolve Error")]
     if rig.wifi:
         single = "A WiFi stream needs a single host, not a multicast group or broadcast"
-        cases += [("start_wifi", "", 400, "Invalid Parameter"), ("start_wifi", ":11000", 400, "Invalid Parameter"),
-                  ("start_wifi", "239.0.1.64", 400, single), ("start_wifi", "224.0.0.1:11000", 400, single),
+        cases += [("start_wifi", "239.0.1.64", 400, single), ("start_wifi", "224.0.0.1:11000", 400, single),
                   ("start_wifi", "255.255.255.255", 400, single), ("start_wifi", "0.0.0.0", 400, single),
                   ("start_wifi", subnet, 400, single)]
     return cases
@@ -311,8 +310,6 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
         sink = rig.sink(("default", key), interface, port=port)
         forms = [sink.address.rsplit(":", 1)[0]]
         name = rig.bench.name_of_receiver if interface == sb.WIFI else None
-        # A port that is no number gives the default port (resolveDestination, data_streamer.cc).
-        forms += [f"{forms[0]}:", f"{forms[0]}:text"] if interface == sb.WIFI else []
         forms += [name, f"{name}:{port}"] if name else []
         if interface == sb.WIFI and not name:
             detail("left out: a start to a host name, which needs --receiver-name")
@@ -335,8 +332,6 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
             mark = rig.mark()
         for command, ip, status, text in destinations_refused(rig):
             for stream in (sb.VIDEO, sb.AUDIO):
-                if stream == sb.VIDEO and command == "start":
-                    continue        # a wired video start ends the debug stream before it resolves
                 refusal(rig, stream, command, f"ip={ip}", status, text)
         # The device itself does not answer its own ARP question. MEASURE.
         for entry in rig.bench.listed():
@@ -351,27 +346,6 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
     rig.stop_all()
 
 
-def odd_destinations(rig: sb.Rig, level: sb.Level) -> None:
-    """What the source accepts although no document says so; notes-e2e.md lists these as open."""
-    rig.stop_all()
-    host = rig.bench.receiver
-    saved = str(rig.bench.config_get("Data Streams", "Stream Audio to") or "")
-    accepted = [("start", "", saved)] if saved else []
-    accepted += [("start", f"{host}:65536", f"{host}:65536")]
-    accepted += [("start_wifi", f"{host}:65536", f"{host}:65536")] if rig.wifi else []
-    for command, ip, listed in accepted:
-        code, text = rig.bench.call(sb.AUDIO, command, ip=ip)
-        sb.expect(code == 200, f"audio:{command} ip={ip!r} answered HTTP {code}: {text[:120]}")
-        interface = sb.WIFI if command == "start_wifi" else sb.ETHERNET
-        got = [e["ip"] for e in rig.bench.listed() if (e["stream"], e["interface"]) == (sb.AUDIO, interface)]
-        if ":" not in listed:
-            listed = f"{listed}:{sb.DEFAULT_PORT[sb.AUDIO]}"
-        sb.expect(got == [listed], f"audio:{command} ip={ip!r} lists {got}, expected {listed}")
-        rig.stop(sb.AUDIO, interface)
-    mark = rig.mark()
-    rig.check_streams(mark)
-
-
 CASES = (
     ("every value of the Wi-Fi start options", every_value, {"wifi"}),
     ("palette of a wired start, and starts without options", wired_options, set()),
@@ -380,7 +354,6 @@ CASES = (
     ("a new start with other options on a running stream", changes_while_running, {"wifi"}),
     ("refused options, with the stream off and on", refused_calls, set()),
     ("every form of ip, and the refused ones", destinations, set()),
-    ("destinations that are accepted without being documented", odd_destinations, set()),
 )
 
 

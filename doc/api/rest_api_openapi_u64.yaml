@@ -3741,7 +3741,7 @@ paths:
 
         To send to a single host the device looks up that host's hardware address on the wired port, or the gateway's when the host is on another subnet. When name resolution or the hardware-address lookup fails, the call fails with 404.
 
-        Video and debug share hardware and cannot both run on the wire, so starting video on the wire stops debug first.
+        Video and debug share hardware and cannot both run on the wire, so a start of one that succeeds ends the other.
 
         The stream leaves through the wired Ethernet port, whichever interface carried this request. Without an Ethernet link that has an IP address the call fails, even when WiFi is connected. `start_wifi` sends video and audio over WiFi.
 
@@ -3794,6 +3794,10 @@ paths:
                   value:
                     errors:
                       - Palette must be 0 or 1 and is only valid for the video stream
+                Invalid Parameter:
+                  value:
+                    errors:
+                      - Invalid Parameter
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':

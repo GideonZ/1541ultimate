@@ -345,6 +345,10 @@ class SimBench(sb.Bench):
         old = self.streams.get((stream, interface))
         new = Stream(stream, interface, ip, dict(options), origin)
         new.next_at = self.time + 0.01
+        if old and self.has("limit_inherited"):
+            new.until = old.until
+        if interface == "ethernet" and stream in ("video", "debug") and not self.has("debug_beside_video"):
+            self.streams.pop(("debug" if stream == "video" else "video", "ethernet"), None)
         if stream == "audio":
             size = 384 if interface == "wifi" else 192
             new.position = math.ceil(self.pair_at(self.time) / size) * size
@@ -449,10 +453,10 @@ class SimBench(sb.Bench):
             args = {k: v for k, v in args.items() if k != "frame_interval"}
         if wifi and not self.wifi:
             return self.answer(501, "The FPGA has no WiFi stream block")
-        if stream == "video" and not wifi:
+        if stream == "video" and not wifi and self.has("failed_start_ends_debug"):
             self.streams.pop(("debug", "ethernet"), None)
         ip = args["ip"]
-        if not wifi and not ip:
+        if not wifi and not ip and self.has("empty_ip_starts"):
             ip = self.ram["Data Streams", MENU_DEST[stream, interface]]
         status, resolved = self.resolve(stream, ip, wifi)
         if status:
@@ -521,21 +525,16 @@ class SimBench(sb.Bench):
         return None
 
     def resolve(self, stream: str, ip: str, wifi: bool) -> tuple[int, str]:
-        host, _, port_text = ip[:36].partition(":")
-        if not host:
+        host, colon, port_text = ip.partition(":")
+        if not host or len(ip) > 36:
             return 400, "Invalid Parameter"
         if host == RECEIVER_NAME:
             host = RECEIVER
         parts = host.split(".")
         if len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts):
             return 404, "Network Host Resolve Error"
-        digits = ""
-        for c in port_text.lstrip():
-            if not c.isdigit():
-                break
-            digits += c
-        port = int(digits) if digits else sb.DEFAULT_PORT[stream]
-        if not port:
+        port = sb.DEFAULT_PORT[stream] if not colon else int(port_text) if port_text.isdigit() else 0
+        if not 1 <= port <= 65535 and not self.has("port_unchecked"):
             return 400, "Invalid Parameter"
         first = int(parts[0])
         if wifi and (224 <= first < 240 or host in ("255.255.255.255", "192.0.2.255", "0.0.0.0")):
@@ -747,8 +746,6 @@ class SimBench(sb.Bench):
             if not start:
                 self.streams.pop((stream, "ethernet"), None)
                 return
-            if stream in ("video", "debug"):
-                self.streams.pop(("debug" if stream == "video" else "video", "ethernet"), None)
             status, resolved = self.resolve(stream, destination, False)
             if not status:
                 self.begin(stream, "ethernet", resolved, {}, "dma")

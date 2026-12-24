@@ -142,6 +142,17 @@ TEST(StreamSetup, QueryAddress)
     EXPECT_EQ(0u, stream_query_ip(external, ip));
 }
 
+TEST(StreamSetup, Port)
+{
+    EXPECT_EQ(1, stream_port("1"));
+    EXPECT_EQ(11000, stream_port("11000"));
+    EXPECT_EQ(65535, stream_port("65535"));
+    const char *invalid[] = { "", "0", "65536", "4294978296", "99999999999999999999", "text", "11000x", " 11000", "-1", "+1", "1.5" };
+    for (const char *text : invalid) {
+        EXPECT_EQ(0, stream_port(text));
+    }
+}
+
 TEST(StreamSetup, SingleHost)
 {
     const uint32_t ip[3] = { ipv4(192, 168, 1, 10), ipv4(255, 255, 255, 0), ipv4(192, 168, 1, 1) };
