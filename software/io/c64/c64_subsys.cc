@@ -15,7 +15,9 @@
 #include "userinterface.h"
 #include "u64.h"
 #include "c1541.h"
+#if U64
 #include "command_intf.h"
+#endif
 #include "endianness.h"
 #include "monitor_init.h"
 #if U64 == 2
@@ -695,10 +697,15 @@ int C64_Subsys :: dma_load_raw(File *f)
 // So the pause is essential, and it is the longer one. A 4 KB read takes about 150 ms with it
 // (about 35 us per byte, so 64 KB take about 2.3 s).
 // The bytes are not one snapshot: the machine runs all the time.
-// A stolen cycle that falls on a read of the command interface's data or status register pops it
-// twice. While a reply is pending the machine is therefore stopped instead, also in the middle of
-// a read. Only the UCI Server task posts a reply, so it cannot do that between the check and the
-// byte while the scheduler is suspended.
+// While a program reads a UCI reply, such a read can lose a reply byte (measured); presumably
+// because the 6510's read of $DF1E or $DF1F is repeated and pops twice. So while a reply is
+// pending the machine is stopped instead, also in the middle of a read. Only the UCI Server task
+// posts a reply, so it cannot do that between the check and the byte while the scheduler is
+// suspended.
+// Cost: a reply can wait about 35 us for that suspension, and the stop halts the 6510 for the
+// whole range, as mode=stop does (about 16 ms for 4 KB, 170 ms for 64 KB).
+// Only the UCI reply registers are protected. Other registers that change when read (interrupt
+// and status flags, auto-incrementing data ports) can still be affected by a live read.
 #define READ_BYTE_GAP_10US    2
 // One tick of sleep every READ_BYTES_PER_YIELD bytes, so that tasks of lower priority still run
 // during a 64 KB read: a task of priority 0 gets about one tick per 2048 bytes (about 72 ms).
@@ -757,7 +764,9 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
             c64->unlock_ownership();
             return length;
         }
-        // The whole range is read again, stopped, so that it is one copy.
+        printf("readmem: UCI reply pending, stopping the C64 for the read.\n");
+        // The whole range is read again, stopped, so that it is one copy. A register that changes
+        // when read, e.g. $DC0D or $D01E, may already have been read and cleared by the loop.
     }
 #endif
     if(!c64->is_stopped()) {

@@ -1,13 +1,17 @@
 /*
  * A read of a running C64 (dma_load_raw_buffer on the U64 family) against a reply of the
  * UCI Server that the C64 has not accepted yet. Every byte that such a read takes from the
- * running machine costs the 6510 one cycle, and when that cycle falls on a read of $DF1E
- * or $DF1F, the command interface pops twice and the program loses a byte.
+ * running machine costs the 6510 one cycle. On hardware a program that was reading a reply
+ * lost bytes during such a read (measured); presumably the 6510's read of $DF1E or $DF1F is
+ * repeated, and the command interface pops twice.
  *
  * The UCI Server is command_intf.cc, the read is cut out of c64_subsys.cc (see the
  * Makefile), and the gateware is a model of
  * fpga/io/command_interface/vhdl_source/command_protocol.vhd. The model assumes the worst
  * case: every stolen cycle falls on a read of the data register.
+ *
+ * The cases also hold the rest of the read: the pause after each byte, the ITU timer, the
+ * periodic sleep, the ownership lock, and a machine that is frozen or already stopped.
  */
 #include "command_intf.h"
 #include "iomap.h"
@@ -208,6 +212,11 @@ static int stops, resumes;
 static int live_bytes;              // bytes taken while the 6510 was running
 static int stolen_with_reply;       // of those, while a reply was pending
 static int post_after;              // post the reply once this many live bytes were taken; -1: never
+static int waits, sleeps, reports;  // pauses between bytes, one-tick sleeps, printed fallbacks
+static int badly_paced;             // live bytes not preceded by one pause per earlier byte
+static int locks;                   // ownership lock depth
+static int frozen_copies;
+static uint8_t itu_timer;
 
 // The UCI Server has a higher priority than the REST task: it runs as soon as it has work
 // and the scheduler is not suspended.
@@ -219,7 +228,8 @@ static void preempt(void)
     }
 }
 
-static void model_delay(TickType_t) { preempt(); }
+static void model_delay(TickType_t) { sleeps++; preempt(); }
+static void model_printf(const char *) { reports++; }
 static void vTaskSuspendAll(void) { preempt(); suspended++; }
 static BaseType_t xTaskResumeAll(void) { suspended--; preempt(); return pdFALSE; }
 
@@ -236,6 +246,9 @@ struct WindowByte
         if (p >= window && p < window + WINDOW_SIZE) {
             preempt();
             if (!machine_stopped) {
+                if (waits != live_bytes) {
+                    badly_paced++;
+                }
                 live_bytes++;
                 if (gw.state & 2) {
                     stolen_with_reply++;
@@ -269,20 +282,45 @@ public:
     struct HostClient { bool release_host(void) { return true; } };
     HostClient *client;
     bool isFrozen;
-    bool lock_ownership(TickType_t) { return true; }
-    void unlock_ownership(void) { }
+    bool lock_ownership(TickType_t) { locks++; return true; }
+    void unlock_ownership(void) { locks--; }
     void release_ownership(void) { }
     bool is_stopped(void) { return machine_stopped; }
-    void stop(bool) { machine_stopped = true; stops++; }
+    // The program ran on until here: the memory is no longer what a live pass saw.
+    void stop(bool)
+    {
+        machine_stopped = true;
+        stops++;
+        for (int i = 0; i < WINDOW_SIZE; i++) {
+            window[i] ^= 0x5A;
+        }
+    }
     void resume(void) { machine_stopped = false; resumes++; }
-    void dma_transfer_frozen(uint16_t, void *, int, int) { }
+    void dma_transfer_frozen(uint16_t offset, void *buffer, int length, int)
+    {
+        frozen_copies++;
+        unsigned char *to = (unsigned char *)buffer;
+        for (int i = 0; i < length; i++) {
+            to[i] = window[offset + i];
+        }
+    }
 };
 
 #define C64_MEMORY_BASE ((uintptr_t)window)
 #define ITU_TIMER 3
-static uint8_t ioRead8(int) { return 0; }
-static void wait_10us(int) { }
+static uint8_t ioRead8(int) { return itu_timer; }
+static void wait_10us(int count)
+{
+    // Two counts, with the scheduler suspended: the timer is shared.
+    if (count == 2 && suspended) {
+        waits++;
+    }
+    itu_timer = 0;
+}
 #define vTaskDelay model_delay
+#define printf model_printf
+
+static void ioWrite8(int, const WindowByte &value) { itu_timer = value; }
 
 #define uint8_t WindowByte
 class C64_Subsys
@@ -294,6 +332,7 @@ public:
 #include "dma_load_raw_buffer.inc"
 #undef uint8_t
 #undef vTaskDelay
+#undef printf
 
 static C64 machine;
 static C64_Subsys subsys;
@@ -311,16 +350,35 @@ static void begin(const char *name)
     set_reply(c_data_text, c_status_text, true);
     machine_stopped = false;
     stops = resumes = live_bytes = stolen_with_reply = 0;
+    waits = sleeps = reports = badly_paced = locks = frozen_copies = 0;
+    machine.isFrozen = false;
+    itu_timer = 0x37;
 }
 
-static void read_memory(int length)
+// The read itself, and what has to hold after any of them.
+static void call_read(int length, bool stop_cpu)
 {
     memset((void *)result, 0, sizeof(result));
-    CHECK(subsys.dma_load_raw_buffer(0x0400, result, length, 1, false) == length);
-    CHECK(!memcmp(result, window + 0x0400, length));
-    CHECK(!machine_stopped);
+    CHECK(subsys.dma_load_raw_buffer(0x0400, result, length, 1, stop_cpu) == length);
+    CHECK_MSG(!memcmp(result, window + 0x0400, length), "the data is not one copy of the memory");
     CHECK(stops == resumes);
     CHECK(suspended == 0);
+    CHECK_MSG(locks == 0, "the ownership lock is still held");
+    CHECK_MSG(itu_timer == 0x37, "the ITU timer was not put back");
+    CHECK_MSG(badly_paced == 0, "bytes were taken without a pause between them");
+}
+
+// A default (live) read of a machine that runs.
+static void read_memory(int length)
+{
+    call_read(length, false);
+    CHECK(!machine_stopped);
+    // A pause after every live byte but the last of the range, a sleep every 2048, and a
+    // line on the console when the read had to stop the machine.
+    int paused = (stops == 0) ? length - 1 : live_bytes;
+    CHECK(waits == paused);
+    CHECK(sleeps == paused / 2048);
+    CHECK(reports == (stops ? 1 : 0));
     CHECK_MSG(stolen_with_reply == 0,
               "a byte of the running C64 was read through the window (a stolen cycle) "
               "while the command interface had a reply pending");
@@ -344,9 +402,31 @@ static void expect_reply(const char *data, const char *status)
     CHECK_MSG(!strcmp(got, status), "the C64 program lost bytes of the status");
 }
 
+static void test_stopped_and_frozen(void)
+{
+    begin("machine already stopped");
+    machine_stopped = true;
+    call_read(256, false);
+    CHECK(machine_stopped && stops == 0);
+    CHECK(waits == 0 && live_bytes == 0);
+
+    begin("machine frozen");
+    machine.isFrozen = true; // and not reported as stopped: the freeze alone decides
+    call_read(256, false);
+    CHECK(frozen_copies == 1);
+    CHECK(waits == 0 && live_bytes == 0);
+
+    begin("mode=stop");
+    call_read(256, true);
+    CHECK(stops == 1 && waits == 0 && live_bytes == 0 && reports == 0);
+}
+
 static void test_no_reply_is_live(void)
 {
     begin("no reply pending");
+    read_memory(8192);
+    CHECK(stops == 0 && live_bytes == 8192 && sleeps == 3);
+    begin("no reply pending, 4 KB");
     read_memory(4096);
     CHECK(stops == 0);
     CHECK(live_bytes == 4096);
@@ -445,6 +525,7 @@ int main()
     command_targets[7] = &reply_target;
     subsys.c64 = &machine;
 
+    test_stopped_and_frozen();
     test_no_reply_is_live();
     test_command_busy_is_live();
     test_reply_accepted_is_live();

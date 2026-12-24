@@ -2329,7 +2329,9 @@ paths:
       description: |2-
         Performs a DMA read on the cartridge bus and returns the bytes as a binary attachment. The read may not pass $FFFF.
 
-        What comes back for an address that a ROM or an I/O register also occupies depends on the bank configuration at the moment of the read, so a read at $E000 returns the KERNAL or the RAM underneath it depending on the processor port. Pause the machine first if the values have to be consistent with each other. On the U64, U64-II and C64U a running machine is read without stopping the processor, so the bytes are not a snapshot, and a 4 KB read takes about 150 ms instead of about 16 ms. A multi-byte value (a pointer, a counter) can be read mid-update, because the bytes are read about 35 us apart. While the command interface holds a reply that the C64 has not accepted, the processor is stopped for the read instead.
+        What comes back for an address that a ROM or an I/O register also occupies depends on the bank configuration at the moment of the read, so a read at $E000 returns the KERNAL or the RAM underneath it depending on the processor port. Pause the machine first if the values have to be consistent with each other. On the U64, U64-II and C64U a running machine is read without stopping the processor, so the bytes are not a snapshot, and a 4 KB read takes about 150 ms instead of about 16 ms. A multi-byte value (a pointer, a counter) can be read mid-update, because the bytes are read about 35 us apart.
+
+        While a UCI reply is waiting to be accepted, the read stops the processor as mode=stop does, until the program accepts it, or the C64 is reset; this has the same IEC risk as mode=stop. Only the UCI reply registers are protected this way: other registers that change when read (interrupt and status flags, auto-incrementing data ports) can still be affected by a live read.
 
         mode=stop stops the processor for one copy, which is much faster for large reads on those machines but can break an IEC transfer or a print job in progress. The other products stop the processor in either mode.
       operationId: readMemory
