@@ -10,6 +10,7 @@ that both versions pass measures nothing.
 """
 
 import contextlib
+import hashlib
 import json
 import math
 import random
@@ -18,7 +19,6 @@ import struct
 import sys
 import time
 import zlib
-import warnings
 from pathlib import Path
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
@@ -27,6 +27,7 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 import screenshot_decode as shot  # noqa: E402
+import stream_encoder as se  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_load as wl  # noqa: E402
@@ -38,42 +39,39 @@ NAME = "stream_receiver_test"
 # ----------------------------------------------------------- reference side --
 
 
-def packbits_encode(raw: bytes) -> bytes:
-    """A TIFF PackBits encoder, written from the format and not from the decoder.
+VECTORS = Path(__file__).with_name("stream_vectors.txt")
 
-    Runs of two or more equal bytes become a run, up to 128 long; everything else
-    is a literal of up to 128 bytes.
-    """
-    out = bytearray()
-    index = 0
-    size = len(raw)
-    while index < size:
-        run = 1
-        while index + run < size and raw[index + run] == raw[index] and run < 128:
-            run += 1
-        if run >= 2:
-            out.append((257 - run) & 0xFF)
-            out.append(raw[index])
-            index += run
+
+def vectors(kind: str) -> dict:
+    """The vectors of one kind by name: the fields of the heading and, for a picture, its code, or for
+    sound, its packets."""
+    found: dict[str, tuple[list[str], list[bytes]]] = {}
+    current = None
+    for line in VECTORS.read_text().splitlines():
+        words = line.split()
+        if not words or words[0] == "#":
             continue
-        end = index + 1
-        while end < size and end - index < 128 and not (end + 1 < size and raw[end] == raw[end + 1]):
-            end += 1
-        out.append(end - index - 1)
-        out += raw[index:end]
-        index = end
-    return bytes(out)
+        if words[0] in ("picture", "sound"):
+            current = found.setdefault(words[1], (words[2:], [])) if words[0] == kind else None
+        elif current is not None:
+            current[1].append(bytes.fromhex(line))
+    return {name: (fields, lines if kind == "sound" else b"".join(lines))
+            for name, (fields, lines) in found.items()}
 
 
-def video_datagram(number, frame, first_line, last, pixels, encoding=sr.ENCODING_PACKBITS):
-    lines = len(pixels) // sr.BYTES_PER_LINE
-    body = packbits_encode(pixels) if encoding == sr.ENCODING_PACKBITS else pixels
-    line_field = first_line | (0x8000 if last else 0)
-    return struct.pack("<HHHHBBH", number, frame, line_field, 384, lines, 4, encoding) + body
+def wired_datagrams(frame, pixels, first_number):
+    """An uncoded picture as the wired stream sends it: packed pixels, four lines a packet."""
+    height = len(pixels) // sr.BYTES_PER_LINE
+    packets = []
+    for line in range(0, height, 4):
+        field = line | (0x8000 if line + 4 == height else 0)
+        packets.append(struct.pack("<HHHHBBH", (first_number + len(packets)) & 0xFFFF, frame, field, 384, 4, 4, 0)
+                       + pixels[line * sr.BYTES_PER_LINE:(line + 4) * sr.BYTES_PER_LINE])
+    return packets
 
 
 def picture(height, seed=1):
-    """A frame of runs of different lengths, so that coding does something."""
+    """A frame of runs of different lengths."""
     rng = random.Random(seed)
     out = bytearray()
     while len(out) < height * sr.BYTES_PER_LINE:
@@ -81,15 +79,8 @@ def picture(height, seed=1):
     return bytes(out[:height * sr.BYTES_PER_LINE])
 
 
-def frame_datagrams(frame, pixels, first_number, lines_per_packet, encoding=sr.ENCODING_PACKBITS):
-    height = len(pixels) // sr.BYTES_PER_LINE
-    packets = []
-    for line in range(0, height, lines_per_packet):
-        count = min(lines_per_packet, height - line)
-        chunk = pixels[line * sr.BYTES_PER_LINE:(line + count) * sr.BYTES_PER_LINE]
-        packets.append(video_datagram((first_number + len(packets)) & 0xFFFF, frame, line,
-                                      line + count == height, chunk, encoding))
-    return packets
+# Code that no test decodes: the receiver keeps it as it arrives.
+ANY_CODE = bytes(range(200))
 
 
 def palette_datagram(generation, colours):
@@ -97,10 +88,10 @@ def palette_datagram(generation, colours):
     return struct.pack("<HHH", generation, 0, 239) + sr.PALETTE_FORMAT + rgb
 
 
-def wifi_audio(number, samples, mulaw=False, half=True):
-    fmt = (sr.AUDIO_FORMAT_MULAW if mulaw else 0) | (sr.AUDIO_FORMAT_HALF_RATE if half else 0)
-    body = bytes(samples) if mulaw else struct.pack("<192h", *samples)
-    return struct.pack("<HBB", number, fmt, 0) + body
+def silent_block(number, half=True):
+    """The one packet of a block of silence."""
+    packet, = se.encode_sound([(0, 0)] * se.SOUND_PAIRS, half=half)
+    return struct.pack("<H", number) + packet[2:]
 
 
 @contextlib.contextmanager
@@ -128,241 +119,165 @@ def must_fail(label, thunk):
     raise Failure(f"{label}: the property passed on a defective implementation")
 
 
-# ----------------------------------------------------------------- PackBits --
-
-EDGE_CASES = {
-    "empty": b"",
-    "one byte": b"\x07",
-    "two equal bytes": b"\x05\x05",
-    "128 distinct bytes (one full literal)": bytes(range(128)),
-    "129 distinct bytes (literal split)": bytes(range(129)),
-    "256 distinct bytes": bytes(range(256)),
-    "run of 128": b"\xaa" * 128,
-    "run of 129 (run split)": b"\xaa" * 129,
-    "run of 130": b"\xaa" * 130,
-    "run of 257": b"\xaa" * 257,
-    "pair inside a literal": b"\x01\x02\x03\x03\x04\x05",
-    "literal then run then literal": bytes(range(10)) + b"\xee" * 9 + bytes(range(50, 60)),
-    "run at the end": bytes(range(5)) + b"\x00" * 200,
-    "alternating, no runs": bytes([0x01, 0x10] * 100),
-}
+# ------------------------------------------------------------ test vectors --
 
 
-def prop_round_trip(decode):
-    for label, raw in EDGE_CASES.items():
-        coded = packbits_encode(raw)
-        got = decode(coded, len(raw))
-        expect(got == raw, f"{label}: {len(raw)} bytes came back as {len(got)} different bytes")
-    rng = random.Random(7)
-    for _ in range(200):
-        raw = bytes(rng.choice((0, 0, 0, 1, 2, 255)) for _ in range(rng.randrange(0, 600)))
-        expect(decode(packbits_encode(raw), len(raw)) == raw, "random data did not round trip")
+def pairs_digest(pairs) -> str:
+    return hashlib.sha256(b"".join(struct.pack("<hh", left, right) for left, right in pairs)).hexdigest()
 
 
-def decode_run_one_short(data, expected=None):
-    """Defect: a run of 1-n bytes decoded as -n."""
-    out = bytearray()
-    i = 0
-    while i < len(data):
-        c = data[i]
-        i += 1
-        if c < 128:
-            out += data[i:i + c + 1]
-            i += c + 1
-        else:
-            out += data[i:i + 1] * (256 - c)
-            i += 1
-    return bytes(out)
+def prop_picture_vectors():
+    for name, (fields, code) in vectors("picture").items():
+        expect(len(code) == int(fields[0]), f"{name}: the vector holds {len(code)} bytes, not {fields[0]}")
+        pixels, right = sr.decode_picture(code)
+        expect(hashlib.sha256(pixels).hexdigest() == fields[1] and right == sr.PAL_LINES,
+               f"{name}: the decoded picture differs, {right} lines right")
+        expect(pixels == se.PICTURES[name](), f"{name}: the pixels differ from the source")
+        expect(se.encode_picture(pixels) == code, f"{name}: the encoder of the tests gives other code")
 
 
-def decode_literal_one_short(data, expected=None):
-    """Defect: a literal of n+1 bytes decoded as n."""
-    out = bytearray()
-    i = 0
-    while i < len(data):
-        c = data[i]
-        i += 1
-        if c < 128:
-            out += data[i:i + c]
-            i += c + 1
-        else:
-            out += data[i:i + 1] * (257 - c)
-            i += 1
-    return bytes(out)
+def prop_sound_vectors():
+    for name, (fields, packets) in vectors("sound").items():
+        source, mode, half = se.SOUNDS[name]
+        expect(fields[0] == mode and int(fields[1]) == (24000 if half else 48000), f"{name}: heading {fields}")
+        pairs = []
+        for packet in packets:
+            pairs += sr.decode_sound(packet)[1]
+        expect(pairs_digest(pairs) == fields[2], f"{name}: the decoded pairs differ")
+        expect(se.encode_sound(source(), mode, half=half) == packets,
+               f"{name}: the encoder of the tests gives other packets")
 
 
-def case_packbits_round_trip():
-    prop_round_trip(sr.packbits_decode)
-    must_fail("a run one byte short", lambda: prop_round_trip(decode_run_one_short))
-    must_fail("a literal one byte short", lambda: prop_round_trip(decode_literal_one_short))
-    detail(f"{len(EDGE_CASES)} edge cases and 200 random sequences")
+def case_picture_vectors():
+    expect(set(vectors("picture")) == set(se.PICTURES) and len(se.PICTURES) == 3, "three pictures")
+    prop_picture_vectors()
+    wrong = list(sr.START_PERCENT)
+    wrong[1] = wrong[1] + 8    # above and left are colour 0, the first bit of the pixel
+    with patched(sr, "START_PERCENT", wrong):
+        must_fail("one start percentage wrong", prop_picture_vectors)
 
 
-def expect_rejected(label, data, expected=None):
-    try:
-        sr.packbits_decode(data, expected)
-    except sr.StreamFormatError:
-        return
-    raise Failure(f"{label}: accepted {data.hex()}")
-
-
-def case_packbits_rejects_damage():
-    expect_rejected("count -128", b"\x80\x00")
-    expect_rejected("literal past the end", b"\x05abc")
-    expect_rejected("run without its byte", b"\xff")
-    expect_rejected("more than expected", b"\xfeA", 1)
-    expect_rejected("fewer than expected", b"\x00A", 2)
-    expect(sr.packbits_decode(b"\x81A") == b"A" * 128, "count -127 is a run of 128")
-    expect(sr.packbits_decode(b"\xffA") == b"AA", "count -1 is a run of 2")
-    expect(sr.packbits_decode(b"\x00A") == b"A", "count 0 is a literal of 1")
-    expect(sr.packbits_decode(b"\x7f" + bytes(128)) == bytes(128), "count 127 is a literal of 128")
-
-
-def case_no_run_frame_growth():
-    # A frame with no run at all is the worst case of the coder: one count byte per 128 bytes, 0.78%.
-    pixels = bytes([0x01, 0x10] * (sr.PAL_LINES * sr.BYTES_PER_LINE // 2))
-    receiver = sr.VideoReceiver()
-    coded = 0
-    for index, packet in enumerate(frame_datagrams(0, pixels, 0, 14)):
-        coded += len(packet) - sr.VIDEO_HEADER_BYTES
-        receiver.feed(packet, index * 0.001)
-    growth = coded / len(pixels) - 1
-    stats = receiver.snapshot()
-    expect(stats.frames_complete == 1 and stats.malformed == 0, f"no-run frame: {stats}")
-    expect(0.0077 < growth < 0.0080, f"no-run frame grew by {growth:.4%}, expected about 0.8%")
-    expect(receiver.frames()[0].packed == pixels, "no-run frame came back different")
-    detail(f"{len(pixels)} bytes coded to {coded}, growth {growth:.3%}")
-
-
-# ------------------------------------------------------------------ mu-law --
-
-MULAW_POINTS = {0x00: -32124, 0x01: -31100, 0x0F: -16764, 0x10: -15996, 0x7E: -8, 0x7F: 0,
-                0x80: 32124, 0x81: 31100, 0xFE: 8, 0xFF: 0, 0xF0: 120, 0xEF: 132}
-
-
-def prop_mulaw(decode_byte):
-    for byte, expected in MULAW_POINTS.items():
-        expect(decode_byte(byte) == expected,
-               f"mu-law {byte:#04x} decodes to {decode_byte(byte)}, expected {expected}")
-    for byte in range(128):  # the two halves mirror each other
-        expect(decode_byte(byte) == -decode_byte(byte | 0x80),
-               f"mu-law {byte:#04x} and {byte | 0x80:#04x} are not mirror images")
-    expect(len({decode_byte(b) for b in range(256)}) == 255, "mu-law has 255 distinct values")
-
-
-def case_mulaw():
-    prop_mulaw(sr.mulaw_decode_byte)
-    must_fail("sign inverted", lambda: prop_mulaw(lambda b: -sr.mulaw_decode_byte(b)))
-    must_fail("byte not complemented",
-              lambda: prop_mulaw(lambda b: sr.mulaw_decode_byte(~b & 0xFF)))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        try:
-            import audioop  # noqa: PLC0415 - removed in Python 3.13, so it is optional
-        except ImportError:
-            audioop = None
-    if audioop is not None:
-        for byte in range(256):
-            reference = struct.unpack("<h", audioop.ulaw2lin(bytes([byte]), 2))[0]
-            # audioop works on 14 bit values scaled to 16, so it can differ by 4.
-            expect(abs(sr.MULAW_TABLE[byte] - reference) <= 4,
-                   f"mu-law {byte:#04x} is {sr.MULAW_TABLE[byte]}, audioop says {reference}")
-        detail("also compared with audioop.ulaw2lin on all 256 bytes")
-    else:
-        detail("audioop is not available; the table points above are the reference")
+def case_sound_vectors():
+    expect({"stereo", "mono", "divided"} <= set(vectors("sound")), "a stereo, a mono and a divided block")
+    divided = vectors("sound")["divided"][1]
+    expect(len(divided) == 2 and divided[0][:2] == divided[1][:2] and divided[0][3] == 0 and divided[1][3] > 0,
+           "the divided block is not two packets with one number")
+    prop_sound_vectors()
+    with patched(sr, "SOUND_FULL", sr.SOUND_FULL + 1):
+        must_fail("a packet that ends one byte later", prop_sound_vectors)
 
 
 # ------------------------------------------------------------------- video --
 
 
 def case_video_frames_and_lines():
+    dot = se.picture_dot()
+    code = vectors("picture")["dot"][1]
     for height in sr.HEIGHTS:
+        receiver = sr.VideoReceiver()
+
+        def refuse(*_args):
+            raise AssertionError("a picture was decoded while packets arrived")
+
+        with patched(sr, "decode_picture", refuse):
+            for packet in se.picture_packets(code, 3, 0, height):
+                receiver.feed(packet, 0.0, "192.0.2.1")
+        stats = receiver.snapshot()
+        expect(stats.frames_complete == 1 and stats.malformed == 0 and stats.heights == {height: 1},
+               f"{height} lines: {stats}")
+        frame = receiver.frames()[0]
+        expect(frame.indices == dot[:height * 384], f"{height} lines: the picture differs")
+        expect(frame.packed == sr.pack_indices(dot[:height * 384]), "packed pixels differ from the colours")
+        expect(bytes(receiver.canvas[:height * 192]) == frame.packed, "the canvas does not show the frame")
         pixels = picture(height, height)
-        for encoding, per_packet in ((sr.ENCODING_PACKBITS, 17), (sr.ENCODING_PACKBITS, 255),
-                                     (sr.ENCODING_RAW, 4)):
-            receiver = sr.VideoReceiver()
-            for index, packet in enumerate(frame_datagrams(3, pixels, 0, per_packet, encoding)):
-                receiver.feed(packet, 0.001 * index, "192.0.2.1")
-            stats = receiver.snapshot()
-            expect(stats.frames_complete == 1 and stats.malformed == 0,
-                   f"{height} lines, encoding {encoding}, {per_packet} per packet: {stats}")
-            expect(receiver.frames()[0].packed == pixels,
-                   f"{height} lines, encoding {encoding}: picture differs")
-            expect(stats.heights == {height: 1} and stats.senders == {"192.0.2.1"}, "height or sender")
-    pixels = picture(sr.PAL_LINES, 5)
-    wired = frame_datagrams(1, pixels, 0, 4, sr.ENCODING_RAW)
-    expect(len(wired[0]) == 780 and len(wired) == 68, "a wired PAL frame is 68 packets of 780 bytes")
-    detail("PAL and NTSC, coded in 17 and 255 line packets, uncoded in 4 line packets")
+        wired = sr.VideoReceiver()
+        packets = wired_datagrams(1, pixels, 0)
+        for packet in packets:
+            wired.feed(packet, 0.0)
+        expect(wired.frames()[0].packed == pixels and wired.snapshot().heights == {height: 1},
+               f"{height} lines: the wired picture differs")
+    expect(len(packets[0]) == 780 and len(wired_datagrams(1, picture(272), 0)) == 68,
+           "a wired PAL frame is 68 packets of 780 bytes")
 
 
-def prop_lost_packet(receiver_class):
-    pixels = picture(sr.PAL_LINES, 11)
-    other = picture(sr.PAL_LINES, 12)
-    receiver = receiver_class()
-    now = 0.0
+def case_pictures_decode_after_the_recording():
+    receiver = sr.VideoReceiver(keep_frames=8)
     number = 0
-    for packet in frame_datagrams(1, pixels, 0, 17):
-        receiver.feed(packet, now)
-        now += 0.001
-        number += 1
-    lost = 6
-    second = frame_datagrams(2, other, number, 17)
-    for index, packet in enumerate(second):
-        if index != lost:
-            receiver.feed(packet, now)
-            now += 0.001
-    stats = receiver.snapshot()
-    expect(stats.frames_complete == 1, f"a frame with a missing packet completed: {stats.frames_complete}")
-    expect(stats.sequence.missing == 1 and stats.sequence.gap_events == 1,
-           f"gap not counted: {stats.sequence}")
-    first_lost = lost * 17
-    for line in range(sr.PAL_LINES):
-        got = bytes(receiver.canvas[line * 192:(line + 1) * 192])
-        source = pixels if first_lost <= line < first_lost + 17 else other
-        expect(got == source[line * 192:(line + 1) * 192],
-               f"line {line} of the picture shows the wrong content")
-    # The next frame completes and retires the part-assembled one.
-    for packet in frame_datagrams(3, pixels, number + 16, 17):
-        receiver.feed(packet, now)
-        now += 0.001
-    stats = receiver.snapshot()
-    expect(stats.frames_complete == 2 and stats.frames_partial == 1 and stats.lines_lost == 17,
-           f"after the next frame: complete {stats.frames_complete}, partial "
-           f"{stats.frames_partial}, lines lost {stats.lines_lost}")
+    for frame, name in enumerate(("dot", "bars", "dot", "letters")):
+        for packet in se.picture_packets(vectors("picture")[name][1], frame, number):
+            receiver.feed(packet, 0.0)
+            number += 1
+    frames = receiver.frames()
+    sr.decode_frames(frames, processes=2)
+    with patched(sr, "decode_picture", None):
+        expect([f.indices for f in frames] == [se.PICTURES[n]() for n in ("dot", "bars", "dot", "letters")],
+               "the pictures of the processes differ")
 
 
-def case_video_lost_packet():
-    prop_lost_packet(sr.VideoReceiver)
+NOISE_SEED = 5
+
+
+def noise_picture():
+    rng = random.Random(NOISE_SEED)
+    return bytes(rng.randrange(16) for _ in range(384 * 272))
+
+
+def case_video_lost_packets():
+    source = noise_picture()
+    code = se.encode_picture(source)
+    packets = se.picture_packets(code, 2, 100)
+    expect(len(code) > 0x7FFF and len(packets) > 30, f"random pixels: {len(code)} bytes, too few to test with")
+    dot = vectors("picture")["dot"][1]
+    for label, lost in (("the first", 0), ("a middle", 11), ("the last", len(packets) - 1)):
+        receiver = sr.VideoReceiver()
+        first = se.picture_packets(dot, 1, 99)
+        for packet in first:
+            receiver.feed(packet, 0.0)
+        for index, packet in enumerate(packets):
+            if index != lost:
+                receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect(stats.frames_complete == 1 and stats.malformed == 0, f"{label} packet lost: {stats}")
+        expect(receiver.ends_open() == (label == "the last"), f"{label} packet lost: open end")
+        # The lines decoded from the bytes before the gap are right, and the canvas keeps the rest.
+        partial = receiver.partial_frame()
+        right = partial.right_lines()
+        expected_right = {0: 0, 11: 272 * 11 * 1440 // len(code) - 2}.get(lost, 250)
+        expect(right >= max(0, expected_right) and (lost or right == 0), f"{label}: {right} lines right")
+        canvas = sr.unpack_indices(bytes(receiver.canvas))
+        expect(canvas[:right * 384] == source[:right * 384], f"{label}: a line before the gap is wrong")
+        expect(canvas[right * 384:] == se.picture_dot()[right * 384:], f"{label}: a line after the gap changed")
+        for packet in se.picture_packets(dot, 3, 100 + len(packets)):
+            receiver.feed(packet, 0.0)
+        stats = receiver.snapshot()
+        expect(stats.frames_complete == 2 and stats.frames_partial == 1, f"{label}: {stats.frames_partial} partial")
+        expect(stats.sequence.missing == 1, f"{label}: {stats.sequence}")
+        detail(f"{label} of {len(packets)} packets lost: {right} lines right")
     mutant = property(lambda self: self.height is not None)
     with patched(sr.Frame, "complete", mutant):
-        must_fail("a frame counted whole without its lines", lambda: prop_lost_packet(sr.VideoReceiver))
-    detail("only the 17 lines of the lost packet kept old content; the frame was not complete")
+        receiver = sr.VideoReceiver()
+        for packet in packets[:11] + packets[12:]:
+            receiver.feed(packet, 0.0)
+        must_fail("a frame counted whole with a packet missing",
+                  lambda: expect(receiver.snapshot().frames_complete == 0, "the frame completed"))
 
 
-def case_video_lost_last_packet():
+def case_video_early_end():
     receiver = sr.VideoReceiver()
-    pixels = picture(sr.NTSC_LINES, 21)
-    packets = frame_datagrams(10, pixels, 0, 17)
-    for index, packet in enumerate(packets[:-1]):
-        receiver.feed(packet, 0.001 * index)
-    expect(receiver.snapshot().frames_complete == 0, "a frame without its last packet completed")
-    for index, packet in enumerate(frame_datagrams(11, pixels, len(packets), 17)):
-        receiver.feed(packet, 1.0 + 0.001 * index)
+    for frame, height in ((1, 272), (2, 200), (3, 0), (4, 240)):
+        for packet in se.picture_packets(ANY_CODE, frame, frame, height):
+            receiver.feed(packet, 0.0)
     stats = receiver.snapshot()
-    expect(stats.frames_complete == 1 and stats.frames_partial == 1, f"{stats.frames_complete} complete, "
-                                                                   f"{stats.frames_partial} partial")
-    expect(stats.lines_lost == 0, "a frame whose end is unknown has no lines counted as lost")
+    expect(stats.frames_ended_early == 2 and stats.frames_complete == 2 and stats.malformed == 0
+           and stats.frames_partial == 0 and dict(stats.heights) == {272: 1, 240: 1}, f"{stats}")
 
 
 def case_video_rates():
     def run(step, interval_s, count, start=0):
         receiver = sr.VideoReceiver()
-        number = 0
         for index in range(count):
-            frame = (start + index * step) & 0xFFFF
-            for packet in frame_datagrams(frame, bytes(192 * 240), number, 255):
+            for packet in se.picture_packets(ANY_CODE, start + index * step, index, 240):
                 receiver.feed(packet, index * interval_s)
-                number += 1
         return receiver.snapshot()
 
     every = run(1, 0.02, 50)
@@ -378,81 +293,32 @@ def case_video_rates():
     wrapped = run(1, 0.02, 50, start=0xFFFF - 30)
     expect(abs(wrapped.vic_rate - 50) < 0.01 and wrapped.frames_skipped == 0,
            f"frame numbers across the 16 bit wrap: rate {wrapped.vic_rate:.2f}")
-    detail(f"fps {every.fps:.1f}/{fourth.fps:.1f}, VIC rate {every.vic_rate:.1f}/{fourth.vic_rate:.1f}")
 
 
 def case_video_malformed_is_counted():
     receiver = sr.VideoReceiver()
-    good = frame_datagrams(1, picture(240, 3), 0, 17)
-    header = bytearray(good[0])
-    bad_width = bytes(header[:6]) + struct.pack("<H", 320) + bytes(header[8:])
-    bad_encoding = bytes(header[:10]) + struct.pack("<H", 2) + bytes(header[12:])
-    cut = good[1][:-30]
-    for index, packet in enumerate((bad_width, bad_encoding, cut, b"\x00" * 7, b"")):
+    good, = se.picture_packets(ANY_CODE, 1)
+
+    def changed(at, value):
+        return good[:at] + value + good[at + len(value):]
+
+    full, = se.picture_packets(bytes(1440), 1)
+    bad = (changed(6, struct.pack("<H", 320)), changed(10, struct.pack("<H", 1)), changed(10, struct.pack("<H", 3)),
+           changed(9, b"\x08"), changed(8, b"\x89"), changed(4, struct.pack("<H", 0)), good[:12],
+           full + b"\0", b"\x00" * 7, b"")
+    for index, packet in enumerate(bad):
         receiver.feed(packet, index)
     stats = receiver.snapshot()
-    expect(stats.malformed == 5 and stats.frames_complete == 0 and len(stats.errors) == 5,
-           f"malformed packets: {stats.malformed}, errors {stats.errors}")
-
-
-def end_packet(number, frame, lines_received):
-    """The bare header that closes a frame whose capture ended early."""
-    return struct.pack("<HHHHBBH", number, frame, lines_received | sr.LAST_PACKET_FLAG,
-                       sr.PIXELS_PER_LINE, 0, 4, sr.ENCODING_PACKBITS)
-
-
-PARSE_VIDEO_PACKET = sr.parse_video_packet
-
-
-def parse_without_end_packets(data):
-    """Defect: a packet with no pixels is malformed."""
-    if len(data) <= sr.VIDEO_HEADER_BYTES:
-        raise sr.StreamFormatError("video packet has no pixels")
-    return PARSE_VIDEO_PACKET(data)
-
-
-def prop_end_packets():
-    pixels = picture(sr.PAL_LINES, 21)
-    receiver = sr.VideoReceiver()
-    number = 0
-    for frame in (1, 2, 3, 4):
-        packets = frame_datagrams(frame, pixels, number, 17)
-        if frame == 2:   # five packets, 85 lines, then the capture ends
-            packets = [*packets[:5], end_packet(number + 5, frame, 85)]
-        elif frame == 3:  # the capture ends before the first line
-            packets = [end_packet(number, frame, 0)]
-        for packet in packets:
-            receiver.feed(packet, 0.001 * number)
-            number += 1
-    stats = receiver.snapshot()
-    expect(stats.frames_ended_early == 2 and stats.malformed == 0,
-           f"ended early {stats.frames_ended_early}, malformed {stats.malformed}: {stats.errors}")
-    expect(stats.frames_complete == 2 and stats.frames_partial == 0 and dict(stats.heights) == {sr.PAL_LINES: 2},
-           f"complete {stats.frames_complete}, partial {stats.frames_partial}, heights {dict(stats.heights)}")
-    expect(stats.sequence.missing == 0 and stats.frames_skipped == 0,
-           f"missing packets {stats.sequence.missing}, frames skipped {stats.frames_skipped}")
-
-
-def case_video_end_packet():
-    prop_end_packets()
-    with patched(sr, "parse_video_packet", parse_without_end_packets):
-        must_fail("end packets read as malformed", prop_end_packets)
-    receiver = sr.VideoReceiver()
-    good = end_packet(0, 1, 5)
-    no_flag = good[:4] + struct.pack("<H", 5) + good[6:]
-    for packet in (no_flag, good + b"\x00", good[:11]):  # no flag, a byte too many, 11 bytes
-        receiver.feed(packet, 0.0)
-    stats = receiver.snapshot()
-    expect(stats.malformed == 3 and stats.frames_ended_early == 0,
-           f"damaged end packets: malformed {stats.malformed}, ended early {stats.frames_ended_early}")
+    expect(stats.malformed == len(bad) and stats.frames_complete == 0,
+           f"malformed packets: {stats.malformed} of {len(bad)}, errors {stats.errors}")
 
 
 def case_late_ended_frame():
     receiver = sr.VideoReceiver()
-    pixels = picture(sr.PAL_LINES, 21)
-    receiver.feed(end_packet(0, 1, 0), 0.0)
-    receiver.feed(frame_datagrams(1, pixels, 1, 17)[0], 0.01)
-    for packet in frame_datagrams(2, pixels, 2, 17):
+    for packet in se.picture_packets(ANY_CODE, 1, 0, 0):
+        receiver.feed(packet, 0.0)
+    receiver.feed(se.picture_packets(bytes(2000), 1, 1)[0], 0.01)
+    for packet in se.picture_packets(ANY_CODE, 2, 2):
         receiver.feed(packet, 0.02)
     stats = receiver.snapshot()
     expect(stats.frames_ended_early == 1 and stats.frames_partial == 0 and stats.frames_complete == 1,
@@ -461,56 +327,30 @@ def case_late_ended_frame():
 
 def case_late_retired_frame():
     receiver = sr.VideoReceiver()
-    pixels = picture(sr.PAL_LINES, 21)
-    first = frame_datagrams(1, pixels, 1, 17)
+    first = se.picture_packets(bytes(4000), 1, 0)
     for packet in first[:-1]:
         receiver.feed(packet, 0.0)
-    for packet in frame_datagrams(2, pixels, len(first) + 1, 17):
+    for packet in se.picture_packets(ANY_CODE, 2, 3):
         receiver.feed(packet, 0.02)
     receiver.feed(first[-1], 0.03)
     # A reopened frame 1 would be retired a second time by the next complete frame.
-    for packet in frame_datagrams(3, pixels, 2 * len(first) + 1, 17):
+    for packet in se.picture_packets(ANY_CODE, 3, 4):
         receiver.feed(packet, 0.04)
     stats = receiver.snapshot()
     expect(stats.frames_partial == 1 and stats.frames_complete == 2,
            f"late packet of a partial frame: partial {stats.frames_partial}, complete {stats.frames_complete}")
 
 
-def last_line_packet_frame():
-    """An NTSC frame whose last packet holds line 239 alone, coded into 48 bytes."""
-    last = bytes(((index * 7 + 1) & 0xFF) for index in range(24) for _ in range(8))
-    body = picture(sr.NTSC_LINES, 4)[:239 * sr.BYTES_PER_LINE]
-    packets = [video_datagram(0, 9, 0, False, body), video_datagram(1, 9, 239, True, last)]
-    expect(len(packets[1]) == sr.PALETTE_PACKET_BYTES and packets[1][4:6] == b"\xef\x80",
-           "the test packet is not 60 bytes with the field 0x80EF")
-    return packets, body + last
-
-
-def is_palette_ignoring_flag(data):
-    """Defect: the flag bit is left out of the first-line field."""
-    return len(data) == sr.PALETTE_PACKET_BYTES and (
-        int.from_bytes(data[4:6], "little") & sr.LINE_MASK) == sr.PALETTE_LINE
-
-
-def prop_last_packet_at_palette_line():
-    packets, pixels = last_line_packet_frame()
+def case_sixty_byte_video_packet():
+    """A coded packet of 60 bytes is a picture, not a palette."""
     receiver = sr.VideoReceiver()
-    for index, packet in enumerate(packets):
-        receiver.feed(packet, 0.001 * index)
-    stats = receiver.snapshot()
-    expect(stats.palette_packets == 0 and stats.malformed == 0 and stats.frames_complete == 1,
-           f"a 60 byte last packet at line 239: palette packets {stats.palette_packets}, "
-           f"malformed {stats.malformed}, complete frames {stats.frames_complete}")
-    expect(receiver.frames()[0].packed == pixels, "the picture with a 60 byte last packet differs")
-
-
-def case_palette_line_last_packet():
-    prop_last_packet_at_palette_line()
-    with patched(sr, "is_palette_datagram", is_palette_ignoring_flag):
-        must_fail("the flag bit ignored", prop_last_packet_at_palette_line)
-    receiver = sr.VideoReceiver()
+    packet, = se.picture_packets(bytes(48), 1)
+    expect(len(packet) == sr.PALETTE_PACKET_BYTES, "the test packet is not 60 bytes")
+    receiver.feed(packet, 0.0)
     receiver.feed(palette_datagram(1, [(i, i, i) for i in range(16)]), 0.0)
-    expect(receiver.snapshot().palette_packets == 1, "a palette packet is no longer one")
+    stats = receiver.snapshot()
+    expect(stats.palette_packets == 1 and stats.frames_complete == 1 and stats.malformed == 0,
+           f"palette packets {stats.palette_packets}, frames {stats.frames_complete}")
 
 
 def case_palette_packets():
@@ -579,8 +419,11 @@ def case_sequence_gaps():
 def case_link_rate():
     sink = sr.AudioReceiver("wifi")
     for number in range(126):
-        sink.feed(wifi_audio(number, [0] * 192), number * 0.008)
-    expect(sr.rate_text(sink.snapshot()) == "125 packets/s, 0.39 Mbit/s", sr.rate_text(sink.snapshot()))
+        sink.feed(silent_block(number), number * 0.008)
+    size = len(silent_block(0))
+    expect(sr.rate_text(sink.snapshot()) == f"125 packets/s, {125 * size * 8 / 1e6:.2f} Mbit/s",
+           sr.rate_text(sink.snapshot()))
+    expect(abs(sink.snapshot().block_rate - 125) < 0.01, "blocks a second")
     expect(sr.link_rate(sr.VideoStats()) == (0.0, 0.0), "a stream without packets has a rate")
 
 
@@ -590,7 +433,7 @@ def case_gap_positions():
         stats.note(number)
     expect(stats.gaps == [(2, 2), (6, 1)] and stats.last == 7, f"gaps {stats.gaps}, last {stats.last}")
     receiver = sr.VideoReceiver()
-    packets = frame_datagrams(3, bytes(range(192)) * 240, 0, 8)
+    packets = se.picture_packets(bytes(14000), 3)
     for packet in packets[:-1]:
         receiver.feed(packet, 0.0)
     expect(receiver.ends_open() and not receiver.snapshot().sequence.missing, "a lost last packet is not seen")
@@ -607,8 +450,8 @@ def case_audio_measurement_edges():
     receiver = sr.AudioReceiver()
     started = receiver.begin_measurement()
     expect(receiver.snapshot(started + 2).max_interarrival_s == 2, "silent phase wait")
-    receiver.feed(wifi_audio(0, [0] * 192), started + 0.5)
-    receiver.feed(wifi_audio(1, [0] * 192), started + 0.6)
+    receiver.feed(silent_block(0), started + 0.5)
+    receiver.feed(silent_block(1), started + 0.6)
     stats = receiver.snapshot(started + 0.7)
     expect(abs(stats.max_interarrival_s - 0.5) < 1e-6, "initial silence")
     stats = receiver.snapshot(started + 1.6)
@@ -636,40 +479,92 @@ def case_wifi_probe_errors():
                 raise Failure(f"HTTP {code} {reason}: unexpected success")
 
 
-def case_audio_wifi():
-    rng = random.Random(3)
-    for half in (True, False):
-        for mulaw in (False, True):
-            receiver = sr.AudioReceiver("wifi", keep_samples=1000)
-            samples = [rng.randrange(256) for _ in range(192)] if mulaw \
-                else [rng.randrange(-30000, 30000) for _ in range(192)]
-            now = 0.0
-            for number in (0, 1, 2, 4, 5):  # packet 3 is lost
-                receiver.feed(wifi_audio(number, samples, mulaw, half), now, "192.0.2.9")
-                now += 0.008 if number != 2 else 0.016
-            stats = receiver.snapshot()
-            expect(stats.malformed == 0 and stats.sequence.missing == 1 and stats.sequence.gap_events == 1
-                   and stats.sequence.first == 0, f"half {half} mulaw {mulaw}: {stats}")
-            expect(receiver.rate_hz == (24000 if half else 48000) and receiver.mulaw == mulaw, "format")
-            expected = sr.mulaw_decode(bytes(samples)) if mulaw else samples
-            expect(list(receiver.samples[:192]) == expected, f"half {half} mulaw {mulaw}: samples differ")
-            expect(abs(stats.max_interarrival_s - 0.016) < 1e-9 and stats.late_packets == 0,
-                   f"inter-arrival {stats.max_interarrival_s}")
-    late = sr.AudioReceiver("wifi", late_after_s=0.05)
-    late.feed(wifi_audio(0, [0] * 192), 0.0)
-    late.feed(wifi_audio(1, [0] * 192), 0.2)
-    expect(late.snapshot().late_packets == 1 and late.pop_window_gap() == 0.2
-           and late.pop_window_gap() == 0.0, "late arrival or window gap")
+def feed_all(receiver, packets, spacing=0.008):
+    for index, packet in enumerate(packets):
+        receiver.feed(packet, index * spacing, "192.0.2.9")
+    return receiver.snapshot()
+
+
+def interleaved(pairs):
+    return [value for pair in pairs for value in pair]
+
+
+def case_audio_wifi_modes():
+    """Mono and stereo blocks in turn: the samples stay pairs, and a mono block is on both sides."""
+    stereo = se.sound_stereo()[:384]
+    near = se.sound_mono()[:384]
+    for half in (False, True):
+        # The filter of 24 kHz carries a few pairs over into the next block, so each kind lasts two blocks.
+        source = (stereo * 2 + [(left, left) for left, _ in near] * 2 if half else stereo + near) * 2
+        packets = se.encode_sound(source, half=half)
+        pairs = se.half_rate(source) if half else source
+        size = 192 if half else 384
+        expected, monos = [], 0
+        for at in range(0, len(pairs), size):
+            block = pairs[at:at + size]
+            if all(abs(r - left) <= 4 for left, r in block):
+                block = [((left + r) >> 1,) * 2 for left, r in block]
+                monos += 1
+            expected += block
+        receiver = sr.AudioReceiver("wifi", keep_samples=len(expected))
+        stats = feed_all(receiver, packets)
+        expect(stats.malformed == 0 and stats.sequence.missing == 0, f"half {half}: {stats}")
+        expect(monos > 0 and stats.mono_packets == monos, f"half {half}: {stats.mono_packets} mono of {monos}")
+        expect(receiver.rate_hz == (24000 if half else 48000), "rate")
+        expect(list(receiver.samples) == interleaved(expected), f"half {half}: samples differ")
+        expect(list(receiver.mono_samples) == [(left + r) >> 1 for left, r in expected], "mono samples")
+
+
+def case_audio_wifi_divided_and_lost():
+    loud = se.sound_divided() * 4
+    quiet = se.sound_stereo()[:384]
+    source = quiet + loud[:384] + quiet
+    packets = se.encode_sound(source, "stereo")
+    expect(len(packets) == 4 and packets[1][:2] == packets[2][:2], "the second block is not divided")
+    cut = 2 * packets[2][3]
+    for label, lost, gap, missing in (("the first half of a divided block", 1, (384, 384 + cut), 1),
+                                      ("its second half", 2, (384 + cut, 768), 1),
+                                      ("a whole block", 0, (0, 0), 0),
+                                      ("the block after the first", 3, (0, 0), 0)):
+        receiver = sr.AudioReceiver("wifi", keep_samples=len(source))
+        stats = feed_all(receiver, packets[:lost] + packets[lost + 1:])
+        if lost in (0, 3):
+            continue
+        expected = list(source)
+        expected[gap[0]:gap[1]] = [(0, 0)] * (gap[1] - gap[0])
+        expect(stats.malformed == 0 and stats.sequence.missing == missing and stats.sequence.reordered == 0,
+               f"{label} lost: {stats.sequence}")
+        expect(list(receiver.samples) == interleaved(expected), f"{label} lost: the gap is not in its place")
+    # A whole block, both packets of the divided one.
+    receiver = sr.AudioReceiver("wifi", keep_samples=len(source))
+    stats = feed_all(receiver, [packets[0], packets[3]])
+    expect(stats.sequence.missing == 1 and stats.sequence.gap_events == 1, f"a whole block lost: {stats.sequence}")
+    expect(list(receiver.samples) == interleaved(quiet + [(0, 0)] * 384 + quiet), "a lost block is not silent")
+    receiver = sr.AudioReceiver("wifi", keep_samples=len(source))
+    stats = feed_all(receiver, packets)
+    expect(stats.sequence.missing == 0 and stats.sequence.received == 3 and stats.datagrams == 4,
+           f"a divided block counts once: {stats.sequence}")
+    expect(list(receiver.samples) == interleaved(source), "the divided block differs")
+
+
+def case_audio_unknown_format():
+    packets = se.encode_sound(se.sound_stereo() * 2, "stereo")
+    unknown = packets[1][:2] + bytes([0x30]) + b"\xff" * 5
+    receiver = sr.AudioReceiver("wifi", keep_samples=10000)
+    stats = feed_all(receiver, [packets[0], unknown, packets[2]])
+    expect(stats.unknown_format == 1 and stats.malformed == 0 and stats.sequence.missing == 0, f"{stats}")
+    expect(list(receiver.samples[768:1536]) == [0] * 768 and len(receiver.samples) == 2304,
+           "a packet of an unknown format is not one block of silence")
 
 
 def case_audio_malformed_and_wired():
     receiver = sr.AudioReceiver("wifi")
-    good = wifi_audio(0, [1] * 192)
-    reserved = bytes([good[0], good[1], 0x02, 0]) + good[4:]
-    nonzero = good[:3] + b"\x01" + good[4:]
-    for packet in (good[:-2], reserved, nonzero, wifi_audio(1, [1] * 192, mulaw=True)[:-1] + b"", b"\x00"):
+    good, = se.encode_sound(se.sound_mono()[:384])
+    bad = (good[:-2], good + b"\0", good[:2] + bytes([good[2] | 2]) + good[3:], good[:3] + b"\xc0" + good[4:],
+           b"\x00", good[:4], bytes(1441))
+    for packet in bad:
         receiver.feed(packet, 0.0)
-    expect(receiver.snapshot().malformed == 5, f"malformed audio: {receiver.snapshot().errors}")
+    expect(receiver.snapshot().malformed == len(bad), f"malformed audio: {receiver.snapshot().errors}")
     wired = sr.AudioReceiver("wired", keep_samples=400)
     packet = struct.pack("<H", 9) + struct.pack("<384h", *range(384))
     wired.feed(packet, 0.0)
@@ -685,16 +580,15 @@ def case_audio_malformed_and_wired():
 def case_udp_receiver():
     video = sr.VideoReceiver()
     audio = sr.AudioReceiver("wifi")
-    pixels = picture(sr.NTSC_LINES, 8)
     with sr.UdpReceiver(video, name="video") as vrx, sr.UdpReceiver(audio, name="audio") as arx:
         with sr.UdpReceiver(sr.AudioReceiver("wifi"), accept=["203.0.113.5"], name="filtered") as frx:
             sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
-                for packet in frame_datagrams(0, pixels, 0, 255):
+                for packet in se.picture_packets(vectors("picture")["dot"][1], 0, 0, 240):
                     sender.sendto(packet, ("127.0.0.1", vrx.port))
                 for number in range(10):
-                    sender.sendto(wifi_audio(number, [5] * 192), ("127.0.0.1", arx.port))
-                sender.sendto(wifi_audio(0, [5] * 192), ("127.0.0.1", frx.port))
+                    sender.sendto(silent_block(number), ("127.0.0.1", arx.port))
+                sender.sendto(silent_block(0), ("127.0.0.1", frx.port))
             finally:
                 sender.close()
             deadline = time.monotonic() + 3.0
@@ -702,7 +596,7 @@ def case_udp_receiver():
                     video.snapshot().frames_complete and audio.snapshot().datagrams == 10
                     and frx.foreign):
                 time.sleep(0.01)
-            expect(video.snapshot().frames_complete == 1 and video.frames()[0].packed == pixels,
+            expect(video.snapshot().frames_complete == 1 and video.frames()[0].indices == se.picture_dot()[:240 * 384],
                    "the frame did not arrive over the socket")
             expect(audio.snapshot().datagrams == 10
                    and sr.sender_addresses(audio.snapshot().senders) == {"127.0.0.1"},
@@ -861,9 +755,9 @@ def case_tap_sees_every_datagram():
     seen = []
     receiver.tap = lambda data, now: seen.append(len(data))
     receiver.feed(b"junk", 0.0)
-    for packet in frame_datagrams(1, picture(240, 2), 0, 17):
+    for packet in wired_datagrams(1, picture(240, 2), 0):
         receiver.feed(packet, 0.0)
-    expect(len(seen) == 16 and seen[0] == 4 and receiver.snapshot().malformed == 1,
+    expect(len(seen) == 61 and seen[0] == 4 and receiver.snapshot().malformed == 1,
            f"the tap saw {len(seen)} datagrams")
 
 
@@ -884,6 +778,8 @@ def case_address_probe_is_not_a_packet():
 
 
 def case_radio_stalls() -> None:
+    silent = silent_block(0)
+
     def losses(*events: tuple[str, float]) -> tuple[int, int]:
         """Missing and unexplained packets of a stream of one packet every 8 ms with these events.
 
@@ -897,7 +793,7 @@ def case_radio_stalls() -> None:
                 number += int(value)
             else:
                 for _ in range(round(value / 0.008)):
-                    audio.feed(struct.pack("<HBB", number, 4, 0) + bytes(384), now)
+                    audio.feed(struct.pack("<H", number) + silent[2:], now)
                     now, number = now + 0.008, number + 1
         stats = audio.snapshot()
         return stats.sequence.missing, stats.unexplained_missing
@@ -935,26 +831,26 @@ def case_radio_stalls() -> None:
 
 
 CASES = (
-    ("PackBits round trip, with 128 byte literal and run edges", case_packbits_round_trip),
-    ("PackBits rejects damaged data and takes the count bytes at their edges", case_packbits_rejects_damage),
-    ("a frame with no runs grows by 0.8% and decodes", case_no_run_frame_growth),
-    ("mu-law decode table points", case_mulaw),
-    ("video frames assemble in PAL and NTSC, coded and uncoded", case_video_frames_and_lines),
-    ("a lost video packet loses only its own lines", case_video_lost_packet),
-    ("a lost last packet leaves the frame incomplete", case_video_lost_last_packet),
+    ("the picture vectors decode, and the encoder of the tests gives them", case_picture_vectors),
+    ("the sound vectors decode: stereo, mono and a divided block", case_sound_vectors),
+    ("video frames assemble in PAL and NTSC and are decoded when read", case_video_frames_and_lines),
+    ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
+    ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
     ("frame rate from arrival times and frame numbers", case_video_rates),
     ("malformed video packets are counted, not raised", case_video_malformed_is_counted),
-    ("an end packet closes a frame that ended early and is not malformed", case_video_end_packet),
+    ("a picture that the device ended early is counted apart", case_video_early_end),
     ("late packets cannot reopen a frame that ended early", case_late_ended_frame),
     ("a late packet cannot reopen a frame that was retired as partial", case_late_retired_frame),
     ("palette packets and their generations", case_palette_packets),
-    ("a 60 byte last packet that starts at line 239 is video, not a palette", case_palette_line_last_packet),
+    ("a coded video packet of 60 bytes is not a palette", case_sixty_byte_video_packet),
     ("packet number gaps are counted as packets and as events", case_sequence_gaps),
     ("packets a second and Mbit/s of a stream", case_link_rate),
     ("the place of every gap and a lost last video packet are known", case_gap_positions),
     ("audio measurement includes initial and trailing silence", case_audio_measurement_edges),
     ("Wi-Fi probe skips only unsupported features or link down", case_wifi_probe_errors),
-    ("Wi-Fi audio formats, gaps and inter-arrival times", case_audio_wifi),
+    ("mono and stereo blocks in turn, at 48 and 24 kHz", case_audio_wifi_modes),
+    ("a divided block and lost packets leave silence in their place", case_audio_wifi_divided_and_lost),
+    ("a sound packet of an unknown format is a block of silence", case_audio_unknown_format),
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),
     ("the address probe of a stream start is not counted as a packet", case_address_probe_is_not_a_packet),
