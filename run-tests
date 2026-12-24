@@ -415,6 +415,16 @@ SUITES: Sequence[Suite] = (
     # than the KERNAL, whose pause is always long enough.
     Suite("e2e", "iec-listen-timing", "tests/e2e/io/iec/listen_timing_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # The look at the bus IDEDOS (IDE64) takes before it opens a file: ATN with a CLK
+    # pulse of 12 cycles, then a wait for DATA. A drive that misses the pulse holds DATA
+    # and every device on the bus is reported as not present.
+    Suite("e2e", "iec-atn-pulse", "tests/e2e/io/iec/atn_pulse_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # IDEDOS's own LOAD and SAVE code against IDE64 Mode, sent by a C64 program with the
+    # bus timing of a real IDE64 and a watchdog: byte for byte, a SAVE to a name that
+    # exists, and what comes after a transfer that hung or was stopped.
+    Suite("e2e", "iec-ide64-speeder", "tests/e2e/io/iec/ide64_speeder_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
     # Loading an .IPR file through the browser replaces the Software IEC partition list
     # rather than adding to it (#934), read back from the drive list.
     Suite("e2e", "iec-partition-file", "tests/e2e/filemanager/ipr_load_test.py",

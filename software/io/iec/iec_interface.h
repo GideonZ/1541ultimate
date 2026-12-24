@@ -59,6 +59,10 @@ typedef void *QueueHandle_t;
 #define IEC_CMD_ATN_RELEASE 0x1B
 #define IEC_CMD_ATN_TO_RX   0x1A
 #define IEC_CMD_TX_TERM     0x10
+// The IDEDOS speeder's LOAD and SAVE (doc/softiec_ide64_mode.md), from the idle state.
+#define IEC_CMD_FAST_LOAD   0x1E
+#define IEC_CMD_FAST_SAVE   0x1F
+#define IEC_CMD_FAST_REFUSE 0x19
 
 #define CTRL_ATN_BEGIN     0x41
 #define CTRL_ATN_END       0x42
@@ -104,6 +108,11 @@ enum t_channel_retval {
     IEC_READ_ERROR=-4, IEC_WRITE_ERROR=-5, IEC_BYTE_LOST=-6, IEC_BUFFER_END=-7
 };
 
+#define IEC_FAST_NONE   0
+#define IEC_FAST_LOAD   1
+#define IEC_FAST_SAVE   2
+#define IEC_FAST_REFUSE 3 // a SAVE to a file that did not open: start it, take no byte
+
 class IecSlave
 {
 public:
@@ -125,6 +134,11 @@ public:
     virtual t_channel_retval pop_data(void) { return IEC_OK; }
     virtual t_channel_retval pop_more(int) { return IEC_OK; }
     virtual void talk(void) { }
+    // A transfer the slave asked for that the IEC processor starts once the ATN sequence
+    // that follows the request is over: IDEDOS's speeder, which starts after the UNLISTEN of
+    // its M-E (doc/softiec_ide64_mode.md). Returns IEC_FAST_NONE, or IEC_FAST_LOAD or
+    // IEC_FAST_SAVE with the secondary address of the channel, and forgets the request.
+    virtual int take_fast_transfer(int &channel) { return IEC_FAST_NONE; }
     // Held by the IEC task while it serves the bus, so a slave shared with other tasks can
     // exclude them (CR-6).
     virtual void lock(void) { }
@@ -161,6 +175,7 @@ class IecInterface
     void program_processor(void);
     void set_slot_devnum(int slot, uint8_t dev);
     void task(void);
+    void start_fast_transfer(void);
     static void start_task(void *a);
 
     IecInterface();
