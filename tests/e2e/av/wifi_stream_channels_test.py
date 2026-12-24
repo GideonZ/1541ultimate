@@ -107,6 +107,8 @@ def cases(api: UltimateApi, address: str, apply) -> None:
             with check(f"{label}: {mode} holds"):
                 packets(api, address, channel_mode=mode)
     apply({**CENTRED, **QUIET_SOCKETS})
+    # A chip in a socket goes on playing the tone of the case before, also without an address.
+    ws.show_basic_screen(api)
     play_tone(api)
     with check(f"silent sockets at 0 dB: at least {QUIET_MONO_SHARE:.0%} of auto sound is mono"):
         _, seen = packets(api, address)

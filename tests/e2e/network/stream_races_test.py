@@ -219,7 +219,7 @@ def gone_receivers(rig: sb.Rig, level: sb.Level) -> None:
     for key in others:
         rig.start(*key)
     rig.started(sb.Running(stream, interface, f"{rig.bench.receiver}:9"))
-    rig.sinks["closed"] = sb.Sink(f"{rig.bench.receiver}:9")
+    rig.sinks["closed"] = sb.Sink(f"{rig.bench.receiver}:9", sb.WIFI)
     rig.check_list()
     del rig.model[victim]
     rig.stop(stream, interface)

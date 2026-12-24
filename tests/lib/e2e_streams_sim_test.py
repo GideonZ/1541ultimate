@@ -201,6 +201,16 @@ def failed_read_and_busy_start() -> None:
     sb.expect(code == 1 and "503" in out, f"a start that always answers 503: exit code {code}: {out[-600:]}")
 
 
+def repeated_packets() -> None:
+    """A copy counts as one of the network only over Wi-Fi: an Ethernet stream that starts again soon
+    sends the same first packets of a still picture again."""
+    for interface, kept in ((sb.WIFI, 2), (sb.ETHERNET, 3)):
+        sink = sb.Sink("", interface)
+        for data, now in ((b"one", 0.0), (b"one", 0.001), (b"two", 0.002)):
+            sink.feed(data, now)
+        sb.expect((len(sink.log), sink.repeated) == (kept, 3 - kept), f"{interface}: {sink.log}, {sink.repeated}")
+
+
 def device_bench_parts() -> None:
     """What DeviceBench itself does, which the stand-in replaces."""
     def bench_with(code: int, body: bytes):
@@ -218,7 +228,7 @@ def device_bench_parts() -> None:
     else:
         raise sb.Failure("a failed read is taken for a setting that does not exist")
     for interface, group in ((sb.WIFI, ""), (sb.ETHERNET, "239.0.1.64")):
-        sink = sb.Sink("")
+        sink = sb.Sink("", interface)
         receiver = sb.Receiver(sink, interface, 0, group or "239.0.1.64", interface)
         try:
             multicast_all = receiver._sock.getsockopt(socket.IPPROTO_IP, getattr(socket, "IP_MULTICAST_ALL", 49))
@@ -269,6 +279,7 @@ def main() -> int:
                 failed_read_and_busy_start()
             with check("settings are read and receivers bound as they have to be"):
                 device_bench_parts()
+                repeated_packets()
             if deep:
                 with check("what the deep level and the quick core suite find"):
                     for label, suites, level in (("deep", [d[1] for d in defects], "deep"),

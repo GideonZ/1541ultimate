@@ -827,7 +827,7 @@ class SimBench(sb.Bench):
             self.next_port += 1
             port = self.next_port
         host = RECEIVER if interface == "wifi" else self.wired_group
-        sink = sb.Sink(f"{host}:{port}")
+        sink = sb.Sink(f"{host}:{port}", interface)
         sink.bind, sink.multicast_all = sb.socket_plan(interface, self.wired_group)
         sink.joined = None if interface == "wifi" else self.wired_group
         self.sinks[sink.address] = sink

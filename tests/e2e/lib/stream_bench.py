@@ -184,7 +184,8 @@ def frames_of(datagrams: list[bytes]) -> list[sr.Frame]:
 class Sink:
     """A receiver that keeps every datagram with its time of arrival."""
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, interface: str) -> None:
+        self.interface = interface
         self.address = address          # "ip:port", as the list reports it
         self.log: list[tuple[float, bytes]] = []
         self.senders: set[str] = set()
@@ -194,7 +195,7 @@ class Sink:
     def feed(self, data: bytes, now: float, sender: str | None = None) -> None:
         # A Wi-Fi network can deliver a packet twice, which a receiver ignores. Measured: one packet
         # in 8.2 s of each stream, on two devices, 0.02 to 0.2 ms apart and with the same bytes.
-        if any(data == old and now - at < REPEAT_S for at, old in self.log[-4:]):
+        if self.interface == WIFI and any(data == old and now - at < REPEAT_S for at, old in self.log[-4:]):
             self.repeated += 1
             return
         self.log.append((now, data))
@@ -427,7 +428,7 @@ class DeviceBench(Bench):
         self._control(ws.CTRL_SET_PALETTE, rgb)
 
     def sink(self, interface: str, port: int = 0) -> Sink:
-        sink = Sink("")
+        sink = Sink("", interface)
         sink.udp = Receiver(sink, interface, port, self.wired_group, f"{interface}-{len(self._sinks)}")
         sink.address = f"{self.receiver if interface == WIFI else self.wired_group}:{sink.udp.port}"
         sink.udp.start()
@@ -823,7 +824,7 @@ class Rig:
         counts.missing += missing
         # Each window is judged on its own: a long run does not make room for a gap.
         repeated, sink.repeated = sink.repeated, 0
-        expect(repeated <= (max(LOSS_FLOOR, MAX_LOSS * received) if running.interface == WIFI else 0),
+        expect(repeated <= max(LOSS_FLOOR, MAX_LOSS * received),
                f"{NAMES[key]}: {repeated} of {received} packets came twice")
         expect(missing <= max(LOSS_FLOOR, MAX_LOSS * received),
                f"{NAMES[key]}: {missing} packets lost of {received + missing}")
