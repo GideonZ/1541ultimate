@@ -33,7 +33,7 @@ import uci as uci_lib
 import wifi_stream as ws
 from api import UltimateApi
 from report import (Failure, check, check_skip, check_start, detail, format_exception,
-                    suite_fail, suite_ok, suite_skip, teardown_step)
+                    teardown_step)
 
 ETHERNET, WIFI = "ethernet", "wifi"
 VIDEO, AUDIO, DEBUG = "video", "audio", "debug"
@@ -242,6 +242,10 @@ class Bench:
         """Reset, run the picture program and start a noise that does not repeat on the SID."""
         raise NotImplementedError
 
+    def config_choices(self, category: str, item: str) -> list[str]:
+        """The values an enumerated setting can have."""
+        raise NotImplementedError
+
     def write(self, address: int, data: bytes) -> None:
         raise NotImplementedError
 
@@ -319,6 +323,9 @@ class DeviceBench(Bench):
 
     def config_set(self, category: str, item: str, value: str) -> None:
         self.api.configs.set(category, item, value)
+
+    def config_choices(self, category: str, item: str) -> list[str]:
+        return [str(v) for v in self.api.configs.item(category, item).get("values", [])]
 
     def fixture(self) -> None:
         ws.load_fixture(self.api, ws.MODE_BARS)
@@ -515,6 +522,7 @@ class Rig:
         self.model: dict[tuple[str, str], Running] = {}
         self.standard = "PAL"           # the System Mode that is set
         self.centred: bool | None = None  # the SID setup: True when auto sound has to be mono
+        self.silent = False             # the SID cannot be heard
         self.shift = 0
         self.sinks: dict[object, Sink] = {}
         self.last: dict[tuple[str, str], int] = {}
@@ -644,7 +652,9 @@ class Rig:
         self.restarted.discard(key)
         fresh = fresh or again
         last = None if fresh else self.last.get(key)
-        start = self.cursor.get(sink.address, 0) if last is not None else len(log) - len(sink.since(mark))
+        # A restart by the device itself is looked for from the last check on, whenever the action ended.
+        seen = last is not None or (again and sink.address in self.cursor)
+        start = self.cursor.get(sink.address, 0) if seen else len(log) - len(sink.since(mark))
         end = len(log)
         timed = [(t, d) for t, d in log[start:end] if not sr.is_palette_datagram(d) and len(d) > 2]
         data = [d for _, d in timed]
@@ -744,7 +754,7 @@ class Rig:
             wired, wifi = (self.frames(r, mark + DRAIN_S) for r in both[:2])
             expect(wired and wifi, "no picture to compare")
             expect(wired[-1].indices == wifi[-1].indices, "the Wi-Fi picture differs from the Ethernet picture")
-        if both[2] and both[3]:
+        if both[2] and both[3] and not self.silent:     # silence has nothing to find the offset by
             wired, wifi = (self.sink_of(r).media(mark + DRAIN_S) for r in both[2:])
             result = sc.compare_audio(wired, wifi, both[3].mode, both[3].rate)
             result.check()
@@ -848,11 +858,13 @@ def add_bench_arguments(parser) -> None:
     parser.add_argument("--receiver-name", default=None, help="a DNS name of this host that the device resolves")
 
 
-def main(suite: str, parser, cases, budgets: dict[str, float], menu: bool = False,
+def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, menu: bool = False,
          settings: tuple = (), argv: list[str] | None = None) -> int:
     """Run a suite: skip, run the cases, restore, report the duration.
 
-    `settings` are (category, item) pairs that the cases change, read before and put back after."""
+    `settings` are (category, item) pairs that the cases change, read before and put back after.
+    `report` is (suite_ok, suite_fail, suite_skip), passed in so that each suite file names its closing lines."""
+    suite_ok, suite_fail, suite_skip = report
     args = parser.parse_args(argv)
     level = current_level()
     started = time.monotonic()

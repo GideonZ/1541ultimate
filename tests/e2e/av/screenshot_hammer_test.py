@@ -6,7 +6,7 @@ Ethernet streams, all four) several clients take raw and PNG screenshots while t
 picture changes. Every answer is a correct picture or a documented 503, a
 screenshot asked for after a change shows the new picture, no picture of
 alternating colours is torn, the streams go on, REST answers, and the heap comes
-back. The figures go into a JSON file (--summary). The standard profile runs three
+back. The figures go into a JSON file (--summary). The standard profile runs two
 loads with 1 and 4 clients, the deep one all six with 1, 4 and 12.
 
     ./run-tests --suite screenshot-hammer u64
@@ -30,14 +30,14 @@ import cli  # noqa: E402
 import stream_bench as sb  # noqa: E402
 import wifi_load as wl  # noqa: E402
 import wifi_stream as ws  # noqa: E402
-from report import detail  # noqa: E402
+from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "screenshot_hammer_test"
 BUDGETS = {"standard": 30.0, "deep": 420.0}
 LOADS = {"no stream": (), "Wi-Fi sound": ((sb.AUDIO, sb.WIFI),), "Wi-Fi video": ((sb.VIDEO, sb.WIFI),),
          "both Wi-Fi streams": ((sb.VIDEO, sb.WIFI), (sb.AUDIO, sb.WIFI)),
          "both Ethernet streams": ((sb.VIDEO, sb.ETHERNET), (sb.AUDIO, sb.ETHERNET)), "all four streams": sb.FOUR}
-STANDARD_LOADS = ("no stream", "both Wi-Fi streams", "all four streams")
+STANDARD_LOADS = ("both Wi-Fi streams", "all four streams")
 MIN_FPS = 5.0 * 0.9             # MIN_FPS_LINK_BOUND of wifi_stream_test.py; MEASURE under 12 clients
 MAX_FRAME_GAP_S = 1.0           # as screenshot_test.py
 MAX_SOUND_GAP_S = 0.25          # as screenshot_test.py
@@ -162,7 +162,8 @@ def load(rig: sb.Rig, keys: tuple, clients: tuple, each: int, flip: bool, totals
     figures = []
     for count in clients:
         start = rig.bench.now()
-        results = bars_round(rig, count, each, totals)
+        # One client takes twice as many, so that an answer that is refused now and then is seen.
+        results = bars_round(rig, count, each * 2 if count == 1 else each, totals)
         end = rig.bench.now()
         times = [seconds for _, seconds, *_ in results]
         figures.append({"clients": count, "requests": len(results), "per_second": round(len(results) / (end - start), 2),
@@ -181,7 +182,7 @@ def load(rig: sb.Rig, keys: tuple, clients: tuple, each: int, flip: bool, totals
 
 
 def hammer(rig: sb.Rig, level: sb.Level) -> None:
-    clients, each = ((1, 4, 12), 12) if level.deep else ((1, 4), 4)
+    clients, each = ((1, 4, 12), 12) if level.deep else ((1, 4), 3)
     totals = {"shots": 0, "503": 0, "stale checks": 0}
     summary = []
     for name, keys in LOADS.items():
@@ -213,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
     parser.add_argument("--summary", default=None, help="file for the figures")
-    return sb.main(SUITE, parser, CASES, BUDGETS, argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), argv=argv)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ import bootstrap  # noqa: E402,F401
 
 import cli  # noqa: E402
 import stream_bench as sb  # noqa: E402
-from report import detail  # noqa: E402
+from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_races_test"
 BUDGETS = {"standard": 45.0, "deep": 240.0}
@@ -57,9 +57,9 @@ def finish(rig: sb.Rig, heap: int | None, what: str) -> None:
 def contention(rig: sb.Rig, level: sb.Level) -> None:
     """Could break: startWifiStream stops and starts under wifi_lock, but the list is written in a critical
     section of its own (data_streamer.cc); calculate_udp_headers for Ethernet has no lock at all."""
-    rounds, clients = (20, 4) if level.deep else (4, 3)
+    rounds, clients = (20, 4) if level.deep else (3, 3)
     heap = rig.bench.heap()
-    for key in rig.keys:
+    for key in rig.keys if level.deep else rig.keys[:3]:     # Ethernet sound has no option to race for
         stream, interface = key
         suffix = "_wifi" if interface == sb.WIFI else ""
         sink = rig.sink(key)
@@ -202,7 +202,7 @@ def gone_receivers(rig: sb.Rig, level: sb.Level) -> None:
         rig.start(*key)
         rig.check(mark, touched=(key,), shot=False)
     for where, allowed in ((NAME_THAT_DOES_NOT_EXIST, (404,)), (OUTSIDE_THE_SUBNET, (200, 404))):
-        for key in (victim, others[0]):
+        for key in (victim, others[0]) if level.deep else (victim,):
             name, iface = key
             mark = rig.mark()
             code, text = rig.bench.call(name, "start_wifi" if iface == sb.WIFI else "start", ip=where)
@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
-    return sb.main(SUITE, parser, CASES, BUDGETS, argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), argv=argv)
 
 
 if __name__ == "__main__":

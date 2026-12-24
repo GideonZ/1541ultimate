@@ -23,7 +23,7 @@ import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 import stream_bench as sb  # noqa: E402
 import wifi_stream as ws  # noqa: E402
-from report import detail  # noqa: E402
+from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_walk_soak_test"
 BUDGETS = {"standard": 1800.0, "deep": 3600.0}
@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
     arguments(parser)
-    return sb.main(SUITE, parser, CASES, BUDGETS, argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), argv=argv)
 
 
 if __name__ == "__main__":

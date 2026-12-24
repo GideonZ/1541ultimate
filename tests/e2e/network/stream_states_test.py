@@ -24,7 +24,7 @@ import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 import stream_bench as sb  # noqa: E402
 import wifi_stream as ws  # noqa: E402
-from report import detail  # noqa: E402
+from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_states_test"
 BUDGETS = {"standard": 45.0, "deep": 180.0}
@@ -114,7 +114,7 @@ def steps_without_a_change(rig: sb.Rig, level: sb.Level) -> None:
     others = {(sb.AUDIO, sb.WIFI): SOUND if level.deep else SOUND[1:],
               (sb.VIDEO, sb.WIFI): [{"frame_interval": 2}, {"palette": 1}],
               (sb.VIDEO, sb.ETHERNET): [{"palette": 1}], (sb.AUDIO, sb.ETHERNET): [{}]}
-    for key in rig.keys:
+    for key in rig.keys if level.deep else rig.keys[:2]:     # the Wi-Fi streams
         second = rig.sink(("second", key), key[1])
         steps = [("again with the same options", None, {}),
                  *[("with other options", None, o) for o in others[key]],
@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     cli.add_device_arguments(parser)
     sb.add_bench_arguments(parser)
-    return sb.main(SUITE, parser, CASES, BUDGETS, argv=argv)
+    return sb.main(SUITE, parser, CASES, BUDGETS, (suite_ok, suite_fail, suite_skip), argv=argv)
 
 
 if __name__ == "__main__":

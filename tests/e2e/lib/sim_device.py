@@ -56,6 +56,9 @@ SETTINGS = {
 WIFI_PARAMS = ("ip", "palette", "channel_mode", "frame_interval", "sample_rate")
 
 
+DEFAULT_COLOURS = tuple((i * 16, i * 8, 255 - i * 16) for i in range(16))
+
+
 def url_decode(text: str) -> str:
     out, at = [], 0
     while at < len(text):
@@ -71,10 +74,14 @@ def url_decode(text: str) -> str:
 
 @functools.lru_cache(maxsize=64)
 def picture(lines: int, kind: str, colour: int) -> bytes:
-    """Colour numbers: "bars" with the shift `colour`, or "solid" of that colour."""
+    """Colour numbers: "bars" with the shift `colour`, "solid" of that colour, or "basic" with that border."""
     if kind == "solid":
         return bytes((colour,)) * (lines * sr.PIXELS_PER_LINE)
     top = (lines - 200) // 2
+    if kind == "basic":
+        edge = bytes((colour,)) * sr.PIXELS_PER_LINE
+        row = bytes((colour,)) * 32 + bytes((6,)) * 320 + bytes((colour,)) * 32
+        return edge * top + row * 200 + edge * (lines - 200 - top)
     border = bytes(sr.PIXELS_PER_LINE)
     row = bytes(32) + b"".join(bytes(((c + colour) & 15,)) * 8 for c in range(40)) + bytes(32)
     return border * top + row * 200 + border * (lines - 200 - top)
@@ -168,10 +175,11 @@ class SimBench(sb.Bench):
         self.flip = False
         self.leak = 0
         self.palette_generation = 1
-        self.colours = [(i * 16, i * 8, 255 - i * 16) for i in range(16)]
+        self.colours = list(DEFAULT_COLOURS)
         self.menu_shown = False
         self.sid_on = False
         self.gain = 4
+        self.border = 14
         self.clock_pairs = (0.0, 0.0)          # (time, pair position) since the last rate change
         self.setups = [(0, (True, 0))]         # (pair position, (centred, gain))
         self.counter = 0
@@ -252,7 +260,7 @@ class SimBench(sb.Bench):
 
     def screen(self) -> tuple[str, int]:
         if self.display == "basic":
-            return "solid", 6
+            return "basic", self.border
         if self.flip:
             return "solid", ws.FLIP_COLOURS[int(self.time * self.fps) & 1]
         return "bars", self.shift
@@ -272,7 +280,10 @@ class SimBench(sb.Bench):
         if self.has("palette_always"):
             wants_palette = True
         if wants_palette and self.time >= stream.palette_at:
-            rgb = bytes(v for c in self.colours for v in c)
+            colours = self.colours
+            if self.has("palette_not_on_ethernet") and stream.interface == "ethernet":
+                colours = DEFAULT_COLOURS
+            rgb = bytes(v for c in colours for v in c)
             self.deliver(stream, struct.pack("<HHH", self.palette_generation, 0, sr.PALETTE_LINE) + sr.PALETTE_FORMAT + rgb)
             stream.palette_at = self.time + 1.0
         if stream.interface == "wifi":
@@ -302,17 +313,18 @@ class SimBench(sb.Bench):
             self.deliver(stream, struct.pack(f"<H{2 * size}h", stream.number & 0xFFFF, *samples))
             stream.number += 1
             return
-        centred_for_mode = True if self.has("auto_stays_mono") else centred
         mode = stream.mode
         before = self.setup_at(position - 18) if stream.half else (centred, gain)
-        key = (position % NOISE_PAIRS, mode, stream.half, centred, gain, centred_for_mode, before)
+        key = (position % NOISE_PAIRS, mode, stream.half, centred, gain, before, self.has("auto_stays_mono"))
         if key not in _blocks:
             if stream.half:
                 history = noise_pairs(position - 18, 18, *before)
                 chunk = se.half_rate(history + noise_pairs(position, 384, centred, gain))[9:201]
             else:
                 chunk = noise_pairs(position, 384, centred, gain)
-            sent_mode = "mono" if mode == "auto" and centred_for_mode else "stereo" if mode == "auto" else mode
+            # auto looks at the samples it is about to send, after the half rate filter.
+            same = all(left == right for left, right in chunk) or self.has("auto_stays_mono")
+            sent_mode = "mono" if mode == "auto" and same else "stereo" if mode == "auto" else mode
             _blocks[key] = se.encode_block(chunk, sent_mode, 4, 0, stream.half)[0]
         lost = self.has("sound_loss") and stream.number % 16 == 9
         if self.has("wrong_sample") and stream.number % 16 == 9:
@@ -583,12 +595,17 @@ class SimBench(sb.Bench):
             if category in ("Audio Mixer", "SID Addressing", "UltiSID Configuration") and value != old:
                 self.change_sound(item)
 
+    def config_choices(self, category: str, item: str) -> list[str]:
+        return CHOICES.get((category, item), [])
+
     def change_standard(self, value: str) -> None:
         position = self.pair_at(self.time)
         self.ram[ws.SYSTEM_MODE] = value
         self.clock_pairs = (self.time, position)
-        if self.has("rate_stays"):
-            self.clock_pairs = (self.time, position)
+        if self.has("rate_stays"):      # Wi-Fi sound comes back at the full rate
+            for stream in self.streams.values():
+                if stream.key == ("audio", "wifi"):
+                    stream.options.pop("sample_rate", None)
         video = self.streams.get(("video", "wifi"))
         if video:
             video.number = 0
@@ -604,10 +621,6 @@ class SimBench(sb.Bench):
             stream.next_at = self.time + 0.01
             if stream.stream == "audio":
                 stream.next_at = self.time_of(stream.position + (384 if stream.interface == "wifi" else 192))
-
-    @property
-    def audio_rate_override(self) -> float:
-        return self.audio_rate
 
     def change_sound(self, item: str) -> None:
         panned = self.ram.get(("Audio Mixer", "Pan UltiSID 1")) != "Center"
@@ -635,7 +648,7 @@ class SimBench(sb.Bench):
             self.mixed()
 
     def reset(self) -> None:
-        self.display, self.flip, self.sid_on = "basic", False, False
+        self.display, self.flip, self.sid_on, self.border = "basic", False, False, 14
         self.mixed()
         if self.has("reset_stops_stream"):
             self.streams.pop(("video", "wifi"), None)
@@ -643,7 +656,9 @@ class SimBench(sb.Bench):
     def write(self, address: int, data: bytes) -> None:
         with self.lock:
             self.advance(REQUEST_STEP_S)
-            if address == 0xD800:
+            if address == 0xD020:
+                self.border = data[0] & 15
+            elif address == 0xD800:
                 self.previous_shift, self.shift = self.shift, data[0] & 15
             elif address == ws.MODE_ADDRESS:
                 self.flip = data[0] == ws.MODE_FLIP
@@ -662,11 +677,10 @@ class SimBench(sb.Bench):
     def set_palette_colour(self, index: int, rgb: tuple[int, int, int] | None) -> None:
         with self.lock:
             self.advance(REQUEST_STEP_S)
-            self.colours[index] = rgb or (index * 16, index * 8, 255 - index * 16)
+            self.colours[index] = rgb or DEFAULT_COLOURS[index]
             self.palette_generation += 1
             for stream in self.streams.values():
-                if not (self.has("palette_not_on_ethernet") and stream.interface == "ethernet"):
-                    stream.palette_at = 0.0
+                stream.palette_at = 0.0
 
     # -- sinks, menu, DMA, hostile clients --
 
@@ -759,4 +773,24 @@ def ws_centred() -> dict:
             (addressing, "UltiSID 1 Address"): "$D400"}
 
 
-EXTRA_SETTINGS: dict = {}
+_U64, _FILTER, _TURBO = "U64 Specific Settings", "UltiSID Configuration", "U64 Specific Settings"
+EXTRA_SETTINGS: dict = {
+    ("Audio Mixer", "Pan UltiSID 2"): "Center",
+    ("SID Addressing", "UltiSID 2 Address"): "Unmapped",
+    (_FILTER, "UltiSID 1 Filter Curve"): "8580 Lo",
+    (_FILTER, "UltiSID 1 Filter Resonance"): "Low",
+    (_FILTER, "UltiSID 1 Combined Waveforms"): "6581",
+    (_FILTER, "UltiSID 1 Digis Level"): "Medium",
+    (_U64, "SID Player Autoconfig"): "Enabled",
+    (_U64, "HDMI Scan lines"): "Enabled",
+    (_TURBO, "Turbo Control"): "Off",
+    (_TURBO, "CPU Speed"): " 1",
+}
+CHOICES: dict = {
+    ws.SYSTEM_MODE: list(sb.MODE_LINES),
+    (_FILTER, "UltiSID 1 Filter Curve"): ["8580 Lo", "6581"],
+    (_FILTER, "UltiSID 1 Filter Resonance"): ["Low", "High"],
+    (_FILTER, "UltiSID 1 Combined Waveforms"): ["6581", "8580"],
+    (_FILTER, "UltiSID 1 Digis Level"): ["Medium", "Max"],
+    (_U64, "HDMI Scan lines"): ["Disabled", "Enabled"],
+}
