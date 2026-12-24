@@ -89,7 +89,7 @@ wstr_result_t WifiStreamer::start_video(const uint8_t header[WSTR_TEMPLATE_SIZE]
         result = WSTR_ERR_ACTIVE;
     } else if (!release_video_ring()) {
         result = WSTR_ERR_BUSY;
-    } else if (!(video_ring = hw->alloc_ring())) {
+    } else if (!(video_ring = hw->alloc_ring(WSTR_RING_SIZE + WSTR_RING_ALIGN))) {
         result = WSTR_ERR_NO_MEMORY;
     } else {
         for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {

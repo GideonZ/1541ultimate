@@ -16,8 +16,8 @@ public:
     virtual void write(int reg, uint8_t value) = 0;
     // WSTR_BUFFER_SIZE bytes, word aligned; NULL when out of memory.
     virtual uint8_t *alloc_buffer() = 0;
-    // WSTR_RING_SIZE + WSTR_RING_ALIGN bytes, so that an aligned ring fits; NULL when out of memory.
-    virtual uint8_t *alloc_ring() = 0;
+    // `size` bytes for the ring of the video stream; NULL when out of memory.
+    virtual uint8_t *alloc_ring(uint32_t size) = 0;
     virtual void free_buffer(uint8_t *buffer) = 0;
     // Where the CPU reads what the hardware wrote into a buffer, past the data cache.
     virtual const uint8_t *uncached(const uint8_t *buffer) = 0;
@@ -34,7 +34,7 @@ public:
     uint8_t read(int reg) { return base[reg]; }
     void write(int reg, uint8_t value) { base[reg] = value; }
     uint8_t *alloc_buffer() { return (uint8_t *)malloc(WSTR_BUFFER_SIZE); } // the heap aligns to 8 bytes
-    uint8_t *alloc_ring() { return (uint8_t *)malloc(WSTR_RING_SIZE + WSTR_RING_ALIGN); }
+    uint8_t *alloc_ring(uint32_t size) { return (uint8_t *)malloc(size); }
     void free_buffer(uint8_t *buffer) { free(buffer); }
     // Bit 31 selects the uncached view of memory, as for the USB network receive buffers.
     const uint8_t *uncached(const uint8_t *buffer) { return (const uint8_t *)(((uintptr_t)buffer) | 0x80000000u); }

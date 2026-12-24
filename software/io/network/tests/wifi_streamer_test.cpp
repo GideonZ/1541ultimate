@@ -46,6 +46,7 @@ public:
     std::map<uint32_t, uint8_t *> buffers;   // screenshot buffers alive, by the address the hardware sees
     std::map<uint8_t *, uint8_t *> rings;    // ring allocations alive: the returned pointer, and its storage
     size_t ring_offset;                      // of the returned pointer from a 64 KB boundary
+    uint32_t ring_bytes;                     // asked for by the last alloc_ring
     int foreign_frees;                       // pointers that no allocation returned
     std::vector<std::string> events;
     int stop_ticks;            // ticks from switching video off to the busy bit clearing
@@ -64,7 +65,7 @@ public:
     int shot_address_writes_while_pending;
     int frees_while_held;
 
-    FakeBlock() : ring_offset(8), foreign_frees(0), stop_ticks(3), audio_stop_ticks(3), shot_ticks(2), ntsc(false), fail_alloc(false), busy_countdown(never), audio_countdown(never),
+    FakeBlock() : ring_offset(8), ring_bytes(0), foreign_frees(0), stop_ticks(3), audio_stop_ticks(3), shot_ticks(2), ntsc(false), fail_alloc(false), busy_countdown(never), audio_countdown(never),
                   shot_countdown(never), shot_requests(0), template_writes_while_on(0),
                   stream_address_writes_while_busy(0), shot_address_writes_while_pending(0), frees_while_held(0)
     {
@@ -189,14 +190,15 @@ public:
         return b;
     }
 
-    uint8_t *alloc_ring()
+    uint8_t *alloc_ring(uint32_t size)
     {
         std::lock_guard<std::recursive_mutex> lock(m);
         events.push_back("alloc");
         if (fail_alloc) {
             return NULL;
         }
-        // Exactly the size asked of the hardware layer, at the chosen offset from a boundary.
+        // At the chosen offset from a boundary, with room behind it for a size that is wrong.
+        ring_bytes = size;
         uint8_t *storage = new uint8_t[WSTR_RING_SIZE + 2 * WSTR_RING_ALIGN];
         const uintptr_t aligned = ((uintptr_t)storage + WSTR_RING_ALIGN - 1) & ~(uintptr_t)(WSTR_RING_ALIGN - 1);
         uint8_t *ring = (uint8_t *)aligned + ring_offset;
@@ -367,7 +369,7 @@ TEST(WifiStreamerTest, RingIsAlignedForEveryHeapOffset)
         const uint32_t ring = (uint32_t)(uintptr_t)b.block.rings.begin()->first;
         const uint32_t given = b.block.reg32(WSTR_STREAM_BUFFER);
         wrong += (given % WSTR_RING_ALIGN) != 0;
-        wrong += (uint32_t)(given - ring) >= WSTR_RING_ALIGN; // inside the allocation
+        wrong += (uint32_t)(given - ring) + WSTR_RING_SIZE > b.block.ring_bytes; // inside the allocation
         wrong += b.streamer.stop_video() != WSTR_OK;
         wrong += !b.block.rings.empty(); // the pointer the allocation returned is freed
     }
