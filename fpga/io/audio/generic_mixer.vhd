@@ -42,7 +42,7 @@ architecture arch of generic_mixer is
     -- conclusion: one byte volume control is enough
     -- Multiplication is such that 0dB yields the same value
 
-    type t_state is (idle, accumulate, collect, collect2, collect3);
+    type t_state is (idle, first, accumulate, collect, collect2, collect3);
     signal state    : t_state;
     signal pointer  : natural range 0 to 2*g_num_sources;
 
@@ -103,10 +103,13 @@ begin
             when idle =>
                 pointer <= 0;
                 if start = '1' then
-                    clear <= '1';
-                    pointer <= 1;
-                    state <= accumulate;
+                    state <= first;
                 end if;
+
+            when first => -- a source may change with 'start'; read it only now, so that left and right use the same sample
+                clear <= '1';
+                pointer <= 1;
+                state <= accumulate;
 
             when accumulate =>
                 if pointer = (2*g_num_sources)-1 then
