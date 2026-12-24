@@ -368,6 +368,7 @@ e2e:
   runner-policy                     .      x      x      x      x
   save-c64-memory                   .      .      x      x      x
   screenshot                        .      .      x      x      x
+  screenshot-hammer                 .      .      x      x      x
   screenshot-palette                .      .      x      x      x
   screenshot-streams                .      .      x      x      x
   sid-top-of-memory                 .      .      x      x      x
@@ -375,9 +376,16 @@ e2e:
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
   stream-compare                    x      x      x      x      x
+  stream-core                       .      x      x      x      x
   stream-list                       .      .      x      x      x
+  stream-live-changes               .      .      x      x      x
+  stream-menu-rest                  .      .      x      x      x
+  stream-model                      x      x      x      x      x
+  stream-races                      .      .      x      x      x
   stream-receiver                   x      x      x      x      x
   stream-routing                    .      .      x      x      x
+  stream-start-options              .      .      x      x      x
+  stream-states                     .      .      x      x      x
   stream-suites                     x      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
@@ -434,12 +442,13 @@ soak:
   network-connection                .      .      x      x      x
   prg-context-menu-leak             .      .      x      x      x
   softiec-soak                      .      .      x      x      x
+  stream-walk                       .      .      .      x      x
   usb-keyboard-repeat               .      .      .      x      x
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           19     41    112    137    137
-  suite runs                       19     41    112    274    411
+  suites                           20     43    120    146    146
+  suite runs                       20     43    120    292    438
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
@@ -495,6 +504,28 @@ it also decodes the examples of `doc/stream_formats.md`. `stream-compare` runs w
 `wifi-stream-equal` finds one wrong pixel or sample planted in synthetic recordings. `stream-suites` runs without a device
 and checks the menu entries, keys and settings restore of `stream-routing` and `wifi-stream-menu` against fakes. The vectors of the two Wi-Fi formats are in
 `tests/lib/stream_vectors.txt`.
+
+### Streams in combination
+
+`stream-core` (quick; skipped where the others run) and the `stream-states`, `screenshot-hammer`, `stream-races`, `stream-start-options`,
+`stream-menu-rest` and `stream-live-changes` suites (standard) drive the four streams (video and sound, over
+Wi-Fi and Ethernet) together. After an action they compare `GET /v1/streams` with what should run, check the
+packets of each running stream for format and continuity, require silence where nothing should arrive, take a
+screenshot of a known picture and compare the Wi-Fi stream with the Ethernet stream. Without Wi-Fi streams or
+screenshots they report SKIP after running the Ethernet parts. The `deep` profile takes the full route through
+all states, all option combinations and every change; `E2E_PROFILE` selects the level when a suite is run by hand.
+
+`stream-menu-rest` and `stream-core` start streams in the Streams menu, which saves the `Data Streams` store to
+flash: 9 writes for `stream-menu-rest` at standard, 39 at deep, 1 for `stream-core`, and one more each that
+restores flash. `stream-live-changes` changes settings in memory only, uses the emulated SIDs only and does not
+touch socket, voltage or network settings.
+
+`stream-walk` (manual, soak) takes random steps from a printed seed; `--seed` repeats a run and `--duration`
+or `--steps` sets its length.
+
+`stream-model` needs no device. It runs these suites against `tests/e2e/lib/sim_device.py`, a stand-in that
+sends synthetic packets, and requires each of them to fail when a defect is planted in the stand-in; `--deep`
+adds the deep level.
 
 Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of
 more than 100 ms a radio stall. More than 3 audio packets in 10 minutes lost at other times than the second after a stall fail the run, and so do a stall
