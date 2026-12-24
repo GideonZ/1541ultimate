@@ -245,7 +245,7 @@ def case_video(ctx: Context) -> None:
         every_vic_frame(stats, "flip")
         sequence, errors = flip_colours(flips.decoded())
         expect(not errors, f"torn frames: {errors[:3]}")
-        steps = [(a, b) for (ia, a), (ib, b) in zip(sequence, sequence[1:], strict=False)
+        steps = [(a, b) for (ia, a), (ib, b) in pairwise(sequence)
                  if ib - ia == 1]
         expect(steps and all(a != b for a, b in steps),
                "two consecutive frames had the same colour: the stream repeats or merges frames")

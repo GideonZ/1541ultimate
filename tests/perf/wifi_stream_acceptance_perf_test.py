@@ -47,7 +47,6 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 
-import stream_receiver as sr  # noqa: E402
 import wifi_load as wl  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from api import UltimateApi  # noqa: E402

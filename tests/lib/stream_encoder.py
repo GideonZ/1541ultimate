@@ -164,6 +164,49 @@ class _Bits:
         return bytes(self.out)
 
 
+def encode_block(chunk, channel_mode: str = "auto", tolerance: int = 4, block: int = 0, half: bool = False,
+                 straight=(0, 0)) -> tuple[list[bytes], list[int]]:
+    """The packets of one block of pairs at the rate that is sent, and the prediction of the next block."""
+    packets = []
+    size = SOUND_PAIRS // 2 if half else SOUND_PAIRS
+    mono = channel_mode == "mono" or (channel_mode == "auto"
+                                      and all(abs(r - left) <= tolerance for left, r in chunk))
+    flags = straight[0] | (0 if mono else straight[1] << 1) | (4 if mono else 0) | (8 if half else 0)
+    gain = [0, 0]
+    bits = None
+    for n, (left, right) in enumerate(chunk):
+        if bits is None:
+            bits = _Bits()
+            bits.put(block & 0xFFFF, 16)
+            bits.put(flags, 8)
+            bits.put(n // 2, 8)
+            index = 0
+            before, difference, mean = [0, 0], [0, 0], [1024, 1024]
+        values = ((left + right) >> 1,) if mono else (left, right - left)
+        for channel, value in enumerate(values):
+            d = value - before[channel]
+            second = d - difference[channel] if index >= 2 else d
+            before[channel], difference[channel] = value, d
+            if index >= 2:
+                gain[channel] += (d if d >= 0 else ~d) - (second if second >= 0 else ~second)
+            error = second if straight[channel] else d
+            u = 2 * error if error >= 0 else -2 * error - 1
+            k = (mean[channel] >> 4).bit_length()
+            q = u >> k
+            if q >= 8:
+                bits.put(255, 8)
+                bits.put(u, 20)
+            else:
+                bits.put((1 << q) - 1, q + 1)
+                bits.put(u & ((1 << k) - 1), k)
+            mean[channel] += u - (mean[channel] >> 3)
+        index += 1
+        if n + 1 == size or (n & 1 and len(bits.out) >= SOUND_FULL):
+            packets.append(bits.end())
+            bits = None
+    return packets, [int(gain[0] > 0), 0 if mono else int(gain[1] > 0)]
+
+
 def encode_sound(pairs, channel_mode: str = "auto", tolerance: int = 4, block: int = 0,
                  half: bool = False) -> list[bytes]:
     """The packets of the whole blocks in `pairs`, which are at 48 kHz; with `half` they are filtered first."""
@@ -173,44 +216,9 @@ def encode_sound(pairs, channel_mode: str = "auto", tolerance: int = 4, block: i
     packets = []
     straight = [0, 0]
     for at in range(0, len(pairs) - size + 1, size):
-        chunk = pairs[at:at + size]
-        mono = channel_mode == "mono" or (channel_mode == "auto"
-                                          and all(abs(r - left) <= tolerance for left, r in chunk))
-        flags = straight[0] | (0 if mono else straight[1] << 1) | (4 if mono else 0) | (8 if half else 0)
-        gain = [0, 0]
-        bits = None
-        for n, (left, right) in enumerate(chunk):
-            if bits is None:
-                bits = _Bits()
-                bits.put(block & 0xFFFF, 16)
-                bits.put(flags, 8)
-                bits.put(n // 2, 8)
-                index = 0
-                before, difference, mean = [0, 0], [0, 0], [1024, 1024]
-            values = ((left + right) >> 1,) if mono else (left, right - left)
-            for channel, value in enumerate(values):
-                d = value - before[channel]
-                second = d - difference[channel] if index >= 2 else d
-                before[channel], difference[channel] = value, d
-                if index >= 2:
-                    gain[channel] += (d if d >= 0 else ~d) - (second if second >= 0 else ~second)
-                error = second if straight[channel] else d
-                u = 2 * error if error >= 0 else -2 * error - 1
-                k = (mean[channel] >> 4).bit_length()
-                q = u >> k
-                if q >= 8:
-                    bits.put(255, 8)
-                    bits.put(u, 20)
-                else:
-                    bits.put((1 << q) - 1, q + 1)
-                    bits.put(u & ((1 << k) - 1), k)
-                mean[channel] += u - (mean[channel] >> 3)
-            index += 1
-            if n + 1 == size or (n & 1 and len(bits.out) >= SOUND_FULL):
-                packets.append(bits.end())
-                bits = None
+        sent, straight = encode_block(pairs[at:at + size], channel_mode, tolerance, block, half, straight)
+        packets += sent
         block += 1
-        straight = [int(gain[0] > 0), 0 if mono else int(gain[1] > 0)]
     return packets
 
 

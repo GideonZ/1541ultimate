@@ -374,6 +374,7 @@ e2e:
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
+  stream-compare                    x      x      x      x      x
   stream-list                       .      .      x      x      x
   stream-receiver                   x      x      x      x      x
   stream-routing                    .      .      x      x      x
@@ -403,7 +404,10 @@ e2e:
   web-tokenizer                     .      .      .      x      x
   wifi-stream-audio                 .      .      x      x      x
   wifi-stream-av                    .      .      x      x      x
+  wifi-stream-channels              .      .      x      x      x
   wifi-stream-concurrent            .      .      x      x      x
+  wifi-stream-equal                 .      .      x      x      x
+  wifi-stream-menu                  .      .      x      x      x
   wifi-stream-options               .      .      x      x      x
   wifi-stream-rate                  .      .      x      x      x
   wifi-stream-video                 .      .      x      x      x
@@ -433,8 +437,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           17     39    107    132    132
-  suite runs                       17     39    107    264    396
+  suites                           18     40    111    136    136
+  suite runs                       18     40    111    272    408
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
@@ -476,9 +480,19 @@ gateware has no Wi-Fi stream block), 503 (the Wi-Fi link is down or has no addre
 firmware has no such call). The skip names the reason. A 501 or 503 later in
 a run is a failure. `wifi-stream-wired` runs its wired checks on such a device and skips only the
 check that needs Wi-Fi streams; the screenshot suites skip when `machine:screenshot` answers 501.
+
+`wifi-stream-equal` streams over both interfaces at once and compares afterwards: each Wi-Fi picture with
+the wired picture of the same frame, and each Wi-Fi sample with the wired samples of the same moment,
+filtered for 24 kHz. It fails when nothing could be compared. `wifi-stream-channels` places the
+emulated SID with the audio mixer, in RAM, and checks which packets are mono. `wifi-stream-menu` starts
+and stops the streams from the on-device Streams menu and restores the settings it changes; the case of
+a missing Wi-Fi link is reported as not run.
 A frame that the device ended early is counted apart from malformed
 packets and is reported by the acceptance and soak runs. `stream-receiver` runs without a device and checks the receiver library in
-`tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants.
+`tests/lib/stream_receiver.py` and the rule for radio stalls against synthetic packets and against deliberately defective variants;
+it also decodes the examples of `doc/stream_formats.md`. `stream-compare` runs without a device and checks that the comparison of
+`wifi-stream-equal` finds one wrong pixel or sample planted in synthetic recordings. The vectors of the two Wi-Fi formats are in
+`tests/lib/stream_vectors.txt`.
 
 Wi-Fi can stop for a moment without a fault of the device. The acceptance run calls a pause of the reception of
 more than 100 ms a radio stall. More than 3 audio packets in 10 minutes lost at other times than the second after a stall fail the run, and so do a stall
@@ -488,7 +502,7 @@ The acceptance and soak suites are manual and write a JSON summary of the measur
 `--summary` or to a file in the temporary directory:
 
 ```sh
-./run-tests -s wifi-stream-acceptance u64     # about 35 minutes
+./run-tests -s wifi-stream-acceptance u64     # about 65 minutes
 ./run-tests -s wifi-stream-soak --soak-profile stress u64   # ten minutes; soak is half an hour
 ```
 
