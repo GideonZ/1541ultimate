@@ -540,6 +540,9 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "stream-compare", "tests/lib/stream_compare_test.py", "", profile=profiles.SMOKE),
     # Needs no device: the menu entries and keys of the stream suites, and that the menu suite restores the settings.
     Suite("e2e", "stream-suites", "tests/lib/stream_suites_test.py", "", profile=profiles.SMOKE),
+    # Needs no device: the stream state, screenshot, race, option, menu and live change suites pass on a simulated
+    # device and fail on it with each planted defect.
+    Suite("e2e", "stream-model", "tests/lib/e2e_streams_sim_test.py", "", profile=profiles.SMOKE),
     # The wifi-stream-* and screenshot* suites skip, never pass, on a device without Wi-Fi streams or screenshots.
     # Each runs on PAL and NTSC where the device switches.
     # Wi-Fi audio alone, auto, stereo and mono at 48 and 24 kHz: no packet missing, the tone ladder at the right pitch.
@@ -594,6 +597,16 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # GET /v1/streams reports exactly the running streams, on both interfaces and for every option, time limit and bus mode.
     Suite("e2e", "stream-list", "tests/e2e/network/stream_list_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Every state of Wi-Fi and Ethernet video and sound and the steps between them: list, packets, silence of
+    # what is off, a screenshot, Wi-Fi equal to Ethernet. deep takes all 64 steps.
+    Suite("e2e", "stream-states", "tests/e2e/network/stream_states_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Clients that take screenshots without a pause under each stream load: right pictures, no old or torn one.
+    Suite("e2e", "screenshot-hammer", "tests/e2e/av/screenshot_hammer_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Simultaneous starts and stops, abandoned screenshots, reset and menu, receivers that are gone, time limits.
+    Suite("e2e", "stream-races", "tests/e2e/network/stream_races_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Drives the machine's online file search (Assembly 64, or CommoServe on a
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
@@ -820,6 +833,9 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Wi-Fi and wired streams together for ten minutes (stress) or half an hour (soak) with start and stop cycles,
     # PAL/NTSC switches, concurrent screenshots, palette changes and heap checks; writes a JSON summary.
+    # A seeded random walk over stream starts, stops, option and standard changes and screenshots; --seed repeats it.
+    Suite("soak", "stream-walk", "tests/soak/network/stream_walk_soak_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),
     Suite("soak", "wifi-stream-soak", "tests/soak/network/wifi_stream_soak_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --profile @SOAKPROFILE@", manual=True),
     # Physical Pico 2 W fixture; selected explicitly with -s after setup.
