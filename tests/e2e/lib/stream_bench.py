@@ -827,7 +827,9 @@ class Rig:
         expect(repeated <= max(LOSS_FLOOR, MAX_LOSS * received),
                f"{NAMES[key]}: {repeated} of {received} packets came twice")
         expect(missing <= max(LOSS_FLOOR, MAX_LOSS * received),
-               f"{NAMES[key]}: {missing} packets lost of {received + missing}")
+               f"{NAMES[key]}: {missing} packets lost of {received + missing}"
+               + (f", and this computer dropped {sink.udp.overflowed} since the start of the suite"
+                  if sink.udp and sink.udp.overflowed else ""))
         return data
 
     def trim(self, before: float) -> None:

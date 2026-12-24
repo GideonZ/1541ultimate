@@ -34,6 +34,7 @@ import multiprocessing
 import os
 import socket
 import struct
+import sys
 import threading
 import time
 from array import array
@@ -1057,7 +1058,9 @@ def is_multicast(address: str) -> bool:
         return False
 
 
-SO_TIMESTAMPNS = 35             # of Linux; the socket module has no name for it
+# Of Linux; the socket module has no names for them.
+SO_TIMESTAMPNS, SO_RXQ_OVFL = 35, 40
+SWITCH_S = 0.0001
 TIMESPEC = struct.Struct("@ll")
 
 
@@ -1084,6 +1087,7 @@ class UdpReceiver:
         self.name = name
         self.foreign = 0
         self.address_probes = 0
+        self.overflowed = 0         # datagrams this computer dropped, because the thread read too slowly
         self._accept = accept
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1112,20 +1116,23 @@ class UdpReceiver:
         self._sock.settimeout(0.1)
         with contextlib.suppress(OSError):          # Linux only; elsewhere the time of reading is used
             self._sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+            self._sock.setsockopt(socket.SOL_SOCKET, SO_RXQ_OVFL, 1)
 
-    @staticmethod
-    def _arrival(ancillary: list) -> float:
+    def _arrival(self, ancillary: list) -> float:
         now, clock = time.monotonic(), time.time()
         for level, kind, data in ancillary:
-            if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS and len(data) >= TIMESPEC.size:
+            if level == socket.SOL_SOCKET and kind == SO_RXQ_OVFL and len(data) == 4:
+                self.overflowed = int.from_bytes(data, sys.byteorder)
+            elif level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS and len(data) >= TIMESPEC.size:
                 seconds, nanoseconds = TIMESPEC.unpack_from(data)
-                return now - max(0.0, clock - seconds - nanoseconds / 1e9)
+                now -= max(0.0, clock - seconds - nanoseconds / 1e9)
         return now
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                data, ancillary, _flags, sender = self._sock.recvmsg(2048, socket.CMSG_SPACE(TIMESPEC.size))
+                data, ancillary, _flags, sender = self._sock.recvmsg(
+                    2048, socket.CMSG_SPACE(TIMESPEC.size) + socket.CMSG_SPACE(4))
             except TimeoutError:
                 continue
             except OSError:
@@ -1140,6 +1147,9 @@ class UdpReceiver:
             self.sink.feed(data, now, f"{sender[0]}:{sender[1]}")
 
     def start(self) -> UdpReceiver:
+        # A computing thread keeps Python's lock for this long, once for each datagram: 5 ms by default, which
+        # is too long for the 4,000 datagrams a second of the wired video.
+        sys.setswitchinterval(min(sys.getswitchinterval(), SWITCH_S))
         self._thread.start()
         return self
 

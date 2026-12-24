@@ -16,6 +16,7 @@ import math
 import random
 import socket
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -932,6 +933,36 @@ def case_time_of_arrival():
     expect(all(-0.002 < delay < 0.05 for delay in late), f"packets are stamped {late} s after they were sent")
 
 
+def case_packets_this_computer_drops():
+    """Datagrams that find the buffer of the socket full are counted, so that they are not held against the device."""
+    seen = []
+    udp = sr.UdpReceiver(SimpleNamespace(feed=lambda data, _now, _sender: seen.append(data)))
+    udp._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+        for _ in range(50):
+            out.sendto(bytes(780), ("127.0.0.1", udp.port))
+        with udp:
+            time.sleep(0.2)
+            out.sendto(b"last", ("127.0.0.1", udp.port))
+            time.sleep(0.2)
+    expect(seen and seen[-1] == b"last" and udp.overflowed == 51 - len(seen) > 0,
+           f"{len(seen)} of 51 datagrams arrived, {udp.overflowed} counted as dropped")
+
+
+def case_receiving_beside_a_computation():
+    """4,000 datagrams a second arrive in time while the main thread computes."""
+    sender = ("import socket, sys, time\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\nbegan = time.monotonic()\n"
+              "for i in range(4000):\n    s.sendto(bytes(780), ('127.0.0.1', int(sys.argv[1])))\n"
+              "    time.sleep(max(0, began + i / 4000 - time.monotonic()))\n")
+    seen = []
+    with sr.UdpReceiver(SimpleNamespace(feed=lambda data, _now, _sender: seen.append(data))) as udp:
+        with subprocess.Popen([sys.executable, "-c", sender, str(udp.port)]) as process:
+            while process.poll() is None:
+                sum(i * i for i in range(20000))
+        at_the_end = len(seen)
+    expect(at_the_end >= 3900, f"{at_the_end} of 4000 datagrams were read when the last one was sent")
+
+
 def case_address_probe_is_not_a_packet():
     sink = sr.AudioReceiver("wifi")
     with sr.UdpReceiver(sink, name="probe") as udp, \
@@ -1037,6 +1068,8 @@ CASES = (
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),
     ("a packet has its time of arrival, not that of its reading", case_time_of_arrival),
+    ("datagrams that this computer drops are counted", case_packets_this_computer_drops),
+    ("4,000 datagrams a second beside a computation", case_receiving_beside_a_computation),
     ("the address probe of a stream start is not counted as a packet", case_address_probe_is_not_a_packet),
     ("screenshot PNG and raw decode", case_screenshot_formats),
     ("the colour bars check finds a wrong column and a black picture", case_bars_picture),
