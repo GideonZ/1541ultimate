@@ -10,6 +10,7 @@
 #include "socket_keepalive.h"
 #include "socket_gui.h"
 #include "socket_stream.h"
+#include "telnet_password.h"
 
 #include "screen.h"
 #include "screen_vt100.h"
@@ -39,6 +40,11 @@ static void socket_gui_listen_task(void *a)
 // sessions cannot drain the shared lwIP netconn pool (which would also take
 // REST/FTP down).
 #define TELNET_MAX_SESSIONS 4
+// Callers that arrive together wait in the listen backlog from their SYN until accept(); each
+// one beyond the sessions is accepted, told so and closed, with 100 ms between them. A backlog of
+// just TELNET_MAX_SESSIONS fills in a burst, and lwIP then drops the next SYN, which the caller
+// sends again after 1 s. So it is larger, as that of HTTP; it must not exceed DEFAULT_ACCEPTMBOX_SIZE.
+#define TELNET_LISTEN_BACKLOG 8
 static int telnet_sessions = 0;
 
 static void socket_gui_set_timeouts(int socket_fd)
@@ -77,8 +83,7 @@ void SocketGui :: effectuate_settings(void)
 }
 
 static bool socket_ensure_authenticated(SocketStream *str) {
-    char buf[32 + 1];
-    char pos;
+    TelnetPasswordLine line;
     int failure_sleep = 1;
     bool disconnect = false;
     bool authenticated = false;
@@ -91,8 +96,10 @@ static bool socket_ensure_authenticated(SocketStream *str) {
     while (!disconnect && !authenticated && attempts > 0) {
         str->write("Password: ", 10);
         str->write("\xff\xfb\x01", 3);  // Telnet: IAC WILL ECHO (Disable client local echo)
-        pos = 0;
+        line.reset();
         while (true) {
+            // get_char() has already taken the client's Telnet commands out (TelnetFilter):
+            // what it returns is data, and a 255 is a literal 255 (IAC IAC).
             int ch = str->get_char();
             if (ch == -1) {  // No data yet
                 continue;
@@ -101,29 +108,18 @@ static bool socket_ensure_authenticated(SocketStream *str) {
                 disconnect = true;
                 break;
             }
-            else if (ch == '\xff') {  // Telnet IAC: ignore commands (discard the next two bytes)
-                int ignore = 2;
-                while (!disconnect && ignore > 0) {
-                    int cmd = str->get_char();
-                    if (cmd == -2) {
-                        disconnect = true;
-                    }
-                    else if (cmd >= 0) {
-                        --ignore;
-                    }
-                }
-                if (disconnect)
-                    break;
+            TelnetPasswordLine::Result key = line.feed((uint8_t)ch);
+            if (key == TelnetPasswordLine::STORED) {
+                str->write("*", 1);
             }
-            else if (ch == '\r') {
-                continue;  // Ignore CR and wait for LF
+            else if (key == TelnetPasswordLine::ERASED) {
+                str->write("\b \b", 3);
             }
-            else if (ch == '\0' || ch == '\n') {  // End of line (or NULL byte)
-                buf[pos] = 0;
+            else if (key == TelnetPasswordLine::END) {
                 str->write("\r\n", 2);
                 str->sync();
                 password = networkConfig.cfg->get_string(CFG_NETWORK_PASSWORD);
-                if (!*password || strcmp(buf, password) == 0) {
+                if (!*password || strcmp(line.text(), password) == 0) {
                     printf("Telnet connection logged in\n");
                     authenticated = true;
                 }
@@ -138,18 +134,6 @@ static bool socket_ensure_authenticated(SocketStream *str) {
                         ;
                 }
                 break;
-            }
-            else if (ch == '\b' || ch == '\x7f' || ch == '\x7e') {  // Backspace in some form
-                if (pos > 0) {
-                    str->write("\b \b", 3);
-                    --pos;
-                }
-            }
-            else {
-                if (pos < sizeof(buf) - 1) {   // Buffer
-                    buf[pos++] = (ch & 0xff);
-                    str->write("*", 1);
-                }
             }
         }
         str->write("\xff\xfc\x01", 3);  // Telnet: IAC WONT ECHO (Enable client local echo)
@@ -261,7 +245,7 @@ int SocketGui :: listenTask(void)
 			continue;
 		}
 
-		listen(sockfd, 2);
+		listen(sockfd, TELNET_LISTEN_BACKLOG);
 
 		while(enabled) {
 			clilen = sizeof(cli_addr);

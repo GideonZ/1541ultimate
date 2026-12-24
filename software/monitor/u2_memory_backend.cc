@@ -70,21 +70,10 @@ void U2MemoryBackend :: write_block(uint16_t address, const uint8_t *src, uint16
 
 bool U2MemoryBackend :: resolved_cpu_port(uint8_t *out) const
 {
-    // Best source: a value the 6510 itself reported. The BRK capture stub runs
+    // Only a value the 6510 itself reported will do. The BRK capture stub runs
     // LDA $01 on the CPU, so while a debug context is held this is exact.
     if (observed_cpu_port_valid) {
         if (out) *out = observed_cpu_port & 0x07;
-        return true;
-    }
-    // Otherwise the DDR-resolved NMI capture (input lines read high, what the
-    // PLA banks on), taken at every freeze/monitor-open and valid until
-    // C64::unfreeze() — cannot go stale while frozen (6510 halted); on a
-    // running machine it's the port as sampled.
-    uint8_t port, ddr;
-    if (machine && machine->get_captured_cpu_port(&port, &ddr)) {
-        if (out) {
-            *out = (uint8_t)(((port & ddr) | (uint8_t)(~ddr)) & 0x07);
-        }
         return true;
     }
     return false;
@@ -109,9 +98,6 @@ void U2MemoryBackend :: set_observed_cpu_port(uint8_t cpu_port)
 
 void U2MemoryBackend :: begin_session(void)
 {
-    if (machine) {
-        machine->capture_cpu_port_via_nmi();
-    }
     if (!machine || !machine->exists() || machine->is_accessible()) {
         return;
     }
@@ -122,10 +108,6 @@ void U2MemoryBackend :: begin_session(void)
 
 void U2MemoryBackend :: invalidate_live_cpu_port_cache(void)
 {
-    // Only the BRK reading; the NMI sample has its own lifetime, ended by
-    // C64::unfreeze()/C64::reset(). Dropping it too would lose the only
-    // reading available when left on a still-frozen machine, which cannot
-    // take another one.
     observed_cpu_port_valid = false;
 }
 

@@ -32,7 +32,7 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                             if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
-from api import UltimateApi  # noqa: E402
+from api import READY_WINDOW, SCREEN_RAM, UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception,  # noqa: E402
                     suite_fail, suite_ok, warn)
 
@@ -74,6 +74,10 @@ def reset_under_dialog(api: UltimateApi) -> None:
     unwind path; it is not a RED reproducer, because the unfixed firmware also
     resets here. F3 is the only key pressed to open the screen; no menu row is
     navigated or activated.
+
+    Only a menu that holds the machine closes. The HDMI overlay leaves the
+    machine running, so the reset has nothing to take back from it and it stays
+    open over the reset machine. The blanked screen shows that the reset ran.
     """
     api.machine.menu_button()
     time.sleep(1.5)
@@ -81,13 +85,17 @@ def reset_under_dialog(api: UltimateApi) -> None:
     time.sleep(1.0)
     if not any(HELP_MARKER in row for row in api.machine.menu_rows()):
         raise Failure("the help screen did not open")
+    held = not api.machine.cpu_runs()
+    if not held:
+        api.machine.writemem(SCREEN_RAM, bytes([0x20]) * READY_WINDOW)
     api.machine.reset(force=True, wait=False)
     if wait_answers(api, ANSWER_TIMEOUT_SECONDS) is None:
         raise Failure("the device stopped answering after machine:reset with the help screen open")
     time.sleep(SETTLE_SECONDS)
     if api.machine.menu_open():
         api.machine.close_menu_from_anywhere()
-        raise Failure("the menu was still open after machine:reset with the help screen open")
+        if held:
+            raise Failure("the menu was still open after machine:reset with the help screen open")
     if not api.machine.wait_until_ready():
         raise Failure("the machine did not reach READY after machine:reset with the help screen open")
 
@@ -140,7 +148,7 @@ def main() -> int:
                            f"{refused} resets refused so far")
         stop.set()
         thread.join(timeout=5)
-        with check(f"machine:reset with a blocking dialog open, {POPUP_ROUNDS} times: it resets, the menu closes"):
+        with check(f"machine:reset with a blocking dialog open, {POPUP_ROUNDS} times: it resets, a menu holding the machine closes"):
             for _ in range(POPUP_ROUNDS):
                 reset_under_dialog(api)
         with check("few resets were refused in the race rounds"):

@@ -28,6 +28,12 @@ class Keyboard_VT100 : public Keyboard
     // When the ESC that entered e_esc_escape was read, so a lone ESC can be told
     // from a sequence whose remaining bytes have not arrived. See getch().
     uint16_t escape_started_ms;
+    // The last byte was a CR. A Telnet client ends a line with CR LF (or CR NUL),
+    // so the LF or NUL after it is the same Enter key, not Ctrl+J. See getch().
+    bool after_cr;
+    // pending_char was pushed by the user interface (push_head), not handed back
+    // from the client's bytes (return_unused), so it leaves after_cr alone.
+    bool pending_pushed;
 public:
 	Keyboard_VT100(Stream *s) {
 		stream = s;
@@ -35,6 +41,8 @@ public:
 		escape_value = 0;
         pending_char = 0;
         escape_started_ms = 0;
+        after_cr = false;
+        pending_pushed = false;
 	}
 
     ~Keyboard_VT100() {

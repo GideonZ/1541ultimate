@@ -34,6 +34,7 @@ import rest as rest_lib
 from api import UltimateApi
 import targets
 from report import Failure, teardown_step, check, format_exception, suite_fail, suite_ok
+from wait import wait_until
 from ui_backend import Browser, add_mode_argument, make_browser, plan_overlay_navigation, strip_frame
 
 FTP_USER = "user"
@@ -331,6 +332,11 @@ def main() -> int:
                 api.configs.set("Drive A Settings", "Leave Menu on Mount", leave)
                 browser.backend.ensure_ready()
                 run_mount_test(args.host, args.password, browser, args.test_dir)
+                # The menu closes after the image is mounted. A key sent in
+                # between goes to a menu that is about to go away.
+                if leave == "Yes" and browser.backend.reopens_menu:
+                    wait_until(browser.backend.menu_closed,
+                               "the menu to close after the mount", timeout=5.0)
 
         suite_ok("browser_long_filename_test")
         return 0

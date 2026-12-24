@@ -26,6 +26,7 @@ import pacing
 import rest as rest_lib
 import machine as machine_lib  # noqa: E402
 import targets
+import wait as wait_lib
 from api import UltimateApi
 from av_stream import AvStreamCapture, assert_frames_differ, assert_not_black, video_frames
 from report import Failure, check, check_skip, detail, format_exception, section, suite_fail, suite_ok, warn
@@ -4573,6 +4574,44 @@ class MonitorContext:
     password: str | None = None
 
 
+def run_menu_after_debug_go_test(context: MonitorContext) -> None:
+    """The menu takes keys after the debugger's G closed it and let a program run."""
+    if context.mode == MODE_TELNET:
+        check_skip("G in the debugger closes the device's own menu, not a Telnet session")
+        return
+    session = context.session
+    address, counter = 0xC000, 0xC010
+    # loop: INC counter; JMP loop
+    program = bytes((0xEE, counter & 0xFF, counter >> 8,
+                     0x4C, address & 0xFF, address >> 8))
+
+    def menu_closed() -> bool:
+        return not UltimateApi(context.device_host, context.password,
+                               REST_TIMEOUT_SECONDS).machine.menu_open()
+
+    try:
+        write_rest_memory_confirmed(context.rest_host, address, program)
+        session.goto(f"{address:04X}")
+        ensure_view(session, "ASM ")
+        session.send_char("D")
+        screen = wait_until(session, lambda snapshot: "Dbg" in snapshot.text())
+        if "Dbg" not in screen.text():
+            raise Failure(f"the debugger did not start\n{screen.text()}")
+        try:
+            session.send_char("G")
+        except Failure:
+            # The key closes the menu, so there is no screen left to read.
+            pass
+        wait_lib.wait_until(menu_closed, "G in the debugger to close the menu", timeout=5.0)
+        session.enter_monitor()
+        screen = session.goto("E000")
+        if "Dbg" in screen.text():
+            raise Failure(f"the ended debugger session is still shown\n{screen.text()}")
+    finally:
+        reset_rest_machine(context.control, None)
+        ensure_monitor_open(session)
+
+
 def run_file_picker_shortcut_test(context: MonitorContext) -> None:
     """The Load file picker ignores C=+O, C=+R and C=+I.
 
@@ -4774,8 +4813,42 @@ def run_program_vic_bank_test(context: MonitorContext) -> None:
         session.enter_monitor()
 
 
+def run_program_cpu_bank_test(context: MonitorContext) -> None:
+    """The footer names the CPU bank a running program selects, as it changes."""
+    if context.is_u2:
+        check_skip("a cartridge knows the bank only once the debugger has stopped the program")
+        return
+    if context.frozen:
+        check_skip("no program runs while the menu holds the machine")
+        return
+    session = context.session
+    address, request = 0x1000, 0x1010
+    # SEI; loop: LDA request; STA $01; JMP loop. Writing $01 all the time keeps
+    # the VIC-II's bytes coming into the RAM under the port.
+    program = bytes((0x78, 0xAD, request & 0xFF, request >> 8, 0x85, 0x01,
+                     0x4C, (address + 1) & 0xFF, address >> 8))
+    try:
+        write_rest_memory_confirmed(context.rest_host, request, b"\x37")
+        write_rest_memory_confirmed(context.rest_host, address, program)
+        session.goto_run(f"{address:04X}")
+        # Bank 0 maps the same memory as bank 4 and is shown as 4.
+        for bank in (7, 6, 5, 4, 3, 2, 1, 7):
+            write_rest_memory_confirmed(context.rest_host, request, bytes((0x30 | bank,)))
+            for _ in range(5):
+                screen = session.goto(f"{address:04X}")
+                live = re.search(r"(?:CPU|C(?=[0-7]O))([0-7])", screen.line(find_status_line(screen)))
+                if live is None or int(live.group(1)) != bank:
+                    raise Failure(f"the program selected bank {bank}, the footer shows "
+                                  f"{screen.line(find_status_line(screen))!r}")
+    finally:
+        reset_rest_machine(context.control, None)
+        ensure_monitor_open(session)
+
+
 # Checks that --test runs on their own; the full run includes them too.
 SELECTABLE_CHECKS: dict[str, tuple[str, Callable[[MonitorContext], None]]] = {
+    "menu-after-debug-go": ("the menu takes keys after G in the debugger",
+                            run_menu_after_debug_go_test),
     "picker-shortcuts": ("the file picker ignores C=+O, C=+R and C=+I",
                          run_file_picker_shortcut_test),
     "long-save-name": ("Save keeps the whole of a long file name",
@@ -4786,6 +4859,8 @@ SELECTABLE_CHECKS: dict[str, tuple[str, Callable[[MonitorContext], None]]] = {
                            run_overwrite_declined_test),
     "program-vic-bank": ("the footer shows the running program's VIC bank",
                          run_program_vic_bank_test),
+    "program-cpu-bank": ("the footer shows the running program's CPU bank",
+                         run_program_cpu_bank_test),
 }
 
 

@@ -375,7 +375,7 @@ class DeviceDouble:
         return None
 
     def _version(self, params):
-        return 200, self._json({"version": "0.1"}), "application/json"
+        return 200, self._json({"version": "1.0"}), "application/json"
 
     def _info(self, params):
         info = {

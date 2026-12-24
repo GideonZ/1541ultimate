@@ -47,7 +47,7 @@ public:
 		killChildren();
 	}
 
-	void killChildren(void) {
+	virtual void killChildren(void) {
 		for (int i=0;i<children.get_elements();i++) {
 			delete children[i];
 		}

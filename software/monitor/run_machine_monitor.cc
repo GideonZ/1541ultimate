@@ -252,6 +252,11 @@ void UserInterface :: run_machine_monitor(MemoryBackend *backend)
 #endif
         }
     } while (reopen_after_reset && host->exists());
+    // run_once() rebuilds the windows only for a host that is not permanent. On
+    // the HDMI overlay the menu would come back without a browser to take keys.
+    if (torn_down_host && host->exists() && host->is_permanent()) {
+        appear();
+    }
 }
 
 extern "C" bool machine_monitor_request_global_reset_cancel(void)
@@ -270,14 +275,6 @@ extern "C" bool machine_monitor_request_global_reset_cancel(void)
     // on every REST/menu reset that happens to fire while the monitor is visible.
     active_reset_monitor->request_debug_reset_cancel();
     return true;
-}
-
-extern "C" bool machine_monitor_debug_has_captured_cpu_port(void)
-{
-    if (!active_reset_monitor) {
-        return false;
-    }
-    return active_reset_monitor->debug_observed_cpu_port_held();
 }
 
 extern "C" bool machine_monitor_global_reset_sees_debug_session(void)

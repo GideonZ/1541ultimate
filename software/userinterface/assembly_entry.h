@@ -79,5 +79,10 @@ public:
     IndexedList<Browsable *> *getSubItems(int &error) {
         return wrappedEntry->getSubItems(error);
     }
+
+    // The children belong to the wrapped entry, so a reload must discard them there.
+    void killChildren(void) {
+        wrappedEntry->killChildren();
+    }
 };
 #endif

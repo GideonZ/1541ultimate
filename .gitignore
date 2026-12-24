@@ -58,13 +58,17 @@ roms/JiffyDOS_1541_6.00_(rebadged_5.0).bin
 runs
 software/api/tests/inputApiValidationTest
 software/api/tests/inputApiStateTest
+software/api/tests/jsonParserTest
 software/io/usb/tests/keyboardC64ClearTest
 software/io/usb/tests/usbHidKeyboardTest
 software/io/usb/tests/usbHidMouseTest
+software/io/usb/tests/usbScsiExecTest
 software/io/usb/tests/usbHidParserFaultsTest
 software/io/usb/tests/usbHidSelectionTest
 software/io/usb/tests/usbKeyboardQueueTest
 software/io/usb/tests/vt100EscapeTest
+software/io/usb/tests/telnetFilterTest
+software/io/usb/tests/telnetFilterTestUnsigned
 software/Debug
 software/Lean
 software/PathTest

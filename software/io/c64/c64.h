@@ -326,18 +326,6 @@ class C64 : public GenericHost, ConfigurableObject
     // un-stops the CPU instead of clearing C64_MODE, so a debug launch NMI raised
     // while the CPU was stopped survives the un-stop and is taken by the 6510.
     bool nmi_on_resume;
-    // 6510 port as the running program had it, read by an NMI stub before
-    // the freeze halts the CPU. The FPGA 6510 does not write its port
-    // through to RAM, so a DMA read of $0001 cannot supply this.
-    bool cpu_port_captured;
-    uint8_t captured_cpu_port;
-    uint8_t captured_cpu_ddr;
-    // Set once the host has proved it does not deliver the cartridge NMI, after
-    // enough consecutive misses that a single interrupt-masked program cannot
-    // account for them.
-    bool cpu_port_capture_unavailable;
-    uint8_t cpu_port_capture_failures;
-    static const uint8_t CPU_PORT_CAPTURE_MAX_FAILURES = 3;
     void determine_d012(void);
     void goUltimax(void);
     void backup_io(void);
@@ -394,19 +382,6 @@ public:
     	this->client = client;
     	freeze();
     	unlock_ownership();
-    }
-    // Runs a short stub on the live 6510 through the NMI vector to read
-    // $00/$01, then restores everything it touched. Returns false when the
-    // stub did not run, which is the case on a host that does not deliver
-    // the cartridge NMI.
-    bool capture_cpu_port_via_nmi(void);
-    // Drop the sample when the program is about to run: it can rewrite $01.
-    void invalidate_captured_cpu_port(void) { cpu_port_captured = false; }
-    bool get_captured_cpu_port(uint8_t *port, uint8_t *ddr) const {
-        if (!cpu_port_captured) return false;
-        if (port) *port = captured_cpu_port;
-        if (ddr) *ddr = captured_cpu_ddr;
-        return true;
     }
     void release_ownership(void) {
     	lock_ownership();

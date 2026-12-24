@@ -7,11 +7,12 @@
  */
 
 #include "filesystem_ftp.h"
+#include "ftp_directory.h"
 #include "filemanager.h"
 #include "node_directfs.h"
 #include "network_config.h"
 #include "init_function.h"
-#include "json.h"
+#include "json_file.h"
 extern "C" {
 void url_decode(char *src, char *dest, int max);
 }
@@ -204,13 +205,18 @@ FRESULT FileSystemFTP::dir_open(const char *path, Directory **dir)
 {
     printf("[FTP-FS] dir_open('%s')\n", path ? path : "(null)");
 
-	DirectoryOnFTP *newdir = new DirectoryOnFTP(this);
 	if (!path) {
 	    path = "/";
 	}
     mstring full_path;
     build_ftp_path(path, full_path);
-	FRESULT res = newdir->list(full_path.c_str());
+    if (connect_if_needed() < 0) {
+        printf("[FTP-FS] Not connected, cannot list '%s'\n", full_path.c_str());
+        return FR_NO_FILESYSTEM;
+    }
+
+	DirectoryOnFTP *newdir = new DirectoryOnFTP(this);
+	FRESULT res = newdir->list(client, full_path.c_str());
 
 	if (res == FR_OK) {
 		*dir = newdir;
@@ -218,172 +224,6 @@ FRESULT FileSystemFTP::dir_open(const char *path, Directory **dir)
 		delete newdir;
 	}
 	return res;
-}
-
-/*************************************************************/
-/* DirectoryOnFTP                                            */
-/*************************************************************/
-
-FRESULT DirectoryOnFTP::get_entry(FileInfo &info)
-{
-    if (index >= children.get_elements()) {
-        return FR_NO_FILE;
-    }
-
-    FileInfo *child = children[index++];
-    info.copyfrom(child);
-    return FR_OK;
-}
-
-/********************/
-/* FTP LIST Parse   */
-/********************/
-
-static bool parse_ftp_list_line(const char *line, char *name, int namesize, uint32_t *size, bool *is_dir)
-{
-    *is_dir = false;
-    *size = 0;
-    name[0] = '\0';
-
-    if (!line || !line[0]) {
-        return false;
-    }
-
-    // Unix-style: "drwxr-xr-x  2 user group  4096 Jan 01 12:00 dirname"
-    if (line[0] == 'd' || line[0] == '-' || line[0] == 'l') {
-        *is_dir = (line[0] == 'd');
-
-        // Find the filename — it's after the date/time field.
-        // Skip permissions, links, owner, group, size, month, day, time/year
-        // Strategy: scan from the right for the name after the last time/year field
-        const char *p = line;
-        int fields = 0;
-        while (*p && fields < 8) {
-            // skip whitespace
-            while (*p == ' ' || *p == '\t') {
-                p++;
-            }
-            if (!*p) {
-                break;
-            }
-            // Parse size from field 4 (0-indexed)
-            if (fields == 4) {
-                *size = (uint32_t)strtoul(p, NULL, 10);
-            }
-            // skip field content
-            while (*p && *p != ' ' && *p != '\t') {
-                p++;
-            }
-            fields++;
-        }
-        // skip whitespace before filename
-        while (*p == ' ' || *p == '\t') {
-            p++;
-        }
-        if (*p) {
-            // For symlinks, strip " -> target"
-            const char *arrow = strstr(p, " -> ");
-            int len = arrow ? (int)(arrow - p) : (int)strlen(p);
-            // Trim trailing \r\n
-            while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == '\n')) {
-                len--;
-            }
-            if (len >= namesize) {
-                len = namesize - 1;
-            }
-            memcpy(name, p, len);
-            name[len] = '\0';
-            return len > 0;
-        }
-        return false;
-    }
-
-    // Windows-style: "01-01-24  12:00PM  <DIR>  dirname" or "01-01-24  12:00PM  12345 filename"
-    if (line[0] >= '0' && line[0] <= '9') {
-        const char *p = line;
-        // Skip date
-        while (*p && *p != ' ') p++;
-        while (*p == ' ') p++;
-        // Skip time
-        while (*p && *p != ' ') p++;
-        while (*p == ' ') p++;
-        // <DIR> or size
-        if (strncmp(p, "<DIR>", 5) == 0) {
-            *is_dir = true;
-            p += 5;
-        } else {
-            *size = (uint32_t)strtoul(p, NULL, 10);
-        }
-        while (*p && *p != ' ') p++;
-        while (*p == ' ') p++;
-        // Remainder is filename
-        int len = (int)strlen(p);
-        while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == '\n')) {
-            len--;
-        }
-        if (len >= namesize) {
-            len = namesize - 1;
-        }
-        memcpy(name, p, len);
-        name[len] = '\0';
-        return len > 0;
-    }
-
-    return false;
-}
-
-FRESULT DirectoryOnFTP::list(const char *ftp_path)
-{
-    if (ftpfs->connect_if_needed() < 0) {
-        printf("[FTP-FS] Not connected, cannot list '%s'\n", ftp_path);
-        return FR_NO_FILESYSTEM;
-    }
-
-    static const int kListBufSize = 16384;
-    char *buf = new char[kListBufSize];
-    if (!buf) {
-        return FR_NOT_ENOUGH_CORE;
-    }
-
-    int bytes_read = 0;
-    FTPClient *client = ftpfs->get_client();
-    if (client->list(ftp_path, buf, kListBufSize, &bytes_read) < 0) {
-        printf("[FTP-FS] LIST '%s' failed\n", ftp_path);
-        delete[] buf;
-        return FR_NO_PATH;
-    }
-
-    printf("[FTP-FS] LIST '%s': %d bytes\n", ftp_path, bytes_read);
-
-    // Parse line by line
-    char name[128];
-    uint32_t size;
-    bool is_dir;
-    char *line = buf;
-    while (line && *line) {
-        char *next = strchr(line, '\n');
-        if (next) {
-            *next = '\0';
-            next++;
-        }
-
-        if (parse_ftp_list_line(line, name, sizeof(name), &size, &is_dir)) {
-            // Skip . and ..
-            if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
-                FileInfo *inf = new FileInfo(name);
-                inf->attrib = (is_dir) ? AM_DIR : 0;
-                inf->size   = size;
-                inf->fs     = ftpfs;
-                get_extension(name, inf->extension, true);
-                children.append(inf);
-            }
-        }
-        line = next;
-    }
-
-    delete[] buf;
-    printf("[FTP-FS] '%s': %d entries\n", ftp_path, children.get_elements());
-    return FR_OK;
 }
 
 /*************************************************************/
@@ -482,6 +322,8 @@ void add_ftp_to_root(void *_context, void *_param)
 
 InitFunction init_ftp_fs("FTP Filesystem", add_ftp_to_root, NULL, NULL, 31);
 
+static const size_t FTP_SERVER_TOKENS = 1024;
+
 void FTPRootNode :: load_servers()
 {
     File *fi;
@@ -498,14 +340,17 @@ FRESULT FTPRootNode :: save_servers()
     File *fo;
     FileManager *fm = FileManager :: getFileManager();
     fm->create_dir(CFG_FILEPATH);
-    FRESULT fres = fm->fopen(CFG_FILEPATH, FTP_SERVERS, FA_WRITE | FA_CREATE_ALWAYS, &fo);
+    FRESULT fres = keep_unreadable_json_file(CFG_FILEPATH, FTP_SERVERS, FTP_SERVER_TOKENS);
+    if (fres == FR_OK) {
+        fres = fm->fopen(CFG_FILEPATH, FTP_SERVERS, FA_WRITE | FA_CREATE_ALWAYS, &fo);
+    }
     if (fres != FR_OK) {
         return fres;
     }
 
     JSON_Object *root = JSON::Obj();
     JSON_List *servers = JSON::List();
-    root->add("version", 1);
+    root->add("version", JSON_FILE_VERSION);
     root->add("servers", servers);
 
     for (int i=0; i < children.get_elements(); i++) {
@@ -536,20 +381,10 @@ FRESULT FTPRootNode :: save_servers()
 
 void FTPRootNode :: load_servers_impl(File *f)
 {
-    uint32_t size = f->get_size();
-    if ((size > 12288) || (size < 2)) { // max 12K FTP server config file
-        return;
-    }
-    char *buffer = new char[size+1];
-
-    uint32_t transferred;
-    f->read(buffer, size, &transferred);
-    buffer[transferred] = 0;
-
-    JSON *root_json = NULL;
-    int tokens = convert_text_to_json_objects(buffer, transferred, 1024, &root_json);
-    if ((tokens > 0) && root_json && (root_json->type() == eObject)) {
-        JSON *servers_json = ((JSON_Object *)root_json)->get("servers");
+    JSON_Object *root_json;
+    read_json_file(f, FTP_SERVER_TOKENS, &root_json);
+    if (root_json) {
+        JSON *servers_json = root_json->get("servers");
         if (servers_json && (servers_json->type() == eList)) {
             JSON_List *servers = (JSON_List *)servers_json;
             for (int i=0; i < servers->get_num_elements(); i++) {
@@ -582,7 +417,6 @@ void FTPRootNode :: load_servers_impl(File *f)
         }
     }
     delete root_json;
-    delete[] buffer;
 }
 
 IndexedList<Browsable *> *BrowsableFTPRoot :: getSubItems(int &error)
@@ -595,6 +429,14 @@ IndexedList<Browsable *> *BrowsableFTPRoot :: getSubItems(int &error)
     }
     error = 0;
     return &children;
+}
+
+static void save_servers_or_tell(UserInterface *ui)
+{
+    FRESULT fres = ftp_root->save_servers();
+    if ((fres != FR_OK) && ui) {
+        ui->popup(FileSystem :: get_error_string(fres), BUTTON_OK);
+    }
 }
 
 SubsysResultCode_e BrowsableFTPRoot :: S_new_host(SubsysCommand *cmd)
@@ -629,7 +471,7 @@ SubsysResultCode_e BrowsableFTPRoot :: S_new_host(SubsysCommand *cmd)
             FTPServer *new_server = new FTPServer(ftp_root, alias->get_string(), host->get_string(), port->get_string(),
                                                     user->get_string(), passw->get_string(), folder->get_string());
             ftp_root->children.append(new_server);
-            ftp_root->save_servers();
+            save_servers_or_tell(cmd_ui);
             // FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
             break;
         } else { // some other code
@@ -697,7 +539,7 @@ SubsysResultCode_e BrowsableFTPServer :: S_edit(SubsysCommand *cmd)
             if (!serv->port) {
                 serv->port = 21;
             }
-            ftp_root->save_servers();
+            save_servers_or_tell(cmd_ui);
             FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
             break;
         } else { // some other code
@@ -733,7 +575,7 @@ SubsysResultCode_e BrowsableFTPServer :: S_remove(SubsysCommand *cmd)
     serv->get_file_info()->fs = NULL;
     delete fs;
     delete serv;
-    ftp_root->save_servers();
+    save_servers_or_tell(cmd_ui);
     FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/ftp", "");
     return SSRET_OK;
 }

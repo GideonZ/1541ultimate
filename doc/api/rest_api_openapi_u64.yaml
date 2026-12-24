@@ -4,7 +4,7 @@
 openapi: '3.1.0'
 info:
   title: Ultimate 64 REST API
-  version: '0.1'
+  version: '1.0'
   summary: REST interface of the Ultimate firmware on the Ultimate 64, Ultimate 64 Elite and Ultimate 64 Elite II.
   description: |2
     Available since release 3.11.
@@ -3485,11 +3485,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VersionResponse'
-              examples:
-                Version:
-                  value:
-                    version: '0.1'
-                    errors: []
         '403':
           $ref: '#/components/responses/Forbidden'
 components:
@@ -4131,4 +4126,4 @@ components:
               type: string
               description: Version of the REST interface itself, not of the firmware.
               examples:
-                - '0.1'
+                - '1.0'
