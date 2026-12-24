@@ -250,6 +250,7 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
         case C64_DMA_BUFFER:
         case C64_DMA_RAW_WRITE:
         case C64_DMA_RAW_READ:
+        case C64_DMA_RAW_READ_STOPPED:
         case C64_STOP_COMMAND:
             if (!c64->lock_ownership(C64::OWNERSHIP_WAIT)) {
                 return SSRET_INTERNAL_ERROR;
@@ -558,7 +559,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             }
             break;
         case C64_DMA_RAW_READ:
-            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1) < 0) {
+        case C64_DMA_RAW_READ_STOPPED:
+            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1,
+                    cmd->functionID == C64_DMA_RAW_READ_STOPPED) < 0) {
                 result = SSRET_INTERNAL_ERROR;
             }
             break;
@@ -698,7 +701,7 @@ int C64_Subsys :: dma_load_raw(File *f)
 
 #endif
 
-int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw)
+int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw, bool stop_cpu)
 {
     // Must not release the host while frozen, or it would tear down the freeze
     // monitor; the frozen path instead routes through dma_transfer_frozen,
@@ -721,10 +724,11 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
     }
 #if U64
     // Where the memory window reaches the C64's memory by direct DMA (U64, U64-II, C64U), a read of
-    // a running machine needs no stop. A machine that is frozen or was stopped by someone else, and
-    // every write, take the copy below. The ITU timer that wait_10us uses is shared with other
-    // tasks: the scheduler is suspended around each pause and the timer is put back afterwards.
-    if (rw && !c64->isFrozen && !c64->is_stopped()) {
+    // a running machine needs no stop. A machine that is frozen or was stopped by someone else, a
+    // read that asks for the stop, and every write, take the copy below. The ITU timer that
+    // wait_10us uses is shared with other tasks: the scheduler is suspended around each pause and
+    // the timer is put back afterwards.
+    if (rw && !stop_cpu && !c64->isFrozen && !c64->is_stopped()) {
         volatile uint8_t *src = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
         for (int i = 0; i < length; i++) {
             buffer[i] = src[i];
