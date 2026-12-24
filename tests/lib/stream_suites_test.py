@@ -19,8 +19,10 @@ import cli  # noqa: E402
 for where in (("e2e", "lib"), ("e2e", "network"), ("soak", "network"), ("e2e", "av")):
     sys.path.insert(0, bootstrap.directory(*where))
 
+import stream_receiver as sr  # noqa: E402
 import stream_routing_test as routing  # noqa: E402
 import wifi_stream_menu_test as menu  # noqa: E402
+import wifi_stream_test as streams  # noqa: E402
 from report import Failure, check, suite_fail, suite_ok  # noqa: E402
 
 NAME = "stream_suites_test"
@@ -196,10 +198,29 @@ def fails_midway_early() -> None:
     raise Failure("before anything")
 
 
+def case_partial_frames() -> None:
+    """The loss of packets has a limit of its own. The device is at fault for a frame that has lines missing
+    although every packet arrived."""
+    context = streams.Context(None, "192.0.2.1", 0.01, 0.5, "PAL")
+    for partial, missing, fine in ((8, 0, False), (8, 5, False), (8, 40, True), (1, 0, True)):
+        stats = sr.VideoStats(datagrams=5000, frames_complete=136, frames_partial=partial)
+        stats.heights[272] = 136
+        stats.sequence.received, stats.sequence.missing = 5000, missing
+        stats.first_complete_time, stats.last_complete_time = 0.0, 135 / 50
+        try:
+            streams.video_health(context, stats, "noise", 40.0)
+            passed = True
+        except Failure as exc:
+            passed = False
+            expect(f"{partial} frames" in str(exc), f"another failure: {exc}")
+        expect(passed == fine, f"{partial} partial frames with {missing} packets missing: passed {passed}")
+
+
 CASES = (
     ("stream-routing chooses the Ethernet entries by their labels", case_routing_menu),
     ("the menu suite presses one key in the destination box and none to stop", case_menu_keys),
     ("the menu suite leaves flash and RAM as each was", case_menu_settings),
+    ("a frame with lines missing needs a lost packet as its reason", case_partial_frames),
 )
 
 

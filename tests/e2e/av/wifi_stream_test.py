@@ -136,9 +136,10 @@ def video_health(ctx: Context, stats: sr.VideoStats, label: str, min_fps: float)
     expect(set(stats.heights) == {ctx.lines},
            f"{label}: frame heights {dict(stats.heights)}, expected {ctx.lines} lines in {ctx.standard}")
     loss_within_limits(ctx, stats, label)
-    expect(stats.frames_partial <= max(1, 0.02 * stats.frames_complete),
-           f"{label}: {stats.frames_partial} frames lost packets or lines against "
-           f"{stats.frames_complete} complete ones")
+    # Judged above is how many packets were lost. Each loss spoils a frame; one more is cut by the start.
+    expect(stats.frames_partial <= stats.sequence.missing + 1,
+           f"{label}: {stats.frames_partial} frames have lines missing, and only {stats.sequence.missing} "
+           f"packets were lost")
     expect(stats.fps >= min_fps, f"{label}: {stats.fps:.1f} frames a second, expected at least "
                                  f"{min_fps:.1f}")
     detail(f"{label}: {stats.frames_complete} frames, {stats.fps:.1f} fps (VIC {stats.vic_rate:.1f}/s), "
