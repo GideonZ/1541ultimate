@@ -789,6 +789,9 @@ static void chunk_ended(const char *label, int how)
           status->message, n);
     const uint8_t close_cmd[] = { 3, 0x09, (uint8_t)s };
     run(close_cmd, 3, &reply, &status);
+    peer_stop(&peer);
+}
+
 // --- UDP with the source and the destination named (SEND_TO, RECV_FROM, SET_PEER) --------------------------------
 // The commands are the ones of the target's own document: SEND_TO $17 handle, a.b.c.d, port LE, datagram; RECV_FROM $18
 // handle, length LE and nothing after it (a sixth byte is refused); SET_PEER $19 handle, a.b.c.d, port LE. They run on the worker like READ and WRITE.

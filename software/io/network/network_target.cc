@@ -471,6 +471,7 @@ void NetworkTarget :: execute(Message *command, Message **reply, Message **statu
                 break;
             }
             write_socket_chunk(command, reply, status);
+            break;
         case NET_CMD_SEND_TO:
             send_to(command, reply, status);
             break;

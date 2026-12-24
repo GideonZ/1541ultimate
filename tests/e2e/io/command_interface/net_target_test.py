@@ -4247,8 +4247,10 @@ def main() -> int:
                 computer.machine.reset(force=True)
                 if route == "native":
                     native_started = True
-                    return Net(build_driver(route, computer, args.busy_timeout))
-                return Net(rest_uci)
+                    net = Net(build_driver(route, computer, args.busy_timeout))
+                else:
+                    net = Net(rest_uci)
+                return net
 
             if "chunked-write-discarded-by-reset" in selected:
                 run(route, "chunked-write-discarded-by-reset",
@@ -4258,10 +4260,7 @@ def main() -> int:
                 # REST route has nothing to rebuild and would only pay for
                 # another machine reset.
                 if route == "native":
-                    net = Net(build_driver(route, computer, args.busy_timeout))
-                else:
-                    net = Net(rest_uci)
-                return net
+                    net = reset_and_reopen()
             run(route, "udp-local-fixed-port-echo", run_udp_local_fixed_port_echo, net, peer)
             run(route, "udp-local-port-zero", run_udp_local_port_zero, net, peer)
             run(route, "udp-local-port-in-use", run_udp_local_port_in_use, net, peer)
