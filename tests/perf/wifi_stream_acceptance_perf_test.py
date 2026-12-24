@@ -3,7 +3,7 @@
 
 """Measure the Wi-Fi audio and video streams under file transfer and REST load.
 
-Four phases, each with the same file transfer (FTP, uploads and downloads of a 512 KiB file
+Seven phases, each with the same file transfer (FTP, uploads and downloads of a 512 KiB file
 in a loop) and the same REST probe (GET /v1/version every 250 ms) running beside it:
 
   baseline  no stream, 60 s: the file transfer rate and the REST reply time to compare with
@@ -13,6 +13,8 @@ in a loop) and the same REST probe (GET /v1/version every 250 ms) running beside
             `--minutes`: 99.5% of the VIC frames (98% in every 10 s window, radio stalls not counted as time), no frame
             that ended early, a transfer rate within 8% of the baseline and a median REST
             reply within 10 ms of the baseline
+  48 kHz stereo, 24 kHz stereo, 24 kHz mono
+            the video phase with that sound, for `--minutes` each, held to the same figures
   floor     Wi-Fi video of random pixels, with audio, for `--noise-minutes` (default 10):
             at least 5 frames a second
 
@@ -23,7 +25,7 @@ loss of a phase stays within `--max-loss`. More than 10% of windows with a stall
 the total loss counts.
 
 These are this run's own acceptance figures. A picture of one colour is a few hundred bytes a
-frame, so it is held to the VIC rate; random pixels, about 32 kB a frame, are limited by the link.
+frame, so it is held to the VIC rate; random pixels, about 54 kB a frame, are limited by the link.
 A frame that ended early (the device closed it with an end packet) is
 counted apart from malformed packets, reported for every phase and fails the video phase.
 
@@ -61,6 +63,7 @@ FLAT_FPS_SHARE = 0.995
 FLAT_WINDOW_SHARE = 0.98
 FLOOR_FPS = 5.0
 FLOOR_MARGIN = 0.9
+MODE_PHASES = {f"{sound['channel_mode']} {sound['sample_rate'] // 1000} kHz": sound for sound in ws.LONG_RUN_SOUND}
 
 
 def expect(condition: object, message: str) -> None:
@@ -69,7 +72,7 @@ def expect(condition: object, message: str) -> None:
 
 
 def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
-              audio: bool, video: bool) -> dict:
+              audio: bool, video: bool, sound: dict | None = None) -> dict:
     """One phase: the streams asked for, the two loads, windows of 10 s, and the totals."""
     detail(f"phase {label}: {seconds:.0f}s, audio {audio}, video {video}")
     free_before = wl.heap_free(api)
@@ -77,7 +80,7 @@ def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
     rest = wl.RestProbe(api)
     result: dict = {"label": label, "seconds": seconds}
     with ws.Run(api, address) as run:
-        audio_rx = run.audio(late_after_s=0.1) if audio else None
+        audio_rx = run.audio(late_after_s=0.1, **(sound or {})) if audio else None
         video_rx = run.video() if video else None
         time.sleep(1.5)  # the streams settle before the first window opens
         ftp.start()
@@ -96,7 +99,9 @@ def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
         ended = time.monotonic()
         result["elapsed_s"] = ended - started
         if audio_rx:
-            result["audio"] = wl.audio_summary(audio_rx.snapshot(ended))
+            stats = audio_rx.snapshot(ended)
+            result["audio"] = wl.audio_summary(stats)
+            result["format_fault"] = ws.format_faults(stats, sound or {})
         result["ftp"] = ftp.finish()
         result["rest"] = rest.finish()
         if video_rx:
@@ -113,6 +118,7 @@ def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
 def judge(summary: dict, args) -> None:
     """Every criterion is evaluated; the run fails with the list of those that did not hold."""
     base, audio, video, floor = (summary[name] for name in ("baseline", "audio", "video", "floor"))
+    modes = [summary[name] for name in MODE_PHASES]
     failed: list[str] = []
 
     def criterion(label: str, body) -> None:
@@ -123,7 +129,7 @@ def judge(summary: dict, args) -> None:
             failed.append(f"{label}: {exc}")
 
     def loads() -> None:
-        for phase in (base, audio, video, floor):
+        for phase in (base, audio, video, floor, *modes):
             expect(not phase["ftp"]["errors"], f"{phase['label']}: file transfer errors "
                                                f"{phase['ftp']['errors']}")
             expect(not phase["rest"]["errors"], f"{phase['label']}: REST errors {phase['rest']['errors']}")
@@ -131,10 +137,11 @@ def judge(summary: dict, args) -> None:
                    f"{phase['label']}: nothing was transferred or timed")
 
     def audio_count(phase: dict) -> None:
-        expected = phase["elapsed_s"] * ws.audio_rate(summary["standard"], half=True) / sr.WIFI_AUDIO_SAMPLES
-        packets = phase["audio"]["packets"]
-        expect(expected > 0 and abs(packets - expected) <= 0.01 * expected,
-               f"{phase['label']}: {packets} audio packets, expected {expected:.0f} within 1%")
+        expected = phase["elapsed_s"] * ws.block_rate(summary["standard"])
+        blocks = phase["audio"]["packets"]
+        expect(expected > 0 and abs(blocks - expected) <= 0.01 * expected,
+               f"{phase['label']}: {blocks} audio blocks, expected {expected:.0f} within 1%")
+        expect(phase["format_fault"] is None, f"{phase['label']}: {phase['format_fault']}")
 
     def audio_gap() -> None:
         audio_count(audio)
@@ -146,7 +153,7 @@ def judge(summary: dict, args) -> None:
                f"missing in {stats['gap_events']} gaps")
         expect(not stats["malformed"], f"{stats['malformed']} malformed packets")
 
-    def video_rate() -> None:
+    def video_rate(video: dict = video) -> None:
         stats = video["video"]
         expect(stats["vic_share"] >= FLAT_FPS_SHARE,
                f"{stats['vic_share']:.2%} of the VIC frames, expected {FLAT_FPS_SHARE:.1%}")
@@ -157,12 +164,13 @@ def judge(summary: dict, args) -> None:
         expect(stats["frames_ended_early"] == 0,
                f"{stats['frames_ended_early']} frames ended early")
         expect(stats["frames_partial"] <= max(1, 0.02 * stats["frames_complete"]),
-               f"{stats['frames_partial']} frames lost lines")
+               f"{stats['frames_partial']} frames lost packets or lines")
 
     def audio_beside_video() -> None:
-        fault = wl.stall_fault(video["timeline"])
-        expect(fault is None, f"video: {fault}")
-        for phase in (video, floor):
+        for phase in (video, *modes):
+            fault = wl.stall_fault(phase["timeline"])
+            expect(fault is None, f"{phase['label']}: {fault}")
+        for phase in (video, floor, *modes):
             audio_count(phase)
             stats = phase["audio"]
             expect(stats["packet_loss"] <= args.max_loss and stats["longest_wait_s"] <= wl.MAX_STALL_S,
@@ -192,7 +200,7 @@ def judge(summary: dict, args) -> None:
                and stats["packet_loss"] <= args.max_loss,
                f"{stats['fps']:.2f} fps, loss {stats['packet_loss']:.2%}, malformed {stats['malformed']}")
 
-    for phase in (audio, video, floor):
+    for phase in (audio, video, *modes, floor):
         for name in ("audio", "video"):
             stats = phase.get(name)
             if stats:
@@ -210,6 +218,9 @@ def judge(summary: dict, args) -> None:
     criterion(f"video: {FLAT_FPS_SHARE:.1%} of the VIC frames, and {FLAT_WINDOW_SHARE:.0%} in every "
               f"10 s window without a radio stall", video_rate)
     criterion("audio keeps its turn beside the video", audio_beside_video)
+    for phase in modes:
+        criterion(f"video with {phase['label']} sound: the figures of the video phase",
+                  lambda phase=phase: video_rate(phase))
     for direction in ("upload", "download"):
         criterion(f"file {direction} with video within {1 - FTP_SHARE:.0%} of the rate without streams",
                   transfer(direction))
@@ -249,6 +260,8 @@ def main() -> int:
         summary["baseline"] = run_phase(api, args, "baseline", args.baseline_seconds, address, False, False)
         summary["audio"] = run_phase(api, args, "audio", args.minutes * 60, address, True, False)
         summary["video"] = run_phase(api, args, "video", args.minutes * 60, address, True, True)
+        for name, sound in MODE_PHASES.items():
+            summary[name] = run_phase(api, args, name, args.minutes * 60, address, True, True, sound)
         ws.load_fixture(api, ws.MODE_NOISE)
         summary["floor"] = run_phase(api, args, "floor", args.noise_minutes * 60, address, True, True)
         judge(summary, args)

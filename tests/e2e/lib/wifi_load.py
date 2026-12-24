@@ -222,7 +222,8 @@ def audio_summary(stats: sr.AudioStats) -> dict:
     return {"packets": stats.sequence.received, "packets_missing": stats.sequence.missing,
             "gap_events": stats.sequence.gap_events, "largest_gap_packets": stats.sequence.largest_gap,
             "packet_loss": stats.packet_loss, "malformed": stats.malformed,
-            "packets_per_s": stats.packet_rate, "rate": sr.rate_text(stats), "longest_wait_s": stats.max_interarrival_s,
+            "blocks_per_s": stats.block_rate, "datagrams": stats.datagrams, "mono_packets": stats.mono_packets,
+            "rate": sr.rate_text(stats), "longest_wait_s": stats.max_interarrival_s,
             "late_packets": stats.late_packets, "rms": stats.rms}
 
 

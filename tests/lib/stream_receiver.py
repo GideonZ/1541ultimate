@@ -491,6 +491,10 @@ def decode_frames(frames: Iterable[Frame], processes: int | None = None) -> None
         if frame.coded and frame.pixels is None and frame.complete:
             waiting.setdefault((frame.code, frame.height), []).append(frame)
     if len(waiting) < 2:
+        for job, same in waiting.items():
+            pixels = _decode_job(job)
+            for frame in same:
+                frame.pixels = pixels
         return
     processes = min(processes or os.cpu_count() or 1, len(waiting))
     # Not "fork": the receivers have threads running.

@@ -3,13 +3,13 @@
 
 One file, one `--case` per requirement of the Wi-Fi streaming work:
 
-  audio       Wi-Fi audio only: 24 and 48 kHz, 16 bit and mu-law, a SID tone ladder
-              decoded from the packets
-  video       Wi-Fi video only: coded, uncoded, every 4th frame, a picture that flips
-              colour every frame (a torn frame has two colours) and random pixels
+  audio       Wi-Fi audio only: auto, stereo and mono, each at 48 and 24 kHz, a SID tone
+              ladder decoded from the packets, none of which may be missing
+  video       Wi-Fi video only: coded, every 4th frame, a picture that flips colour every
+              frame (a torn frame has two colours) and random pixels
   av          Wi-Fi audio and video together, a SID tone ladder with colour changes
   rate        pictures that compress well arrive at the frame rate of the wired stream,
-              with audio and REST calls
+              with REST calls and with sound in each channel mode at each sample rate
   concurrent  Wi-Fi and Ethernet streams together, video and audio
   wired       the wired streams are as the master firmware sends them, alone and while
               Wi-Fi streams run
@@ -55,7 +55,7 @@ SUITE = "wifi_stream_test"
 
 # Packet loss accepted in a short run over the Wi-Fi link.
 DEFAULT_MAX_LOSS = 0.005
-# Audio packets are 8 ms apart at 24 kHz. A gap this long is a stall, not jitter.
+# Sound blocks are 8 ms apart. A gap this long is a stall, not jitter.
 DEFAULT_MAX_AUDIO_GAP_S = 0.25
 # The audio rate of the other video standard is 4% off, so the tolerance is below that.
 AUDIO_RATE_TOLERANCE = 0.02
@@ -66,10 +66,9 @@ VIC_SHARE = 0.995
 # differ by this share.
 RATE_TOLERANCE = 0.01
 RATE_SECONDS = 10.0
-# The colour bars change colour every 8 pixels and code to about 16 kB a frame, more than the link
-# takes in the time of one VIC frame.
-BARS_FPS = 11.0
-# Random pixels, and the uncoded stream, are limited by the link. This suite
+# The colour bars code to a few hundred bytes a frame, so they arrive at about the VIC rate.
+BARS_SHARE = 0.9
+# Random pixels are limited by the link. This suite
 # requires 5 frames a second of them, less 10% for the measurement.
 MIN_FPS_LINK_BOUND = 5.0 * 0.9
 
@@ -79,15 +78,6 @@ RESTART_NEAR = 64
 LADDER_SECONDS = 7.5
 VIDEO_SECONDS = 4.0
 SETTLE_SECONDS = 1.0
-
-AUDIO_VARIANTS = (
-    # label, start options, half rate, mu-law
-    ("24 kHz 16 bit (default)", {}, True, False),
-    ("24 kHz mu-law", {"encoding": "mulaw"}, True, True),
-    ("48 kHz 16 bit", {"sample_rate": 48000}, False, False),
-    ("48 kHz mu-law", {"sample_rate": 48000, "encoding": "mulaw"}, False, True),
-)
-
 
 @dataclass
 class Context:
@@ -113,8 +103,10 @@ def expect(condition: object, message: str) -> None:
 def audio_health(ctx: Context, stats: sr.AudioStats, per_second: float, label: str) -> None:
     expect(stats.datagrams > 0, f"{label}: no packet arrived")
     expect(stats.malformed == 0, f"{label}: {stats.malformed} malformed packets: {stats.errors}")
-    expect(abs(stats.packet_rate - per_second) <= AUDIO_RATE_TOLERANCE * per_second,
-           f"{label}: {stats.packet_rate:.1f} packets a second, expected {per_second:.1f} "
+    expect(stats.unknown_format == 0, f"{label}: {stats.unknown_format} packets of an unknown format")
+    # A block over Wi-Fi is one packet or two; over Ethernet every packet has a number of its own.
+    expect(abs(stats.block_rate - per_second) <= AUDIO_RATE_TOLERANCE * per_second,
+           f"{label}: {stats.block_rate:.1f} blocks a second, expected {per_second:.1f} "
            f"+-{AUDIO_RATE_TOLERANCE:.0%}")
     expect(stats.packet_loss <= ctx.max_loss,
            f"{label}: {stats.sequence.missing} of {stats.sequence.received + stats.sequence.missing} "
@@ -122,7 +114,8 @@ def audio_health(ctx: Context, stats: sr.AudioStats, per_second: float, label: s
     expect(stats.max_interarrival_s <= ctx.max_audio_gap,
            f"{label}: {stats.max_interarrival_s * 1000:.0f} ms between two packets, limit "
            f"{ctx.max_audio_gap * 1000:.0f} ms")
-    detail(f"{label}: {stats.datagrams} packets, {stats.packet_rate:.1f}/s, missing "
+    detail(f"{label}: {stats.datagrams} packets, {stats.block_rate:.1f} blocks/s, "
+           f"{stats.mono_packets} mono, missing "
            f"{stats.sequence.missing}, longest wait {stats.max_interarrival_s * 1000:.0f} ms, "
            f"rms {stats.rms:.0f}")
 
@@ -136,7 +129,7 @@ def video_health(ctx: Context, stats: sr.VideoStats, label: str, min_fps: float)
            f"{label}: {stats.sequence.missing} packets missing ({stats.packet_loss:.2%}), "
            f"limit {ctx.max_loss:.2%}")
     expect(stats.frames_partial <= max(1, 0.02 * stats.frames_complete),
-           f"{label}: {stats.frames_partial} frames lost lines ({stats.lines_lost} lines) against "
+           f"{label}: {stats.frames_partial} frames lost packets or lines against "
            f"{stats.frames_complete} complete ones")
     expect(stats.fps >= min_fps, f"{label}: {stats.fps:.1f} frames a second, expected at least "
                                  f"{min_fps:.1f}")
@@ -157,6 +150,7 @@ def every_vic_frame(stats: sr.VideoStats, label: str) -> None:
 def static_picture(ctx: Context, receiver: sr.VideoReceiver, label: str) -> bytes:
     """Every kept frame is the colour bars picture, and they are all the same."""
     frames = receiver.frames()
+    sr.decode_frames(frames)
     expect(len(frames) >= 2, f"{label}: {len(frames)} frames kept")
     first = frames[0].packed
     for frame in frames:
@@ -174,11 +168,11 @@ def collect(duration: float) -> None:
 # ------------------------------------------------------------------- audio --
 
 
-def ladder_run(ctx: Context, options: dict, half: bool, mulaw: bool, with_video: bool):
+def ladder_run(ctx: Context, options: dict, with_video: bool):
     """Start the tone ladder with Wi-Fi audio (and video); the receivers, after it has played."""
     ctx.api.machine.reset(force=True)
     program = assembler.assemble(ws.LADDER_SOURCE)
-    rate = ws.audio_rate(ctx.standard, half)
+    rate = ws.audio_rate(ctx.standard, options.get("sample_rate") == 24000)
     colours = ws.DominantColours()
     with ws.Run(ctx.api, ctx.address) as run:
         audio = run.audio(keep_samples=int(rate * (LADDER_SECONDS + 3)), **options)
@@ -196,72 +190,66 @@ def ladder_run(ctx: Context, options: dict, half: bool, mulaw: bool, with_video:
 
 
 def case_audio(ctx: Context) -> None:
-    for label, options, half, mulaw in AUDIO_VARIANTS:
+    for label, options in ws.sound_options():
         with check(f"{ctx.standard}: audio only, {label}"):
-            audio, stats, _, _ = ladder_run(ctx, options, half, mulaw, with_video=False)
-            rate = ws.audio_rate(ctx.standard, half)
-            audio_health(ctx, stats, rate / sr.WIFI_AUDIO_SAMPLES, label)
-            wanted = (sr.AUDIO_FORMAT_MULAW if mulaw else 0) | (0 if not half else sr.AUDIO_FORMAT_HALF_RATE)
-            expect(dict(stats.formats) == {wanted: stats.formats[wanted]},
-                   f"{label}: format bytes {dict(stats.formats)}, expected only {wanted:#04x}")
-            expect(set(stats.packet_sizes) == {4 + (192 if mulaw else 384)},
-                   f"{label}: packet sizes {dict(stats.packet_sizes)}")
-            detail(ws.check_ladder(audio.samples, rate, ctx.standard))
+            audio, stats, _, _ = ladder_run(ctx, options, with_video=False)
+            audio_health(ctx, stats, ws.block_rate(ctx.standard), label)
+            expect(stats.sequence.missing == 0, f"{label}: {stats.sequence.missing} packets missing")
+            fault = ws.format_faults(stats, options)
+            expect(fault is None, f"{label}: {fault}")
+            rate = ws.audio_rate(ctx.standard, options.get("sample_rate") == 24000)
+            detail(ws.check_ladder(audio.mono_samples, rate, ctx.standard))
 
 
 # ------------------------------------------------------------------- video --
 
 
-class FlipCollector:
-    """Colour of every complete frame of the flip picture, and what was wrong with any."""
-
-    def __init__(self) -> None:
-        self.sequence: list[tuple[int, int]] = []
-        self.errors: list[str] = []
-
-    def __call__(self, frame: sr.Frame) -> None:
+def flip_colours(frames: list[sr.Frame]) -> tuple[list[tuple[int, int]], list[str]]:
+    """Colour of every frame of the flip picture, and what was wrong with any."""
+    sequence, errors = [], []
+    for frame in frames:
         try:
-            self.sequence.append((frame.index, ws.flip_colour(frame.indices)))
+            sequence.append((frame.index, ws.flip_colour(frame.indices)))
         except Failure as exc:
-            self.errors.append(f"frame {frame.number}: {exc}")
+            errors.append(f"frame {frame.number}: {exc}")
+    return sequence, errors
 
 
 def case_video(ctx: Context) -> None:
     ws.load_fixture(ctx.api, ws.MODE_BARS)
+    bars_fps = BARS_SHARE * ws.VIC_HZ[ctx.standard]
     variants = (
-        ("coded", {}, {sr.ENCODING_PACKBITS}, BARS_FPS, 1),
-        ("uncoded", {"encoding": "raw"}, {sr.ENCODING_RAW}, MIN_FPS_LINK_BOUND, 1),
-        ("every 4th frame", {"frame_interval": 4}, {sr.ENCODING_PACKBITS}, BARS_FPS / 2, 4),
+        ("coded", {}, bars_fps, 1),
+        ("every 4th frame", {"frame_interval": 4}, bars_fps / 4, 4),
     )
-    for label, options, encodings, min_fps, interval in variants:
+    for label, options, min_fps, interval in variants:
         with check(f"{ctx.standard}: video only, bars picture, {label}"), \
                 ws.Run(ctx.api, ctx.address) as run:
             video = run.video(**options)
             collect(SETTLE_SECONDS + VIDEO_SECONDS)
             stats = video.snapshot()
             video_health(ctx, stats, label, min_fps)
-            expect(set(stats.encodings) == encodings, f"{label}: encodings {dict(stats.encodings)}")
-            if encodings == {sr.ENCODING_RAW}:
-                expect(set(stats.packet_sizes) == {780}, f"{label}: packet sizes {dict(stats.packet_sizes)}")
+            expect(set(stats.encodings) == {sr.ENCODING_CONTEXT}, f"{label}: encodings {dict(stats.encodings)}")
             expect(stats.min_step is not None and stats.min_step >= interval,
                    f"{label}: frame numbers {stats.min_step} apart, at most one frame in {interval}")
             static_picture(ctx, video, label)
     ws.load_fixture(ctx.api, ws.MODE_FLIP)
     with check(f"{ctx.standard}: video only, one colour per frame"), \
             ws.Run(ctx.api, ctx.address) as run:
-        flips = FlipCollector()
+        flips = ws.FrameLog()
         video = run.video()
         video.on_frame = flips
         collect(SETTLE_SECONDS + VIDEO_SECONDS)
         stats = video.snapshot()
         video_health(ctx, stats, "flip", MIN_FPS_LINK_BOUND)
         every_vic_frame(stats, "flip")
-        expect(not flips.errors, f"torn frames: {flips.errors[:3]}")
-        steps = [(a, b) for (ia, a), (ib, b) in zip(flips.sequence, flips.sequence[1:], strict=False)
+        sequence, errors = flip_colours(flips.decoded())
+        expect(not errors, f"torn frames: {errors[:3]}")
+        steps = [(a, b) for (ia, a), (ib, b) in zip(sequence, sequence[1:], strict=False)
                  if ib - ia == 1]
         expect(steps and all(a != b for a, b in steps),
                "two consecutive frames had the same colour: the stream repeats or merges frames")
-        detail(f"{len(flips.sequence)} frames, {len(steps)} consecutive pairs, all alternate")
+        detail(f"{len(sequence)} frames, {len(steps)} consecutive pairs, all alternate")
     ws.load_fixture(ctx.api, ws.MODE_NOISE)
     with check(f"{ctx.standard}: video only, random pixels"), \
             ws.Run(ctx.api, ctx.address) as run:
@@ -279,14 +267,14 @@ def case_video(ctx: Context) -> None:
 
 def case_av(ctx: Context) -> None:
     with check(f"{ctx.standard}: audio and video together, tone ladder"):
-        audio, astats, vstats, colours = ladder_run(ctx, {}, True, False, with_video=True)
-        audio_health(ctx, astats, ws.audio_rate(ctx.standard, True) / sr.WIFI_AUDIO_SAMPLES, "audio")
+        audio, astats, vstats, colours = ladder_run(ctx, {}, with_video=True)
+        audio_health(ctx, astats, ws.block_rate(ctx.standard), "audio")
         video_health(ctx, vstats, "video", MIN_FPS_LINK_BOUND)
         every_vic_frame(vstats, "video")
-        detail(ws.check_ladder(audio.samples, ws.audio_rate(ctx.standard, True), ctx.standard))
-        expect(len(colours.colours) >= 8,
-               f"the tone ladder showed {len(colours.colours)} background colours, expected 8 or more")
-        detail(f"{len(colours.colours)} background colours in {vstats.frames_complete} frames")
+        detail(ws.check_ladder(audio.mono_samples, ws.audio_rate(ctx.standard, False), ctx.standard))
+        found = len(colours.colours)
+        expect(found >= 8, f"the tone ladder showed {found} background colours, expected 8 or more")
+        detail(f"{found} background colours in {vstats.frames_complete} frames")
 
 
 def case_rate(ctx: Context) -> None:
@@ -297,8 +285,8 @@ def case_rate(ctx: Context) -> None:
     )
     for label, show in pictures:
         show()
-        for sound, options in (("24 kHz", {}), ("48 kHz 16 bit", {"sample_rate": 48000})):
-            with check(f"{ctx.standard}: {label}, audio at {sound}: the frame rate of the wired stream"), \
+        for sound, options in ws.sound_options():
+            with check(f"{ctx.standard}: {label}, audio {sound}: the frame rate of the wired stream"), \
                     ws.Run(ctx.api, ctx.address) as run:
                 wired = run.video(wifi=False)
                 run.audio(**options)
@@ -361,9 +349,9 @@ def case_concurrent(ctx: Context) -> None:
         collect(SETTLE_SECONDS + VIDEO_SECONDS)
         wired_vs, wired_as = wired_video.snapshot(), wired_audio.snapshot()
         wifi_vs, wifi_as = wifi_video.snapshot(), wifi_audio.snapshot()
-        audio_health(ctx, wifi_as, ws.audio_rate(ctx.standard, True) / sr.WIFI_AUDIO_SAMPLES, "Wi-Fi audio")
+        audio_health(ctx, wifi_as, ws.block_rate(ctx.standard), "Wi-Fi audio")
         audio_health(ctx, wired_as, 250.0, "wired audio")
-        video_health(ctx, wifi_vs, "Wi-Fi video", BARS_FPS)
+        video_health(ctx, wifi_vs, "Wi-Fi video", BARS_SHARE * ws.VIC_HZ[ctx.standard])
         video_health(ctx, wired_vs, "wired video", 0.8 * ws.VIC_HZ[ctx.standard])
         for name, tracker in trackers.items():
             tracker_clean(name, tracker, ctx.max_loss)
@@ -470,13 +458,16 @@ def case_wired(ctx: Context, wifi_skip: str) -> None:
 # ------------------------------------------------------------------ options --
 
 
-def refused(ctx: Context, stream: str, command: str, address: str, **params: object) -> None:
-    """The start has to answer 400; a start that works is stopped again."""
+def refused(ctx: Context, stream: str, command: str, address: str, message: str = "",
+            **params: object) -> None:
+    """The start has to answer 400 with `message`; a start that works is stopped again."""
     code, text = ws.call_stream(ctx.api, stream, command, ip=address, **params)
     detail(f"{stream}:{command} {params} -> HTTP {code} {' '.join(text.split())[:80]}")
     if code == 200:
         teardown_step(f"stop {stream}", lambda: ws.stop_stream(ctx.api, stream, command == "start_wifi"))
     expect(code == 400, f"{stream}:{command} {params} answered HTTP {code}, expected 400")
+    expect(message in text, f"{stream}:{command} {params}: {' '.join(text.split())[:120]!r} "
+                            f"does not say {message!r}")
 
 
 def arrivals(receivers: dict[str, object], seconds: float) -> dict[str, int]:
@@ -524,11 +515,20 @@ def case_options(ctx: Context) -> None:
         expect(code == 400, f"debug:stop_wifi answered HTTP {code}, expected 400: {text[:100]}")
     with check("an option of the other stream, or of Wi-Fi on the wire, is refused"):
         video, audio = f"{ctx.address}:11000", f"{ctx.address}:11001"
-        refused(ctx, "video", "start_wifi", video, encoding="mulaw")
-        refused(ctx, "video", "start_wifi", video, sample_rate=24000)
-        refused(ctx, "audio", "start_wifi", audio, encoding="raw")
+        refused(ctx, "video", "start_wifi", video, "Channel_mode is only valid for the audio stream",
+                channel_mode="mono")
+        refused(ctx, "video", "start_wifi", video, "Sample_rate is only valid for the audio stream",
+                sample_rate=24000)
         refused(ctx, "audio", "start_wifi", audio, frame_interval=2)
-        refused(ctx, "video", "start", video, encoding="packbits")
+        refused(ctx, "audio", "start", audio, channel_mode="mono")
+    with check("a value that a sound option does not have, and an empty destination, are refused"):
+        for value in ("left", ""):
+            refused(ctx, "audio", "start_wifi", f"{ctx.address}:11001",
+                    "Channel_mode must be auto, stereo or mono", channel_mode=value)
+        refused(ctx, "audio", "start_wifi", f"{ctx.address}:11001", "Sample_rate must be 24000 or 48000",
+                sample_rate=44100)
+        for stream in ("video", "audio"):
+            refused(ctx, stream, "start_wifi", "", "Invalid Parameter")
     with check("a Wi-Fi stream is retargeted by a second start and stops on request"), \
             ws.Run(ctx.api, ctx.address) as run:
         first = run.audio(name="first")
@@ -564,7 +564,9 @@ def case_options(ctx: Context) -> None:
     with check("a change of video standard during a Wi-Fi video stream"):
         ws.set_standard(ctx.api, "PAL")
         ws.load_fixture(ctx.api, ws.MODE_BARS)
+        sound = {"channel_mode": "mono", "sample_rate": 24000}
         with ws.Run(ctx.api, ctx.address) as run:
+            audio = run.audio(**sound)
             video = run.video()
             collect(SETTLE_SECONDS + 1.0)
             expect(set(video.snapshot().heights) == {sr.PAL_LINES}, "the PAL stream is not 272 lines")
@@ -585,6 +587,17 @@ def case_options(ctx: Context) -> None:
             finally:
                 detail(f"heights seen {dict(video.snapshot().heights)}, {len(numbers)} packets "
                        f"from {numbers[0] if numbers else None}, lowest {min(numbers, default=None)}")
+            collect(SETTLE_SECONDS)
+            audio.begin_measurement()
+            collect(1.0)
+            stats = audio.snapshot()
+            fault = ws.format_faults(stats, sound)
+            expect(stats.datagrams > 0 and fault is None,
+                   f"after the change {stats.datagrams} sound packets, {fault}")
+            listed = [entry for entry in ctx.api.streams.running()
+                      if entry["stream"] == "audio" and entry["interface"] == "wifi"]
+            expect([{name: entry.get(name) for name in sound} for entry in listed] == [sound],
+                   f"after the change the device lists {listed}")
 
 
 # --------------------------------------------------------------------- main --
