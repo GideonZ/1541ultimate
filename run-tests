@@ -248,6 +248,9 @@ SUITES: Sequence[Suite] = (
     # suite ignore the profile entirely.
     Suite("e2e", "readmem-writemem", "tests/e2e/api/readmem_writemem_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
+    # readmem mode=stop stops the 6510 and the default does not, with the same bytes from both.
+    Suite("e2e", "readmem-mode", "tests/e2e/api/readmem_mode_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
     # writemem then readmem in every machine state, across each region split of
     # the frozen transfer and a seeded run of random windows; leaves RAM as found.
     Suite("e2e", "dma-round-trip", "tests/e2e/api/dma_round_trip_test.py",
@@ -364,6 +367,9 @@ SUITES: Sequence[Suite] = (
     # not in the registered arguments.
     Suite("e2e", "printer-stall", "tests/e2e/io/printer/printer_stall_test.py",
           "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
+    # The print loop of c64bridge while the host reads C64 memory every 30 ms (#1120), 200 reads.
+    Suite("e2e", "printer-polled", "tests/e2e/io/printer/printer_polled_test.py",
+          "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
     # usb-mouse drives the mouse over REST and needs no hardware; it runs the
     # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from two in
     # smoke to every one in deep, where it also sweeps PAL and NTSC and takes
@@ -411,6 +417,16 @@ SUITES: Sequence[Suite] = (
     # and files over every pause, bit pace and ending, sent by the C64's own code rather
     # than the KERNAL, whose pause is always long enough.
     Suite("e2e", "iec-listen-timing", "tests/e2e/io/iec/listen_timing_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # The look at the bus IDEDOS (IDE64) takes before it opens a file: ATN with a CLK
+    # pulse of 12 cycles, then a wait for DATA. A drive that misses the pulse holds DATA
+    # and every device on the bus is reported as not present.
+    Suite("e2e", "iec-atn-pulse", "tests/e2e/io/iec/atn_pulse_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # IDEDOS's own LOAD and SAVE code against IDE64 Mode, sent by a C64 program with the
+    # bus timing of a real IDE64 and a watchdog: byte for byte, a SAVE to a name that
+    # exists, and what comes after a transfer that hung or was stopped.
+    Suite("e2e", "iec-ide64-speeder", "tests/e2e/io/iec/ide64_speeder_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
     # Loading an .IPR file through the browser replaces the Software IEC partition list
     # rather than adding to it (#934), read back from the drive list.

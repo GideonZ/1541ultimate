@@ -34,6 +34,9 @@ class IecDrive : public IecSlave, SubSystem, ObjectWithMenu, ConfigurableObject
     bool partition_config_loaded;
     bool write_protect;
     int64_t clock_offset;
+    // The IDEDOS speeder transfer the last M-E asked for (IEC_FAST_*), and its channel.
+    int fast_request;
+    int fast_channel;
     bool enable;
     bool uci_enable; // whether the UCI target serves the drive (SI-107)
 
@@ -109,6 +112,7 @@ public:
 
     void reset(void);
     void talk(void);
+    int take_fast_transfer(int &channel);
 
     t_channel_retval prefetch_data(uint8_t&);
     t_channel_retval prefetch_more(int, uint8_t*&, int &);
@@ -127,6 +131,8 @@ public:
     int64_t get_clock_offset(void) { return clock_offset; }
     void set_clock_offset(int64_t seconds) { clock_offset = seconds; }
     bool log_every_operation(void);
+    bool ide64_mode(void);
+    void request_fast_transfer(int kind, int channel);
     void set_error(int err, int track, int sector);
     void set_error_fres(FRESULT fres);
 

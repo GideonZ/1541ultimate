@@ -44,6 +44,7 @@
 #define C64_DMA_RAW_WRITE   0x6468
 #define C64_DMA_RAW_READ    0x6469
 #define C64_DMA_LOAD_MNT    0x646A
+#define C64_DMA_RAW_READ_STOPPED 0x646B // C64_DMA_RAW_READ with the 6510 stopped
 #define C64_PUSH_BUTTON     0x6476
 #define C64_EVENT_MAX_REU   0x6477
 #define C64_EVENT_AUDIO_ON  0x6478
@@ -395,10 +396,12 @@ public:
     // freeze() sets Ultimax in stop() well before it sets isFrozen, and a DMA that looks in
     // between copies from a bus with nothing mapped. Recursive, as these nest, and separate
     // from the subsystem's mutex, which the REST path already holds when it gets here. The
-    // holder runs bounded work under it: the stop, memory copies, and in the file loads and
-    // cartridge starts file I/O, wait_ms() and restoreCart(), which can take about 5 s. It
-    // never waits on the menu task or on anything that takes this lock, so it cannot be part
-    // of a cycle. A REST caller is bounded at 2 s (below); the menu task waits on.
+    // holder runs work under it: the stop, memory copies, and in the file loads and cartridge
+    // starts file I/O, wait_ms() and restoreCart(), which can take about 5 s. A 64 KB REST read
+    // of a running U64 holds it about 2.3 s, longer than OWNERSHIP_WAIT. A second REST request
+    // waits meanwhile and does not time out on this lock, as one HTTP task serves the requests
+    // in turn. The holder never waits on the menu task or on anything that takes this lock, so
+    // it cannot be part of a cycle. A REST caller is bounded (below); the menu task waits on.
     //
     // The REST and UCI side asks with a bound and reports failure, instead of hanging a request
     // on a holder that is stuck: lock_ownership(ticks) returns false and logs once. The overload

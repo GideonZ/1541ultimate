@@ -2135,7 +2135,9 @@ paths:
       description: |2-
         Performs a DMA read on the cartridge bus and returns the bytes as a binary attachment. The read may not pass $FFFF.
 
-        What comes back for an address that a ROM or an I/O register also occupies depends on the bank configuration at the moment of the read, so a read at $E000 returns the KERNAL or the RAM underneath it depending on the processor port. Pause the machine first if the values have to be consistent with each other.
+        What comes back for an address that a ROM or an I/O register also occupies depends on the bank configuration at the moment of the read, so a read at $E000 returns the KERNAL or the RAM underneath it depending on the processor port. Pause the machine first if the values have to be consistent with each other. On the U64, U64-II and C64U a running machine is read without stopping the processor, so the bytes are not a snapshot, and a 4 KB read takes about 150 ms instead of about 16 ms. A multi-byte value (a pointer, a counter) can be read mid-update, because the bytes are read about 35 us apart.
+
+        mode=stop stops the processor for one copy, which is much faster for large reads on those machines but can break an IEC transfer or a print job in progress. The other products stop the processor in either mode.
       operationId: readMemory
       parameters:
         - name: address
@@ -2155,6 +2157,14 @@ paths:
             maximum: 65536
             default: 256
           example: 2
+        - name: mode
+          in: query
+          required: false
+          description: 'live reads while the processor runs, where the product can; stop stops it for the copy.'
+          schema:
+            type: string
+            default: live
+          example: stop
       responses:
         '200':
           description: The bytes read.
@@ -2178,6 +2188,10 @@ paths:
                   value:
                     errors:
                       - Invalid length
+                Invalid mode:
+                  value:
+                    errors:
+                      - Invalid mode
                 Memory read exceeds location $FFFF:
                   value:
                     errors:
