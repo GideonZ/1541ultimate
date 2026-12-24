@@ -3,8 +3,8 @@
 
 Wi-Fi video, Wi-Fi sound, Ethernet video and Ethernet sound are on or off: 16 states
 and 64 single starts and stops. At the deep profile one closed route takes every step
-once; below it a short route switches each stream while each other one is on and while
-it is off. After every step the list, the packets of the running streams, the silence
+once; below it a short route passes through every state and switches each stream while
+each other one is on and while it is off. After every step the list, the packets of the running streams, the silence
 of the others, a screenshot and Wi-Fi against Ethernet are checked.
 
     ./run-tests --suite stream-states u64
@@ -27,7 +27,7 @@ import wifi_stream as ws  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_states_test"
-BUDGETS = {"standard": 45.0, "deep": 180.0}
+BUDGETS = {"standard": 24.0, "deep": 65.0}
 SOUND = [options for _, options in ws.sound_options()]
 
 
@@ -49,14 +49,20 @@ def covered(state: int, bit: int, bits: int) -> set:
 
 
 def pair_route(bits: int) -> list[tuple[int, int]]:
-    """A short closed route: each stream is switched while each other one is on and while it is off."""
+    """A short closed route through every state: each stream is also switched while each other one is on
+    and while it is off."""
     wanted = {(s, t, v) for s, t in permutations(range(bits), 2) for v in (0, 1)}
+    unseen = set(range(1, 1 << bits))
     state, route = 0, []
+
+    def gain(at: int, bit: int) -> int:
+        return len(covered(at, bit, bits) & wanted) + 2 * (at ^ 1 << bit in unseen)
 
     def take(bit: int) -> None:
         nonlocal state
         wanted.difference_update(covered(state, bit, bits))
         state ^= 1 << bit
+        unseen.discard(state)
         route.append((bit, state))
 
     def path_to(goal) -> list[int]:
@@ -71,12 +77,12 @@ def pair_route(bits: int) -> list[tuple[int, int]]:
                     queue.append((at ^ 1 << bit, [*path, bit]))
         return []
 
-    while wanted:
-        gains = [len(covered(state, bit, bits) & wanted) for bit in range(bits)]
+    while wanted or unseen:
+        gains = [gain(state, bit) for bit in range(bits)]
         if max(gains):
             take(gains.index(max(gains)))
         else:
-            for bit in path_to(lambda at: any(covered(at, b, bits) & wanted for b in range(bits))):
+            for bit in path_to(lambda at: any(gain(at, b) for b in range(bits))):
                 take(bit)
     for bit in path_to(lambda at: at == 0):
         take(bit)

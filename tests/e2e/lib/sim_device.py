@@ -6,6 +6,12 @@ read, sends packets in the formats of doc/stream_formats.md built with
 longer than its computations. `defects` names what it does wrong on purpose.
 The addresses are documentation addresses, apart from the multicast groups the
 firmware has as defaults.
+
+It is as slow and as awkward as a device on a real network: a Wi-Fi start waits for
+ARP while the old stream runs on, a stop takes a while, the video restart for a new
+standard comes later, the first packet of a Wi-Fi stream is lost, the access point
+holds Wi-Fi packets back now and then, a receiver socket hears what Linux would give
+it, and the command interface is off.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ import json
 import math
 import random
 import struct
+import time
 import threading
 import zlib
 from array import array
@@ -31,6 +38,14 @@ RECEIVER = "192.0.2.10"
 RECEIVER_NAME = "sim-receiver"
 DEVICE_WIRED, DEVICE_WIFI = "192.0.2.20", "192.0.2.21"
 REQUEST_STEP_S = 0.02
+# vTaskDelay(20) at 200 Hz before the first look into the ARP table (data_streamer.cc): 0.1 s at least,
+# and ten tries for a host that is slow to answer or does not exist.
+ARP_S, ARP_SLOW_S = 0.1, 1.0
+ARP_SLOW_EVERY = 7
+STOP_S, STOP_SLOW_S = 0.1, 0.5      # the OpenAPI text of stop_wifi allows half a second
+STANDARD_RESTART_S = 0.3            # the Wi-Fi task acts after the setting is stored
+PAUSE_EVERY_S, PAUSE_S = 5.8, 0.1   # the access point of the test bench
+UCI = (ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)
 HEAP = 2_000_000
 RING = 4 * 65536 + 65536
 NOISE_PAIRS = 1024 * 384
@@ -131,6 +146,8 @@ class Stream:
     until: float = 0.0         # time limit, 0 without one
     palette_at: float = 0.0
     bus_mode: str = ""
+    lose: int = 0              # packets still to be lost, from the start
+    palette_wanted: bool = False
 
     @property
     def key(self) -> tuple[str, str]:
@@ -163,7 +180,14 @@ class SimBench(sb.Bench):
         self.streams: dict[tuple[str, str], Stream] = {}
         self.sinks: dict[str, sb.Sink] = {}
         self.next_port = 30000
+        self.wifi_starts = self.wifi_stops = 0
+        self.held: list = []                   # (release time, stream, datagram)
+        self.burst_at = 0.0
+        self.in_flight = 0                     # screenshots being asked for at once
+        self.settings_read: set = set()
+        self.restart_at = 0.0                  # the video restart for a new standard that is still to come
         self.ram = dict(SETTINGS)
+        self.ram[UCI] = "Disabled"             # the default (c64.cc)
         for key, value in ws_centred().items():
             self.ram[key] = value
         for key, value in EXTRA_SETTINGS.items():
@@ -193,6 +217,7 @@ class SimBench(sb.Bench):
         return self.time
 
     def sleep(self, seconds: float) -> None:
+        sb.stop_point()
         with self.lock:
             self.advance(seconds)
 
@@ -229,26 +254,70 @@ class SimBench(sb.Bench):
     def advance(self, seconds: float) -> None:
         end = self.time + seconds
         while True:
-            due = [s for s in self.streams.values() if s.next_at <= end]
+            events = [(s.next_at, 0, s) for s in self.streams.values()]
+            events += [(s.palette_at, 1, s) for s in self.streams.values() if s.palette_wanted]
+            events += [(self.held[0][0], 2, None)] if self.held else []
+            events += [(self.restart_at, 3, None)] if self.restart_at else []
+            due = [e for e in events if e[0] <= end]
             if not due:
                 break
-            stream = min(due, key=lambda s: s.next_at)
-            if stream.until and stream.next_at >= stream.until and not self.has("limit_ignored"):
-                del self.streams[stream.key]
-                if self.has("limit_ends_wifi"):
-                    self.streams.pop((stream.stream, "wifi"), None)
-                continue
-            self.time = max(self.time, stream.next_at)
-            self.emit(stream)
+            when, kind, stream = min(due, key=lambda e: (e[0], e[1]))
+            self.time = max(self.time, when)
+            if kind == 0:
+                if stream.until and stream.next_at >= stream.until and not self.has("limit_ignored"):
+                    del self.streams[stream.key]
+                    if self.has("limit_ends_wifi"):
+                        self.streams.pop((stream.stream, "wifi"), None)
+                    continue
+                self.emit(stream)
+            elif kind == 1:
+                self.emit_palette(stream)
+            elif kind == 2:
+                _, held, data = self.held.pop(0)
+                self.hand_over(held, data)
+            else:
+                self.restart_video()
         self.time = end
 
     def deliver(self, stream: Stream, data: bytes) -> None:
-        address = stream.ip
-        for sink in self.sinks.values():
-            if sink.address == address:
-                sink.feed(data, self.time, f"{DEVICE_WIFI if stream.interface == 'wifi' else DEVICE_WIRED}:53248")
+        if stream.interface == "wifi" and self.has("wifi_silent"):
+            return
+        if stream.lose:
+            stream.lose -= 1
+            return
+        into_pause = self.time % PAUSE_EVERY_S
+        if stream.interface == "wifi" and into_pause < PAUSE_S:
+            self.held.append((self.time - into_pause + PAUSE_S, stream, data))
+            return
+        self.hand_over(stream, data)
+
+    def hand_over(self, stream: Stream, data: bytes) -> None:
+        """As Linux does it: a multicast datagram to each socket on the port that takes it, a unicast one to
+        the socket that was bound last among those on any address."""
+        host, port = stream.ip.rsplit(":", 1)
+        group = 224 <= int(host.split(".")[0]) < 240
+        sinks = [s for s in self.sinks.values() if s.port == int(port)]
+        if group:
+            takers = [s for s in sinks if s.bind in (host, "") and (s.joined == host or s.multicast_all)]
+        else:
+            takers = [s for s in sinks if s.bind == ""][-1:] if host == RECEIVER else []
+        for sink in takers:
+            sink.feed(data, self.time, f"{DEVICE_WIFI if stream.interface == 'wifi' else DEVICE_WIRED}:53248")
+
+    def emit_palette(self, stream: Stream) -> None:
+        """From a task of its own, once a second and after a change."""
+        colours = self.colours
+        if self.has("palette_not_on_ethernet") and stream.interface == "ethernet":
+            colours = DEFAULT_COLOURS
+        rgb = bytes(v for c in colours for v in c)
+        stream.palette_at = self.time + 1.0
+        self.deliver(stream, struct.pack("<HHH", self.palette_generation, 0, sr.PALETTE_LINE)
+                     + sr.PALETTE_FORMAT + rgb)
 
     def emit(self, stream: Stream) -> None:
+        if self.has("burst_loss") and stream.key == ("video", "ethernet") and self.burst_at and self.time > self.burst_at:
+            self.burst_at = 0.0
+            stream.number += 40             # less than a picture, once, well into a run
         if stream.stream == "video":
             self.emit_video(stream)
         elif stream.stream == "audio":
@@ -274,18 +343,6 @@ class SimBench(sb.Bench):
         if self.has("lines_stay_272") and lines == 240 and stream.interface == "wifi":
             lines = 272
         kind, colour = self.screen()
-        wants_palette = stream.options.get("palette") in ("1", 1)
-        if self.has("palette_never"):
-            wants_palette = False
-        if self.has("palette_always"):
-            wants_palette = True
-        if wants_palette and self.time >= stream.palette_at:
-            colours = self.colours
-            if self.has("palette_not_on_ethernet") and stream.interface == "ethernet":
-                colours = DEFAULT_COLOURS
-            rgb = bytes(v for c in colours for v in c)
-            self.deliver(stream, struct.pack("<HHH", self.palette_generation, 0, sr.PALETTE_LINE) + sr.PALETTE_FORMAT + rgb)
-            stream.palette_at = self.time + 1.0
         if stream.interface == "wifi":
             if self.has("wrong_pixel") and kind == "bars":
                 kind, colour = "bars", (colour + 1) & 3
@@ -342,9 +399,20 @@ class SimBench(sb.Bench):
         stream.number += 1
 
     def begin(self, stream: str, interface: str, ip: str, options: dict, origin: str) -> None:
+        if interface == "wifi":
+            self.wifi_starts += 1
+            self.advance(ARP_SLOW_S if self.wifi_starts % ARP_SLOW_EVERY == 0 else ARP_S)
         old = self.streams.get((stream, interface))
         new = Stream(stream, interface, ip, dict(options), origin)
         new.next_at = self.time + 0.01
+        new.lose = 1 if interface == "wifi" else 0
+        if (stream, interface) == ("video", "ethernet") and not self.burst_at:
+            self.burst_at = self.time + 2.5
+        wants_palette = options.get("palette") in ("1", 1)
+        if stream == "video" and ((wants_palette and not self.has("palette_never")) or self.has("palette_always")):
+            new.palette_wanted, new.palette_at = True, self.time + 0.01
+        if old and interface == "ethernet":
+            new.number = old.number     # the enable bit stays set, so nothing resets the counter
         if old and self.has("limit_inherited"):
             new.until = old.until
         if interface == "ethernet" and stream in ("video", "debug") and not self.has("debug_beside_video"):
@@ -373,6 +441,7 @@ class SimBench(sb.Bench):
 
     def request(self, method: str, path: str, params: dict | None = None,
                 timeout: float = sb.REQUEST_S) -> tuple[int, dict, bytes]:
+        sb.stop_point()
         with self.lock:
             self.advance(REQUEST_STEP_S)
             path, _, query = path.partition("?")
@@ -439,6 +508,10 @@ class SimBench(sb.Bench):
         stream = stream.lower()
         wifi = command.endswith("_wifi")
         interface = "wifi" if wifi else "ethernet"
+        if command == "start_wifi" and self.has("wifi_start_busy"):
+            return self.answer(503, "The WiFi stream hardware has not released its buffer yet")
+        if command == "stop_wifi" and stream == "video" and self.has("stop_video_fails"):
+            raise Failure("video:stop_wifi: connection reset")
         if command.startswith("stop"):
             if wifi and stream == "debug":
                 return self.answer(400, "The debug stream is sent over Ethernet only")
@@ -485,6 +558,9 @@ class SimBench(sb.Bench):
         return self.answer(200)
 
     def stop_stream(self, stream: str, interface: str) -> None:
+        if interface == "wifi" and (stream, interface) in self.streams:
+            self.wifi_stops += 1
+            self.advance(STOP_SLOW_S if self.wifi_stops % 4 == 0 else STOP_S)
         if self.has("stop_is_ignored") and (stream, interface) in self.streams and interface == "wifi":
             gone = self.streams[stream, interface]
             gone.stream, gone.interface = "ghost_" + stream, interface
@@ -532,6 +608,7 @@ class SimBench(sb.Bench):
             host = RECEIVER
         parts = host.split(".")
         if len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts):
+            self.advance(ARP_SLOW_S)
             return 404, "Network Host Resolve Error"
         port = sb.DEFAULT_PORT[stream] if not colon else int(port_text) if port_text.isdigit() else 0
         if not 1 <= port <= 65535 and not self.has("port_unchecked"):
@@ -545,6 +622,18 @@ class SimBench(sb.Bench):
         return 0, f"{host}:{port}"
 
     # -- screenshots --
+
+    def screenshot(self, raw: bool, timeout: float = sb.REQUEST_S) -> tuple[int, bytes]:
+        if not self.has("shot_503_contended"):
+            return super().screenshot(raw, timeout)
+        self.in_flight += 1
+        try:
+            time.sleep(0.002)       # real time, so that the clients overlap
+            if self.in_flight > 1:
+                return 503, b'{"errors":["The screenshot did not complete in time"]}'
+            return super().screenshot(raw, timeout)
+        finally:
+            self.in_flight -= 1
 
     def take_screenshot(self, args: dict) -> tuple[int, dict, bytes]:
         form = args.get("format", "png")
@@ -573,6 +662,9 @@ class SimBench(sb.Bench):
             self.begin("video", "wifi", f"{RECEIVER}:1", {}, "rest")
         if self.has("shot_leaks"):
             self.leak += 4096
+        if self.has("stop_fails") and len(self.streams) == 4:
+            self.defects.add("stop_video_fails")
+            return self.answer(500, "Out of memory")
         if form == "raw":
             return 200, {}, pixels
         return 200, {}, png(lines, pixels, bytes(v for c in self.colours for v in c))
@@ -580,11 +672,16 @@ class SimBench(sb.Bench):
     # -- settings and machine --
 
     def config_get(self, category: str, item: str) -> str | None:
+        sb.stop_point()
         with self.lock:
+            if self.has("setting_read_fails") and item == "Vol Drive 1" and item not in self.settings_read:
+                self.settings_read.add(item)
+                raise Failure(f"{category} / {item} could not be read: HTTP 503")
             self.advance(REQUEST_STEP_S)
             return self.ram.get((category, item))
 
     def config_set(self, category: str, item: str, value: str) -> None:
+        sb.stop_point()
         with self.lock:
             self.advance(REQUEST_STEP_S)
             old = self.ram.get((category, item))
@@ -605,13 +702,8 @@ class SimBench(sb.Bench):
             for stream in self.streams.values():
                 if stream.key == ("audio", "wifi"):
                     stream.options.pop("sample_rate", None)
-        video = self.streams.get(("video", "wifi"))
-        if video:
-            video.number = 0
-            if self.has("standard_loses_options"):
-                video.options = {}
-            if self.has("standard_stops_stream"):
-                del self.streams["video", "wifi"]
+        if ("video", "wifi") in self.streams:
+            self.restart_at = self.time + STANDARD_RESTART_S
         if self.has("standard_restarts_ethernet"):
             for stream in self.streams.values():
                 if stream.interface == "ethernet":
@@ -620,6 +712,18 @@ class SimBench(sb.Bench):
             stream.next_at = self.time + 0.01
             if stream.stream == "audio":
                 stream.next_at = self.time_of(stream.position + (384 if stream.interface == "wifi" else 192))
+
+    def restart_video(self) -> None:
+        self.restart_at = 0.0
+        video = self.streams.get(("video", "wifi"))
+        if not video:
+            return
+        video.number, video.lose = 0, 1
+        if self.has("standard_loses_options"):
+            video.options = {}
+            video.palette_wanted = False
+        if self.has("standard_stops_stream"):
+            del self.streams["video", "wifi"]
 
     def change_sound(self, item: str) -> None:
         panned = self.ram.get(("Audio Mixer", "Pan UltiSID 1")) != "Center"
@@ -653,6 +757,7 @@ class SimBench(sb.Bench):
             self.streams.pop(("video", "wifi"), None)
 
     def write(self, address: int, data: bytes) -> None:
+        sb.stop_point()
         with self.lock:
             self.advance(REQUEST_STEP_S)
             if address == 0xD020:
@@ -673,13 +778,35 @@ class SimBench(sb.Bench):
             self.sid_on = True
             self.mixed()
 
-    def set_palette_colour(self, index: int, rgb: tuple[int, int, int] | None) -> None:
+    def control_command(self) -> None:
+        sb.stop_point()
+        self.advance(REQUEST_STEP_S)
+        if self.has("no_command_interface"):
+            raise sb.Unsupported("the command interface does not answer")
+        if self.ram[UCI] != "Enabled":      # an Ultimate 64 answers at the registers and stays busy
+            raise Failure("the command interface is not idle: status $FF")
+
+    def get_palette(self) -> bytes:
         with self.lock:
-            self.advance(REQUEST_STEP_S)
-            self.colours[index] = rgb or DEFAULT_COLOURS[index]
-            self.palette_generation += 1
-            for stream in self.streams.values():
-                stream.palette_at = 0.0
+            self.control_command()
+            return bytes(v for c in self.colours for v in c)
+
+    def set_palette_colour(self, index: int, rgb: tuple[int, int, int]) -> None:
+        with self.lock:
+            self.control_command()
+            self.colours[index] = tuple(rgb)
+            self.new_palette()
+
+    def set_palette(self, rgb: bytes) -> None:
+        with self.lock:
+            self.control_command()
+            self.colours = [tuple(rgb[i:i + 3]) for i in range(0, 48, 3)]
+            self.new_palette()
+
+    def new_palette(self) -> None:
+        self.palette_generation += 1
+        for stream in self.streams.values():
+            stream.palette_at = self.time + 0.01
 
     # -- sinks, menu, DMA, hostile clients --
 
@@ -689,6 +816,8 @@ class SimBench(sb.Bench):
             port = self.next_port
         host = RECEIVER if interface == "wifi" else self.wired_group
         sink = sb.Sink(f"{host}:{port}")
+        sink.bind, sink.multicast_all = sb.socket_plan(interface, self.wired_group)
+        sink.joined = None if interface == "wifi" else self.wired_group
         self.sinks[sink.address] = sink
         return sink
 
@@ -708,6 +837,8 @@ class SimBench(sb.Bench):
             if cancel and not self.has("cancel_starts"):
                 return
             destination = self.ram["Data Streams", MENU_DEST[stream, interface]]
+            self.flash_writes += 1          # written as soon as the box is confirmed, before the name is resolved
+            self.flash.update({k: v for k, v in self.ram.items() if k[0] == "Data Streams"})
             status, resolved = self.resolve(stream, destination, interface == "wifi")
             if status:
                 raise Failure(f"popup: {resolved}")
@@ -719,8 +850,6 @@ class SimBench(sb.Bench):
                     options["channel_mode"] = channel
                 if half:
                     options["sample_rate"] = 24000
-            self.flash_writes += 1
-            self.flash.update({k: v for k, v in self.ram.items() if k[0] == "Data Streams"})
             self.begin(stream, interface, resolved, options, "menu")
 
     def menu_offers(self, transport: str = "overlay") -> dict[tuple[str, str], str]:
@@ -739,6 +868,7 @@ class SimBench(sb.Bench):
             self.ram.update(ram)
 
     def dma(self, stream: str, start: bool, destination: str = "", ticks: int = 0) -> None:
+        sb.stop_point()
         with self.lock:
             self.advance(REQUEST_STEP_S)
             if self.has("dma_stops_wifi"):
@@ -746,8 +876,13 @@ class SimBench(sb.Bench):
             if not start:
                 self.streams.pop((stream, "ethernet"), None)
                 return
+            destination = destination or self.ram["Data Streams", MENU_DEST[stream, "ethernet"]]
             status, resolved = self.resolve(stream, destination, False)
             if not status:
+                other = ("debug" if stream == "video" else "video", "ethernet")
+                if self.has("video_debug_race") and stream == "debug" and other in self.streams:
+                    del self.streams[other]     # each start switches the other off, and neither runs
+                    return
                 self.begin(stream, "ethernet", resolved, {}, "dma")
                 if ticks:
                     self.streams[stream, "ethernet"].until = self.time + ticks / 200

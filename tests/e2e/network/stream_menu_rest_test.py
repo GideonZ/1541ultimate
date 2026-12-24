@@ -29,7 +29,7 @@ import stream_bench as sb  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_menu_rest_test"
-BUDGETS = {"standard": 55.0, "deep": 180.0}
+BUDGETS = {"standard": 40.0, "deep": 205.0}
 STORE = "Data Streams"
 DESTINATION = {(sb.VIDEO, sb.WIFI): "WiFi Stream VIC to", (sb.AUDIO, sb.WIFI): "WiFi Stream Audio to",
                (sb.VIDEO, sb.ETHERNET): "Stream VIC to", (sb.AUDIO, sb.ETHERNET): "Stream Audio to"}

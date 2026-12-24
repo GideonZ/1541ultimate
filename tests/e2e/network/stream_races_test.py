@@ -27,7 +27,7 @@ import stream_bench as sb  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_races_test"
-BUDGETS = {"standard": 45.0, "deep": 240.0}
+BUDGETS = {"standard": 39.0, "deep": 130.0}
 # software/infra/subsys.h
 BUSY = "The WiFi stream hardware has not released its buffer yet"
 CONTENDED = {(sb.VIDEO, sb.WIFI): ({}, {"frame_interval": 2}, {"palette": 1}),
@@ -68,6 +68,10 @@ def contention(rig: sb.Rig, level: sb.Level) -> None:
         def client(index: int, key=key, suffix=suffix, sink=sink, options=options):
             def run() -> None:
                 for n in range(rounds):
+                    if interface == sb.ETHERNET and index == 0:
+                        # The DMA service has a task of its own, so this one does race the REST calls.
+                        rig.bench.dma(key[0], n % 3 != 2, sink.address)
+                        continue
                     if (index + n) % 3 == 2:
                         code, text = rig.bench.call(key[0], "stop" + suffix)
                     else:
@@ -91,6 +95,30 @@ def contention(rig: sb.Rig, level: sb.Level) -> None:
         rig.check(mark, shot=False)     # the packets agree with the list, whoever won
         rig.stop(stream, interface)
     finish(rig, heap, "after clients that start and stop at once")
+
+
+def video_against_debug(rig: sb.Rig, level: sb.Level) -> None:
+    """Could break: a video start over REST and a debug start over DMA each end the other after its own commit
+    (data_streamer.cc, startStream and stopWiredStream), and then neither runs."""
+    video, debug = rig.sink((sb.VIDEO, sb.ETHERNET)), rig.sink((sb.DEBUG, sb.ETHERNET))
+    for _ in range(10 if level.deep else 2):
+        rig.stop_all()
+        rig.start(sb.DEBUG, sb.ETHERNET)
+
+        def rest() -> None:
+            code, text = rig.bench.call(sb.VIDEO, "start", ip=video.address)
+            sb.expect(code == 200, f"video:start answered HTTP {code}: {text[:120]}")
+
+        sb.parallel([rest, lambda: rig.bench.dma(sb.DEBUG, True, debug.address)])
+        running = [e["stream"] for e in rig.bench.listed() if e["interface"] == sb.ETHERNET]
+        sb.expect(running in ([sb.VIDEO], [sb.DEBUG]), f"after both starts the list has {running}")
+        rig.stopped(sb.DEBUG, sb.ETHERNET)
+        stream = running[0]
+        sink = video if stream == sb.VIDEO else debug
+        mark = rig.mark()
+        rig.started(sb.Running(stream, sb.ETHERNET, sink.address))
+        rig.check(mark, shot=False)
+    finish(rig, None, "")
 
 
 def screenshots_during_changes(rig: sb.Rig, level: sb.Level) -> None:
@@ -256,15 +284,10 @@ def time_limit_and_debug(rig: sb.Rig, level: sb.Level) -> None:
         rig.bench.dma(stream, True, sink.address, LIMIT_TICKS)
         rig.started(sb.Running(stream, sb.ETHERNET, sink.address, origin="dma", limited=True))
     rig.check_list()
-    rig.bench.sleep(LIMIT_TICKS / 200 + sb.DRAIN_S)
-    rig.stopped(sb.VIDEO, sb.ETHERNET)
-    rig.stopped(sb.AUDIO, sb.ETHERNET)
-    rig.check(rig.mark(), shot=False)       # both ended by themselves, the Wi-Fi streams go on
     sink = rig.sink((sb.AUDIO, sb.ETHERNET))
-    rig.bench.dma(sb.AUDIO, True, sink.address, LIMIT_TICKS)
-    rig.start(sb.AUDIO, sb.ETHERNET)      # a start without a limit, while the limit of the one before still counts
-    rig.start(sb.VIDEO, sb.ETHERNET)
+    rig.start(sb.AUDIO, sb.ETHERNET, sink=sink)    # a start without a limit, while the one before still counts
     rig.bench.sleep(LIMIT_TICKS / 200 + sb.DRAIN_S)
+    rig.stopped(sb.VIDEO, sb.ETHERNET)             # the video ran into its limit, the sound goes on
     rig.check(rig.mark(), shot=False)
     debug = rig.sink((sb.DEBUG, sb.ETHERNET))
     mark = rig.mark()
@@ -296,6 +319,7 @@ def wrong_screenshot_requests(rig: sb.Rig, level: sb.Level) -> None:
 
 CASES = (
     ("clients start and stop the same stream at once", contention, set()),
+    ("a video start over REST beside a debug start over DMA", video_against_debug, set()),
     ("screenshots while streams start and stop and PAL and NTSC change", screenshots_during_changes, {"shots"}),
     ("clients that abandon a screenshot", abandoned_screenshots, {"shots"}),
     ("reset, pause and the menu during streams", machine_actions, set()),

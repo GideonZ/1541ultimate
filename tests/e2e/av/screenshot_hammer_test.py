@@ -6,7 +6,7 @@ Ethernet streams, all four) several clients take raw and PNG screenshots while t
 picture changes. Every answer is a correct picture or a documented 503, a
 screenshot asked for after a change shows the new picture, no picture of
 alternating colours is torn, the streams go on, REST answers, and the heap comes
-back. The figures go into a JSON file (--summary). The standard profile runs two
+back. The figures go into a JSON file (--summary). The standard profile runs three
 loads with 1 and 4 clients, the deep one all six with 1, 4 and 12.
 
     ./run-tests --suite screenshot-hammer u64
@@ -33,16 +33,19 @@ import wifi_stream as ws  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "screenshot_hammer_test"
-BUDGETS = {"standard": 30.0, "deep": 420.0}
+BUDGETS = {"standard": 24.0, "deep": 280.0}
 LOADS = {"no stream": (), "Wi-Fi sound": ((sb.AUDIO, sb.WIFI),), "Wi-Fi video": ((sb.VIDEO, sb.WIFI),),
          "both Wi-Fi streams": ((sb.VIDEO, sb.WIFI), (sb.AUDIO, sb.WIFI)),
          "both Ethernet streams": ((sb.VIDEO, sb.ETHERNET), (sb.AUDIO, sb.ETHERNET)), "all four streams": sb.FOUR}
-STANDARD_LOADS = ("both Wi-Fi streams", "all four streams")
+STANDARD_LOADS = ("Wi-Fi sound", "both Wi-Fi streams", "all four streams")
 MIN_FPS = 5.0 * 0.9             # MIN_FPS_LINK_BOUND of wifi_stream_test.py; MEASURE under 12 clients
 MAX_FRAME_GAP_S = 1.0           # as screenshot_test.py
 MAX_SOUND_GAP_S = 0.25          # as screenshot_test.py
 REST_DURING_S = 5.0             # MEASURE: a REST call while 12 clients wait for screenshots
 REST_AFTER_S = 1.0              # MEASURE
+# The HTTP server takes its 4 connections one request at a time (httpd.cc) and a screenshot waits for its
+# lock, so more clients are no reason for a 503; only a grab that fails is. MEASURE.
+MAX_503_SHARE = 0.05
 STALE_CHECKS = 200              # at least, in a deep run
 
 
@@ -98,6 +101,9 @@ def bars_round(rig: sb.Rig, clients: int, each: int, totals: dict) -> list[tuple
         changed.append(rig.bench.now())
 
     results = shoot(rig, clients, each, change)
+    busy = sum(code == 503 for _, _, _, code, _ in results)
+    sb.expect(busy <= max(1, int(MAX_503_SHARE * len(results))),
+              f"{busy} of {len(results)} screenshots answered 503 with {clients} clients")
     start, end = changed
     sb.expect(end - start <= 2 * REST_DURING_S, f"REST took {end - start:.1f}s during the load")
     for sent, seconds, raw, code, body in results:
@@ -156,9 +162,12 @@ def load(rig: sb.Rig, keys: tuple, clients: tuple, each: int, flip: bool, totals
     for key in keys:
         rig.start(*key)
     rig.check(mark, touched=keys, shot=False)
-    mark = rig.mark()
-    rig.bench.sleep(1.0 if keys else 0.0)       # the picture rate before the load
-    baseline = stream_rates(rig, mark, rig.bench.now())
+    baseline: dict[str, float] = {}
+    if keys and not totals["rates before"] and any(stream == sb.VIDEO for stream, _ in keys):
+        mark = rig.mark()
+        rig.bench.sleep(1.0)        # the picture rate without a load, once a run
+        baseline = stream_rates(rig, mark, rig.bench.now())
+        totals["rates before"] = len(baseline)
     figures = []
     for count in clients:
         start = rig.bench.now()
@@ -183,7 +192,7 @@ def load(rig: sb.Rig, keys: tuple, clients: tuple, each: int, flip: bool, totals
 
 def hammer(rig: sb.Rig, level: sb.Level) -> None:
     clients, each = ((1, 4, 12), 12) if level.deep else ((1, 4), 3)
-    totals = {"shots": 0, "503": 0, "stale checks": 0}
+    totals = {"shots": 0, "503": 0, "stale checks": 0, "rates before": 0}
     summary = []
     for name, keys in LOADS.items():
         if (not level.deep and name not in STANDARD_LOADS) or not set(keys) <= set(rig.keys):
