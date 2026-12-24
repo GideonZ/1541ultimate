@@ -140,6 +140,10 @@ def case_video_numbering() -> None:
     expect((result.compared, result.offset) == (2, 0), f"a still picture: {result}, distance {result.offset}")
     taller = se.picture_packets(coded(frame_picture(12) + bytes(384 * 32)), 12)
     found(sc.compare_video(wired, taller), "frame 12", "272 lines, wired 240")
+    full = [struct.pack("<HHHHBBH", line // 4, 12, line | (0x8000 if line == 268 else 0), 384, 4, 4, 0) + bytes(768)
+            for line in range(0, 272, 4)]
+    shorter = se.picture_packets(coded(bytes(384 * 272)), 12, 0, 240)
+    found(sc.compare_video(full, shorter), "frame 12", "240 lines, wired 272")
 
 
 # -------------------------------------------------------------------- audio --

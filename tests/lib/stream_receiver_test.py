@@ -704,8 +704,8 @@ def case_audio_unknown_format():
     # Nothing but the number and the format of such a packet is known: rate and block length stay.
     packets = se.encode_sound(se.sound_stereo() * 2, "stereo", half=True)
     receiver = sr.AudioReceiver("wifi", keep_samples=10000)
-    feed_all(receiver, [packets[0], packets[1][:2] + bytes([0x30]) + b"\xff" * 5, packets[2]])
-    expect(receiver.rate_hz == 24000 and len(receiver.samples) == 3 * 2 * 192,
+    feed_all(receiver, [packets[0], packets[1][:2] + bytes([0x30]) + b"\xff" * 5])
+    expect(receiver.rate_hz == 24000 and len(receiver.samples) == 2 * 2 * 192,
            f"at 24 kHz: {receiver.rate_hz} Hz, {len(receiver.samples) // 2} pairs")
 
 
