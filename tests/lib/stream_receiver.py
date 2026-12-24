@@ -79,6 +79,7 @@ COUNTER_HALF = 0x8000
 # After a pause the packets that the sender still held arrive first, then the first number after the
 # lost ones. A loss counted later than this after a pause has another cause.
 LOSS_AFTER_PAUSE_S = 1.0
+PAUSE_S = 0.1   # a wait for the next packet that counts as a pause
 
 # Frames that may be part-assembled at once. A frame whose last packet was lost
 # never completes, so older ones are retired as partial when this is exceeded.
@@ -523,6 +524,7 @@ class VideoStats:
     first_time: float | None = None
     last_time: float | None = None
     sequence: SequenceStats = field(default_factory=SequenceStats)
+    unexplained_missing: int = 0   # missing packets that did not follow a pause of the radio
     frames_complete: int = 0
     frames_partial: int = 0
     lines_lost: int = 0
@@ -594,6 +596,8 @@ class VideoReceiver:
         self._last_new_frame: int | None = None
         self._unwrapped = 0
         self._last_complete_at: float | None = None
+        self._last_at: float | None = None
+        self._resumed_at: float | None = None
         self._window_gap = 0.0
         self._canvas = bytearray(PAL_LINES * BYTES_PER_LINE)
         self._not_drawn: list[Frame] = []     # coded pictures that the canvas does not show yet
@@ -643,7 +647,13 @@ class VideoReceiver:
 
     def _video(self, packet: VideoPacket, now: float) -> None:
         stats = self._stats
+        if self._last_at is not None and now - self._last_at > PAUSE_S:
+            self._resumed_at = now
+        self._last_at = now
+        missing = stats.sequence.missing
         stats.sequence.note(packet.number)
+        if self._resumed_at is None or now - self._resumed_at > LOSS_AFTER_PAUSE_S:
+            stats.unexplained_missing += stats.sequence.missing - missing
         stats.encodings[packet.encoding] += 1
         frame = self._flight.get(packet.frame)
         if frame is None:
@@ -879,7 +889,7 @@ class AudioReceiver:
     """
 
     def __init__(self, kind: str = "wifi", keep_samples: int = 0,
-                 late_after_s: float = 0.1) -> None:
+                 late_after_s: float = PAUSE_S) -> None:
         if kind not in ("wifi", "wired"):
             raise ValueError(f"unknown audio kind {kind!r}")
         self.kind = kind

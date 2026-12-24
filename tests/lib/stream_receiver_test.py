@@ -933,11 +933,13 @@ def case_radio_stalls() -> None:
     silent = silent_block(0)
 
     def losses(*events: tuple[str, float]) -> tuple[int, int]:
-        """Missing and unexplained packets of a stream of one packet every 8 ms with these events.
+        """Missing and unexplained packets of a stream of one packet every 8 ms with these events,
+        the same for sound and pictures.
 
         ("pause", s) holds the next packet back, ("lose", n) skips n numbers and ("run", s) sends for s seconds.
         """
-        audio, now, number = sr.AudioReceiver("wifi"), 0.0, 0
+        audio, video, now, number = sr.AudioReceiver("wifi"), sr.VideoReceiver(), 0.0, 0
+        picture = se.picture_packets(vectors("picture")["dot"][1], 1, 0)[0]
         for kind, value in (("run", 2.0), *events, ("run", 2.0)):
             if kind == "pause":
                 now += value
@@ -946,9 +948,13 @@ def case_radio_stalls() -> None:
             else:
                 for _ in range(round(value / 0.008)):
                     audio.feed(struct.pack("<H", number) + silent[2:], now)
+                    video.feed(struct.pack("<HH", number, number) + picture[4:], now)
                     now, number = now + 0.008, number + 1
-        stats = audio.snapshot()
-        return stats.sequence.missing, stats.unexplained_missing
+        stats, pictures = audio.snapshot(), video.snapshot()
+        found = stats.sequence.missing, stats.unexplained_missing
+        expect((pictures.sequence.missing, pictures.unexplained_missing) == found,
+               f"sound {found}, pictures {pictures.sequence.missing, pictures.unexplained_missing}")
+        return found
 
     expect(losses() == (0, 0), "a stream without loss")
     expect(losses(("pause", 0.295), ("lose", 29)) == (29, 0), "a loss with the end of a stall is explained")

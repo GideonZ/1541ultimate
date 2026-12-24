@@ -55,6 +55,8 @@ SUITE = "wifi_stream_test"
 
 # Packet loss accepted in a short run over the Wi-Fi link.
 DEFAULT_MAX_LOSS = 0.005
+# Loss that includes what follows a pause of the radio, which the device cannot prevent.
+MAX_LOSS_WITH_PAUSES = 0.05
 # Sound blocks are 8 ms apart. A gap this long is a stall, not jitter.
 DEFAULT_MAX_AUDIO_GAP_S = 0.25
 # The audio rate of the other video standard is 4% off, so the tolerance is below that.
@@ -108,9 +110,7 @@ def audio_health(ctx: Context, stats: sr.AudioStats, per_second: float, label: s
     expect(abs(stats.block_rate - per_second) <= AUDIO_RATE_TOLERANCE * per_second,
            f"{label}: {stats.block_rate:.1f} blocks a second, expected {per_second:.1f} "
            f"+-{AUDIO_RATE_TOLERANCE:.0%}")
-    expect(stats.packet_loss <= ctx.max_loss,
-           f"{label}: {stats.sequence.missing} of {stats.sequence.received + stats.sequence.missing} "
-           f"packets missing ({stats.packet_loss:.2%}), limit {ctx.max_loss:.2%}")
+    loss_within_limits(ctx, stats, label)
     expect(stats.max_interarrival_s <= ctx.max_audio_gap,
            f"{label}: {stats.max_interarrival_s * 1000:.0f} ms between two packets, limit "
            f"{ctx.max_audio_gap * 1000:.0f} ms")
@@ -120,14 +120,22 @@ def audio_health(ctx: Context, stats: sr.AudioStats, per_second: float, label: s
            f"rms {stats.rms:.0f}")
 
 
+def loss_within_limits(ctx: Context, stats: sr.VideoStats | sr.AudioStats, label: str) -> None:
+    sent = stats.sequence.received + stats.sequence.missing
+    expect(stats.unexplained_missing <= ctx.max_loss * sent,
+           f"{label}: {stats.unexplained_missing} of {sent} packets missing without a pause of the "
+           f"radio, limit {ctx.max_loss:.2%}")
+    expect(stats.packet_loss <= MAX_LOSS_WITH_PAUSES,
+           f"{label}: {stats.sequence.missing} of {sent} packets missing ({stats.packet_loss:.2%}), "
+           f"limit {MAX_LOSS_WITH_PAUSES:.0%}")
+
+
 def video_health(ctx: Context, stats: sr.VideoStats, label: str, min_fps: float) -> None:
     expect(stats.frames_complete > 1, f"{label}: {stats.frames_complete} complete frames")
     expect(stats.malformed == 0, f"{label}: {stats.malformed} malformed packets: {stats.errors}")
     expect(set(stats.heights) == {ctx.lines},
            f"{label}: frame heights {dict(stats.heights)}, expected {ctx.lines} lines in {ctx.standard}")
-    expect(stats.packet_loss <= ctx.max_loss,
-           f"{label}: {stats.sequence.missing} packets missing ({stats.packet_loss:.2%}), "
-           f"limit {ctx.max_loss:.2%}")
+    loss_within_limits(ctx, stats, label)
     expect(stats.frames_partial <= max(1, 0.02 * stats.frames_complete),
            f"{label}: {stats.frames_partial} frames lost packets or lines against "
            f"{stats.frames_complete} complete ones")
