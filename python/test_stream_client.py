@@ -1,9 +1,14 @@
 """Synthetic packet and localhost tests for the demo viewer."""
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
 from pathlib import Path
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -11,11 +16,31 @@ from types import SimpleNamespace
 import unittest
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-from stream_client import MULAW, Client, Handler, Stats, Video, audio_packet, mulaw, packbits
+from stream_client import (PICTURE_DECODER_JS, SOUND_JS, Audio, Client, Handler, Stats, Video,
+                           sound_packet)
+
+# The encoders and the receiver library of the device tests.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests" / "lib"))
+import stream_encoder as se  # noqa: E402
+import stream_receiver as sr  # noqa: E402
+
+NODE = shutil.which("node")
 
 
 def packet(seq, frame, line, count, data, encoding=0):
     return struct.pack("<HHHHBBH", seq, frame, line, 384, count, 4, encoding) + data
+
+
+def fields(record):
+    """Rate, mono, missing pairs and the pairs of a sound record."""
+    rate, mono, missing = struct.unpack_from("<IBI", record)
+    pcm = struct.unpack("<{}h".format((len(record) - 9) // 2), record[9:])
+    return rate, mono, missing, list(zip(pcm[::2], pcm[1::2]))
+
+
+def node(script):
+    return json.loads(subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, check=True,
+                                     timeout=60).stdout)
 
 
 class DecodeTests(unittest.TestCase):
@@ -24,21 +49,37 @@ class DecodeTests(unittest.TestCase):
         v.feed(packet(0, 0, 0, 1, b"\x21" * 192))
         _, frame = v.feed(packet(1, 0, 0x8000 | 239, 1, b"\x43" * 192))
         self.assertEqual(len(frame), 240 * 192)
-        _, frame = v.feed(packet(3, 1, 0x8000 | 239, 1, bytes([161, 0x65]) * 2, 1))
+        _, frame = v.feed(packet(3, 1, 0x8000 | 239, 1, b"\x65" * 192))
         stats = Stats()
         for number in (65535, 0, 2, 1):
             stats.note(struct.pack("<H", number))
         self.assertEqual(stats.lost, 1)
         self.assertEqual(frame[:192], b"\x21" * 192)
         self.assertEqual(frame[-192:], b"\x65" * 192)
-        _, frame = v.feed(packet(4, 2, 0x8001, 0, b"", 1))
-        self.assertEqual(frame[-192:], b"\x65" * 192)
         _, frame = v.feed(packet(5, 3, 0x8000 | 271, 1, bytes(192)))
         self.assertEqual(len(frame), 272 * 192)
         self.assertEqual(v.feed(packet(0, 0, 239, 1, bytes(range(48)), 1)),
                          ("palette", bytes(range(48))))
-        with self.assertRaises(ValueError):
-            v.feed(b"\x00\x00")
+        for bad in (b"\x00\x00", packet(6, 4, 0, 1, bytes(192), 1), packet(6, 4, 0, 0, bytes(99), 2),
+                    packet(6, 4, 0x8000, 137, bytes(99), 2)):
+            with self.assertRaises(ValueError):
+                v.feed(bad)
+
+    def test_coded_pictures_are_reassembled(self):
+        code = bytes(range(256)) * 14
+        packets = se.picture_packets(code, 7)
+        self.assertEqual(len(packets), 3)
+        record = struct.pack("<H", 272) + code
+        for order in ((0, 1, 2), (2, 0, 1)):
+            v = Video()
+            got = [v.feed(packets[i]) for i in order]
+            self.assertEqual(got, [("code", None), ("code", None), ("code", record)], order)
+        v = Video()
+        for index in (0, 2):
+            self.assertEqual(v.feed(packets[index]), ("code", None), "a picture without a packet was passed on")
+        early, = se.picture_packets(b"abcd", 8, 3, 100)
+        self.assertEqual(v.feed(early), ("code", struct.pack("<H", 100) + b"abcd"))
+        self.assertEqual(v.feed(early), ("code", None))
 
     def test_restart(self):
         v = Video()
@@ -51,33 +92,98 @@ class DecodeTests(unittest.TestCase):
             stats.note(struct.pack("<H", number))
         self.assertEqual((stats.lost, stats.last), (1, 3))
 
-    def test_packbits(self):
-        self.assertEqual(packbits(b"\x02abc\xffd", 5), b"abcdd")
-        for data in (b"\x80", b"\x02a", b"\xff"):
-            with self.assertRaises(ValueError):
-                packbits(data, 5)
+    def test_sound_agrees_with_the_receiver_library_of_the_device_tests(self):
+        for source, mode, half in se.SOUNDS.values():
+            for data in se.encode_sound(source(), mode, half=half):
+                first, pairs, mono = sr.decode_sound(data)
+                pcm = b"".join(struct.pack("<hh", *pair) for pair in pairs)
+                self.assertEqual(sound_packet(data), (first, pcm, mono))
+                for bad in (data[:-1], data + b"\0", data[:3] + b"\xc0" + data[4:]):
+                    with self.assertRaises(ValueError):
+                        sound_packet(bad)
 
-    def test_audio(self):
-        self.assertEqual([mulaw(x) for x in (0, 128, 255, 127, 254, 126)],
-                         [-32124, 32124, 0, 0, 8, -8])
-        for fmt in (0, 1, 4, 5):
-            data = bytes([255]) * 192 if fmt & 1 else bytes(384)
-            self.assertEqual(audio_packet(bytes([1, 0, fmt, 0]) + data, True),
-                             struct.pack("<IB", 24000 if fmt & 4 else 48000, 1) + bytes(384))
-        self.assertEqual(audio_packet(bytes(770), False), struct.pack("<IB", 48000, 2) + bytes(768))
+    def test_sound_records(self):
+        audio = Audio()
+        rate, mono, missing, pairs = fields(audio.feed(bytes(2) + bytes(range(256)) * 3, False))
+        self.assertEqual((rate, mono, missing, len(pairs)), (48000, 0, 0, 192))
         with self.assertRaises(ValueError):
-            audio_packet(bytes(2), True)
+            audio.feed(bytes(2), True)
+        for half, mode in ((False, "auto"), (True, "stereo")):
+            audio = Audio()
+            first, = se.encode_sound(se.sound_mono()[:384], mode, half=half)
+            rate, mono, missing, pairs = fields(audio.feed(first, True))
+            self.assertEqual((rate, mono, missing, len(pairs)),
+                             (24000, 0, 0, 192) if half else (48000, 1, 0, 384))
+            self.assertEqual(audio.mono, not half)
+            self.assertIsNone(audio.feed(first, True), "a repeated packet was played again")
+
+    def test_gaps_of_1_3_and_15_packets(self):
+        packets = se.encode_sound(se.sound_stereo() * 10, "stereo")
+        divided = se.encode_sound(se.sound_divided() * 2, "stereo")
+        self.assertEqual(len(divided), 4)
+        for lost in (1, 3, 15):
+            audio = Audio()
+            audio.feed(packets[0], True)
+            rate, _, missing, pairs = fields(audio.feed(packets[1 + lost], True))
+            self.assertEqual((missing, len(pairs)), (lost * 384, 384), lost)
+        cut = 2 * divided[1][3]
+        for label, kept, expected in (("the second half of a block", (0, 2), (0, 384 - cut)),
+                                      ("the first half", (0, 1, 3), (0, 0, cut))):
+            audio = Audio()
+            got = [fields(audio.feed(divided[i], True))[2] for i in kept]
+            self.assertEqual(tuple(got), expected, label)
+        # A restarted stream counts from 0 again and has no gap; a late packet is dropped.
+        audio = Audio()
+        later = struct.pack("<H", 5000) + packets[0][2:]
+        audio.feed(later, True)
+        self.assertEqual(fields(audio.feed(packets[0], True))[2], 0)
+        audio.feed(packets[9], True)
+        self.assertIsNone(audio.feed(packets[8], True))
+
+    def test_unknown_sound_format_is_silence(self):
+        first, third = se.encode_sound(se.sound_stereo() * 2, "stereo")[0:3:2]
+        audio = Audio()
+        audio.feed(first, True)
+        rate, _, missing, pairs = fields(audio.feed(struct.pack("<HB", 1, 0x20) + b"\xff" * 9, True))
+        self.assertEqual((rate, missing, pairs), (48000, 0, [(0, 0)] * 384))
+        self.assertEqual(fields(audio.feed(third, True))[2], 0)
 
 
-    def test_decoders_agree_with_the_receiver_library_of_the_device_tests(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests" / "lib"))
-        self.addCleanup(sys.path.pop, 0)
-        import stream_receiver as sr
-        self.assertEqual(b"".join(MULAW), struct.pack("<256h", *sr.mulaw_decode(bytes(range(256)))))
-        for coded in (b"\x00\x11", b"\x7f" + bytes(range(128)), b"\x81\x22", b"\xff\x33",
-                      b"\x02\x01\x02\x03\xfe\x44\x00\x55"):
-            plain = sr.packbits_decode(coded)
-            self.assertEqual(packbits(coded, len(plain)), plain)
+@unittest.skipUnless(NODE, "Node is not installed, so the page's JavaScript is not tested")
+class PageTests(unittest.TestCase):
+    def test_the_page_decodes_pictures_as_the_receiver_library_does(self):
+        rng_picture = bytes((x * 7 ^ y * 3 ^ x * y >> 5) & 15 for y in range(272) for x in range(384))
+        codes = [se.encode_picture(make()) for make in se.PICTURES.values()] + [se.encode_picture(rng_picture)]
+        codes.append(codes[-1][:len(codes[-1]) // 2])
+        script = PICTURE_DECODER_JS + """
+        const crypto = require('crypto'), d = new PictureDecoder();
+        console.log(JSON.stringify(%s.map(c => crypto.createHash('sha256')
+          .update(d.decode(new Uint8Array(Buffer.from(c, 'hex')))).digest('hex'))));""" % json.dumps(
+            [c.hex() for c in codes])
+        expected = [hashlib.sha256(sr.decode_picture(code)[0]).hexdigest() for code in codes]
+        self.assertEqual(node(script), expected)
+
+    def test_gaps_of_1_3_and_15_packets_are_filled(self):
+        tone = lambda n: int(8000 * math.sin(2 * math.pi * n / 109.4))
+        step = 8000 * 2 * math.pi / 109.4
+        for lost in (1, 3, 15):
+            missing = 384 * lost
+            history = [v for n in range(4800) for v in (tone(n), tone(n) // 2)]
+            after = [v for n in range(4800 + missing, 4800 + missing + 384) for v in (tone(n), tone(n) // 2)]
+            filled = node(SOUND_JS + """
+            const r = fillGap(Int16Array.from(%s), %d, Int16Array.from(%s), 48000);
+            console.log(JSON.stringify([Array.from(r.gap), Array.from(r.next)]));""" % (history, missing, after))
+            gap, following = filled
+            self.assertEqual((len(gap), len(following)), (2 * missing, len(after)), lost)
+            self.assertEqual(following[2 * 96:], after[2 * 96:], "more than 2 ms after the gap changed")
+            for side in (0, 1):
+                joined = history[side::2] + gap[side::2] + following[side::2]
+                jump = max(abs(b - a) for a, b in zip(joined, joined[1:]))
+                self.assertLess(jump, 1.5 * step, "a jump with {} packets lost".format(lost))
+            # The sound goes on at first, and has faded after 40 ms.
+            self.assertGreater(max(map(abs, gap[:400])), 6000)
+            if missing > 1920:
+                self.assertEqual(set(gap[2 * 1920:]), {0})
 
 
 def allowed(host, port, site=None):
@@ -125,7 +231,7 @@ class LocalTests(unittest.TestCase):
                 self.assertEqual("/v1/streams/video:stop" in calls, not refuse)
                 self.assertFalse(client.started)
 
-    def test_each_stream_gets_its_own_encoding(self):
+    def test_each_stream_gets_its_own_options(self):
         calls = []
 
         class REST(BaseHTTPRequestHandler):
@@ -140,15 +246,15 @@ class LocalTests(unittest.TestCase):
             self.addCleanup(rest.shutdown)
             client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
                                             interface="wifi", no_audio=False, video_port=0, audio_port=0, frame_interval=2,
-                                            video_encoding="raw", sample_rate=None, audio_encoding="mulaw"))
+                                            channel_mode="mono", sample_rate=24000))
             for sock in client.sockets:
                 self.addCleanup(sock.close)
             client.switch("wifi")
             client.stop()
         starts = {path: {k: v for k, v in query.items() if k != "ip"} for path, query in calls if ":start" in path}
         self.assertEqual(starts, {
-            "/v1/streams/video:start_wifi": {"palette": "1", "frame_interval": "2", "encoding": "raw"},
-            "/v1/streams/audio:start_wifi": {"encoding": "mulaw"}})
+            "/v1/streams/video:start_wifi": {"palette": "1", "frame_interval": "2"},
+            "/v1/streams/audio:start_wifi": {"channel_mode": "mono", "sample_rate": "24000"}})
         self.assertEqual({path for path, _ in calls if ":stop" in path},
                          {"/v1/streams/video:stop_wifi", "/v1/streams/audio:stop_wifi"})
 
@@ -212,7 +318,7 @@ class LocalTests(unittest.TestCase):
                         data = response.read(size)
                         records[data[:1]] = data[1:]
                     self.assertEqual(records[b"F"], bytes(240 * 192))
-                    self.assertEqual(records[b"A"], struct.pack("<IB", 48000, 2) + bytes(768))
+                    self.assertEqual(records[b"A"], struct.pack("<IBI", 48000, 0, 0) + bytes(768))
                 finally:
                     client.closed = True
                     client.stop()
