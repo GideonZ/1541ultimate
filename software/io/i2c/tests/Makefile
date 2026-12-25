@@ -28,7 +28,7 @@ $(GEN)/read_edid.inc:     CUT = /^bool U64Config :: read_edid/,/^}/
 $(GEN)/save_edid.inc:     CUT = /case MENU_U64_SAVEEDID:/{f=1} /case MENU_U64_POKE:/{f=0} f
 $(GEN)/config_socket.inc: CUT = /^static void config_socket/,/^}/
 # The "if(i2c)" block, up to its #endif, that names the SID configuration as the locker.
-$(GEN)/sid_config.inc:    CUT = /^ *if\(i2c\) \{/{f=1; b=""} f && /^.endif/{f=0; if (b ~ /"SID Configuration"/) printf "%s", b} f{b = b $$0 "\n"}
+$(GEN)/sid_config.inc:    CUT = /^ *if\(i2c/{f=1; b=""} f && /^.endif/{f=0; if (b ~ /"SID Configuration"/) printf "%s", b} f{b = b $$0 "\n"}
 
 $(GEN)/test_keyboard.inc: Makefile
 	mkdir -p $(GEN)

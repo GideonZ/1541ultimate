@@ -806,8 +806,7 @@ void U64Config :: U64SidSockets :: effectuate_settings()
     }
 
 #if U64 == 2
-    if(i2c) {
-        i2c->i2c_lock("SID Configuration");
+    if(i2c && i2c->i2c_lock("SID Configuration")) {
         i2c->set_channel(I2C_CHANNEL_1V8);
         i2c->i2c_write_byte(0x40, 0x01, sid_ctrl_value);
         i2c->i2c_write_byte(0x40, 0x03, 0x00);
@@ -1800,7 +1799,10 @@ SubsysResultCode_e U64Config :: executeCommand(SubsysCommand *cmd)
     		if (U64_HDMI_REG & U64_HDMI_HPD_CURRENT) {
     			U64_HDMI_REG = U64_HDMI_DDC_ENABLE;
     			printf("Monitor detected, now reading EDID.\n");
-                i2c->i2c_lock("EDID Read");
+                if (!i2c->i2c_lock("EDID Read")) {
+                    U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
+                    break;
+                }
                 i2c->set_channel(I2C_CHANNEL_HDMI);
     			if (i2c->i2c_read_block(0xA0, 0x00, edid, 256) == 0) {
     				if ((cmd->user_interface->string_box("Reading EDID OK. Save to:", name, 31) > 0) && (*name)) {
@@ -2678,7 +2680,10 @@ bool U64Config :: read_edid()
 
     U64_HDMI_REG = U64_HDMI_DDC_ENABLE;
 
-    i2c->i2c_lock("HDMI check");
+    if (!i2c->i2c_lock("HDMI check")) {
+        U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
+        return false;
+    }
     i2c->set_channel(I2C_CHANNEL_HDMI);
     if (i2c->i2c_read_block(0xA0, 0x00, edid, 128) != 0) {
         printf("EDID Read Block 0 FAILED.\n");
