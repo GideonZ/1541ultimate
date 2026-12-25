@@ -897,6 +897,7 @@ U64Config :: U64Config() : SubSystem(SUBSYSID_U64)
 {
     systemMode = e_NOT_SET;
     hdmiMode = e_480p_576p;
+    edid_size = 0;
 
     U64_ETHSTREAM_ENA = 0;
 	skipReset = false;
@@ -2670,10 +2671,9 @@ void U64Config :: clear_ram()
 
 bool U64Config :: read_edid()
 {
-    edid_size = 0;
-
     if ((U64_HDMI_REG & U64_HDMI_HPD_CURRENT) == 0) {
         printf("No HPD - no digital monitor attached.\n");
+        edid_size = 0;
         return false;
     }
     if(!i2c) {
@@ -2687,6 +2687,7 @@ bool U64Config :: read_edid()
         U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
         return false;
     }
+    edid_size = 0;
     i2c->set_channel(I2C_CHANNEL_HDMI);
     if (i2c->i2c_read_block(0xA0, 0x00, edid, 128) != 0) {
         printf("EDID Read Block 0 FAILED.\n");
