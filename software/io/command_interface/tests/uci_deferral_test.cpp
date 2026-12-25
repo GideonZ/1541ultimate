@@ -10,7 +10,7 @@
 
 extern "C" BaseType_t command_interface_irq(void);
 extern "C" void ResetInterruptHandlerCmdIf(void);
-extern "C" void outbyte(int c) { putchar(c); }
+extern "C" void outbyte(int c);
 
 static int checks = 0;
 static int failures = 0;
@@ -38,6 +38,17 @@ static struct Gateware {
     bool hold_irq;              // the C64 acts, and the ISR has not run yet
     bool in_irq;
 } gw;
+
+// The console, which no interrupt handler may write: it can block, or enable interrupts.
+static int irq_console_writes = 0;
+
+extern "C" void outbyte(int c)
+{
+    if (gw.in_irq) {
+        irq_console_writes++;
+    }
+    putchar(c);
+}
 
 uint8_t *uci_model_memory(void) { return gw.memory; }
 
@@ -483,6 +494,20 @@ static void test_gateware_reset_first(void)
     expect_next_command_works();
 }
 
+// The queue is full when a C64 flag raises the interrupt, so its post is dropped.
+static void test_full_queue_in_irq(void)
+{
+    begin("full queue in the interrupt handler");
+    fill_queue(0x08);
+    irq_console_writes = 0;
+    c64_abort();
+    CHECK(irq_console_writes == 0);
+    run_server();
+    CMD_IF_IRQMASK_CLEAR = CMD_ABORT_DATA; // raise the dropped flag again
+    run_server();
+    expect_next_command_works();
+}
+
 int main(int argc, char **argv)
 {
     const char *only = (argc > 1) ? argv[1] : NULL;
@@ -505,6 +530,7 @@ int main(int argc, char **argv)
         { "preempt",      test_wake_preempts },
         { "older",        test_older_report_after_newer },
         { "gw-reset",     test_gateware_reset_first },
+        { "irq-full",     test_full_queue_in_irq },
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!only || !strcmp(only, cases[i].name)) {
