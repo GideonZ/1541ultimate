@@ -485,6 +485,13 @@ def await_palette(label: str, receivers: dict[str, sr.VideoReceiver], previous: 
 # ----------------------------------------------------------------- the tones --
 
 
+def play_noise(write: Callable[[int, bytes], object]) -> None:
+    """SID noise, whose samples do not repeat, so that a stretch of them is found in one place only."""
+    write(0xD400, bytes((0x00, 0xFF, 0x00, 0x08, 0x80, 0x00, 0xF0)))
+    write(0xD404, bytes((0x81,)))
+    write(0xD418, bytes((0x0F,)))
+
+
 def goertzel(samples, rate: float, frequency: float) -> float:
     coefficient = 2.0 * math.cos(2.0 * math.pi * frequency / rate)
     previous = previous2 = 0.0

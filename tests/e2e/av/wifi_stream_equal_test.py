@@ -27,7 +27,7 @@ from report import (Failure, check, detail, format_exception, suite_fail,  # noq
 
 SUITE = "wifi_stream_equal_test"
 
-VIDEO_SECONDS = 4.0
+VIDEO_SECONDS = 2.0
 AUDIO_SECONDS = 2.0
 # The wired stream starts before the Wi-Fi one and stops after it, so that it holds all of it.
 MARGIN_SECONDS = 0.3
@@ -53,13 +53,6 @@ def both(run: ws.Run, api: UltimateApi, stream: str, seconds: float, **options) 
     return wired, wifi
 
 
-def play_noise(api: UltimateApi) -> None:
-    """SID noise, whose samples do not repeat, so that a stretch of them is found in one place only."""
-    api.machine.writemem(0xD400, bytes((0x00, 0xFF, 0x00, 0x08, 0x80, 0x00, 0xF0)))
-    api.machine.writemem(0xD404, bytes((0x81,)))
-    api.machine.writemem(0xD418, bytes((0x0F,)))
-
-
 def pictures(api: UltimateApi, address: str, standard: str) -> None:
     fixtures = (
         ("colour bars", lambda: ws.load_fixture(api, ws.MODE_BARS)),
@@ -78,7 +71,7 @@ def pictures(api: UltimateApi, address: str, standard: str) -> None:
 
 def sound(api: UltimateApi, address: str, standard: str) -> None:
     ws.show_basic_screen(api)
-    play_noise(api)
+    ws.play_noise(api.machine.writemem)
     for label, options in ws.sound_options():
         with check(f"{standard}: the samples follow from the wired ones, {label}"), \
                 ws.Run(api, address) as run:

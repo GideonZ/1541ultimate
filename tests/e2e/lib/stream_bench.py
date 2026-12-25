@@ -311,9 +311,7 @@ class Bench:
         expect(code == 200, f"machine:{command} answered HTTP {code}: {body[:120]!r}")
 
     def noise(self) -> None:
-        self.write(0xD400, bytes((0x00, 0xFF, 0x00, 0x08, 0x80, 0x00, 0xF0)))
-        self.write(0xD404, bytes((0x81,)))
-        self.write(0xD418, bytes((0x0F,)))
+        ws.play_noise(self.write)
 
     def run_program(self, kind: str) -> None:
         """"prg" runs the picture program again, "sid" plays a tune."""
