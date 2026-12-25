@@ -1804,7 +1804,11 @@ SubsysResultCode_e U64Config :: executeCommand(SubsysCommand *cmd)
                     break;
                 }
                 i2c->set_channel(I2C_CHANNEL_HDMI);
-    			if (i2c->i2c_read_block(0xA0, 0x00, edid, 256) == 0) {
+                int result = i2c->i2c_read_block(0xA0, 0x00, edid, 256);
+                // Release the bus first: the dialog below waits for a person.
+                U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
+                i2c->i2c_unlock();
+    			if (result == 0) {
     				if ((cmd->user_interface->string_box("Reading EDID OK. Save to:", name, 31) > 0) && (*name)) {
     					set_extension(name, ".bin", 32);
     			        fres = fm->fopen(cmd->path.c_str(), name, FA_WRITE | FA_CREATE_NEW | FA_CREATE_ALWAYS, &f);
@@ -1816,8 +1820,6 @@ SubsysResultCode_e U64Config :: executeCommand(SubsysCommand *cmd)
     			} else {
     			    cmd->user_interface->popup("Failed to read EDID", BUTTON_OK);
     			}
-    			U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
-                i2c->i2c_unlock();
     		}
     	}
     	break;
