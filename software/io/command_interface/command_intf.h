@@ -98,6 +98,7 @@ class CommandInterface : public SubSystem
 public:
 	QueueHandle_t queue; // needed from IRQ
 	volatile uint32_t queue_overflows; // posts the IRQ could not make
+	volatile uint8_t dropped_flags; // their flags; set by the IRQ, taken by the server
 
 	CommandInterface();
     ~CommandInterface();
