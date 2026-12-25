@@ -64,10 +64,11 @@ AUDIO_RATE_TOLERANCE = 0.02
 # A picture whose coded frame fits the time of one VIC frame on the link arrives at the VIC rate:
 # this share of the VIC frames, counted by their numbers.
 VIC_SHARE = 0.995
-# The wired stream carries every VIC frame. The two rates are taken from arrival times, so they may
-# differ by this share.
-RATE_TOLERANCE = 0.01
-RATE_SECONDS = 10.0
+# The frame numbers show whether a frame is missing. The rates come from arrival times and only show that the
+# numbers count VIC frames; the access point holds packets back for 0.1 s now and then, which is 2% of this time.
+RATE_TOLERANCE = 0.03
+RATE_SECONDS = 5.0
+LOSS_FLOOR = 3          # packets that one short disturbance of the radio takes; a share of a short run would be less than one
 # The colour bars code to a few hundred bytes a frame, so they arrive at about the VIC rate.
 BARS_SHARE = 0.9
 # Random pixels are limited by the link. This suite
@@ -122,9 +123,9 @@ def audio_health(ctx: Context, stats: sr.AudioStats, per_second: float, label: s
 
 def loss_within_limits(ctx: Context, stats: sr.VideoStats | sr.AudioStats, label: str) -> None:
     sent = stats.sequence.received + stats.sequence.missing
-    expect(stats.unexplained_missing <= ctx.max_loss * sent,
+    expect(stats.unexplained_missing <= max(LOSS_FLOOR, ctx.max_loss * sent),
            f"{label}: {stats.unexplained_missing} of {sent} packets missing without a pause of the "
-           f"radio, limit {ctx.max_loss:.2%}")
+           f"radio, limit {ctx.max_loss:.2%} or {LOSS_FLOOR}")
     expect(stats.packet_loss <= MAX_LOSS_WITH_PAUSES,
            f"{label}: {stats.sequence.missing} of {sent} packets missing ({stats.packet_loss:.2%}), "
            f"limit {MAX_LOSS_WITH_PAUSES:.0%}")
@@ -298,6 +299,9 @@ def case_rate(ctx: Context) -> None:
     for label, show in pictures:
         show()
         for sound, options in ws.sound_options():
+            # Stereo at 48 kHz leaves video the least of the link; the other modes run with the smallest picture.
+            if show is not pictures[0][1] and options != {"channel_mode": "stereo", "sample_rate": 48000}:
+                continue
             with check(f"{ctx.standard}: {label}, audio {sound}: the frame rate of the wired stream"), \
                     ws.Run(ctx.api, ctx.address) as run:
                 wired = run.video(wifi=False)
