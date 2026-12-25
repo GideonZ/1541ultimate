@@ -5,9 +5,11 @@
 #include "node_directfs.h"
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -179,6 +181,111 @@ public:
     }
 };
 
+static int now_ms()
+{
+    using namespace std::chrono;
+    return (int)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// A server that goes quiet is held this long, far past the client's limit, and then
+// closed, so that a client without a limit fails the case instead of hanging it.
+static const int HOLD_MS = 3 * HTTP_REQUEST_TIMEOUT_MS;
+
+static int listen_loopback(int backlog)
+{
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (listener < 0 || bind(listener, (sockaddr *)&address, sizeof(address)) || listen(listener, backlog)) {
+        perror("fixture listen");
+        exit(2);
+    }
+    socklen_t size = sizeof(address);
+    getsockname(listener, (sockaddr *)&address, &size);
+    fixture_port = address.sin_port;
+    return listener;
+}
+
+// Accepts, sends the pieces with a pause after each, and then says nothing more.
+class SlowPeer
+{
+    int listener;
+    std::atomic<bool> stop;
+    std::thread worker;
+    void pause(int ms)
+    {
+        for (int end = now_ms() + ms; !stop && now_ms() < end; ) usleep(10000);
+    }
+public:
+    SlowPeer(const std::vector<std::string> &pieces, int pause_ms) : listener(listen_loopback(1)), stop(false)
+    {
+        worker = std::thread([this, pieces, pause_ms]() {
+            pollfd event = { listener, POLLIN, 0 };
+            while (!stop) {
+                if (poll(&event, 1, 20) <= 0) continue;
+                int client = accept(listener, NULL, NULL);
+                if (client < 0) return;
+                char request[2048];
+                recv(client, request, sizeof(request), 0);
+                for (const std::string &piece : pieces) {
+                    send(client, piece.data(), piece.size(), MSG_NOSIGNAL);
+                    pause(pause_ms);
+                }
+                close(client);
+                return;
+            }
+        });
+    }
+    ~SlowPeer() { stop = true; worker.join(); close(listener); }
+};
+
+// A server that does not answer the connect: its accept queue is full, so the
+// client's SYN is dropped. Closing the listener ends the wait of a client without a limit.
+class DeafPeer
+{
+    int listener;
+    std::vector<int> fillers;
+    std::atomic<bool> stop;
+    std::thread closer;
+public:
+    DeafPeer() : listener(listen_loopback(1)), stop(false)
+    {
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = fixture_port;
+        bool full = false;
+        while (!full && fillers.size() < 16) {
+            int filler = socket(AF_INET, SOCK_STREAM, 0);
+            fcntl(filler, F_SETFL, O_NONBLOCK);
+            __real_connect(filler, (sockaddr *)&address, sizeof(address));
+            pollfd event = { filler, POLLOUT, 0 };
+            full = poll(&event, 1, 200) == 0;
+            fillers.push_back(filler);
+        }
+        check(full, "fixture accept queue filled");
+        closer = std::thread([this]() {
+            for (int end = now_ms() + HOLD_MS; !stop && now_ms() < end; ) usleep(10000);
+            close(listener);
+        });
+    }
+    ~DeafPeer()
+    {
+        stop = true;
+        closer.join();
+        for (int filler : fillers) close(filler);
+    }
+};
+
+static void check_gave_up(int started, const char *what)
+{
+    int ms = now_ms() - started;
+    bool ok = ms >= HTTP_REQUEST_TIMEOUT_MS / 2 && ms < HTTP_REQUEST_TIMEOUT_MS * 2;
+    check(ok, what);
+    if (!ok) fprintf(stderr, "      took %d ms, limit is %d ms\n", ms, HTTP_REQUEST_TIMEOUT_MS);
+}
+
 static JSON *query(Assembly &client, int mode)
 {
     if (mode == 0) return client.get_presets();
@@ -295,6 +402,53 @@ static void test_complete_bodies(HostStorage &storage)
     storage.clear();
 }
 
+static void test_quiet_server(HostStorage &storage)
+{
+    for (int mode = 0; mode < 3; mode++) {
+        Assembly client;
+        SlowPeer peer({""}, HOLD_MS); // reads the request, sends nothing
+        int started = now_ms();
+        JSON *json = query(client, mode);
+        check_gave_up(started, "JSON query to a silent server gives up");
+        check(json == NULL, "JSON query to a silent server has no result");
+        if (mode != 0) delete json;
+    }
+    {
+        FileSystemA64 a64;
+        SlowPeer peer({"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab"}, HOLD_MS);
+        File *file = NULL;
+        int started = now_ms();
+        FRESULT result = a64.file_open("/test/0/stalled.bin", FA_READ, &file);
+        check_gave_up(started, "download from a server that stalls gives up");
+        check(result != FR_OK && file == NULL, "stalled download is not exposed as a file");
+        if (file) file->close();
+        check(storage.files() == 0 && storage.opened == 0, "stalled download leaves nothing behind");
+    }
+    {
+        // The limit is on silence, not on the whole exchange.
+        std::vector<std::string> pieces = {"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n[",
+                                           "1", ",", "2", ",", "3", " ", "]"};
+        Assembly client;
+        SlowPeer peer(pieces, HTTP_REQUEST_TIMEOUT_MS / 5);
+        int started = now_ms();
+        JSON *json = client.send_query("test");
+        check(now_ms() - started > HTTP_REQUEST_TIMEOUT_MS, "slow reply outlasts the limit");
+        check(json != NULL, "slow but steady reply is accepted");
+        delete json;
+    }
+}
+
+static void test_deaf_server()
+{
+    Assembly client;
+    DeafPeer peer;
+    int started = now_ms();
+    JSON *json = client.send_query("test");
+    check_gave_up(started, "connect to a server that does not answer gives up");
+    check(json == NULL, "unanswered connect has no result");
+    delete json;
+}
+
 static void test_disk_listing_reload()
 {
     BrowsableQueryResult result;
@@ -328,6 +482,8 @@ int main()
     test_json_until_close();
     test_cache(storage);
     test_complete_bodies(storage);
+    test_quiet_server(storage);
+    test_deaf_server();
     fm->remove_root_entry(node);
     delete node;
     printf("Assembly regression: %d checks, %d failures\n", checks, failures);
