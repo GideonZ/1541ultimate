@@ -276,12 +276,15 @@ void CommandInterface :: handle_event(uint8_t status_byte)
     // A flag whose post did not fit is still asserted and masked. Unmask it to raise it
     // again, once the queue is empty: what was posted before it, an abort that ends it
     // among them, is handled first. The queue was full at the drop, so this is reached.
-    if (dropped_flags && (uxQueueMessagesWaiting(queue) == 0)) {
+    // One step: a flag already unmasked, raised after the queue test, would be posted
+    // by its own interrupt and then again by this unmask.
+    if (dropped_flags) {
         portENTER_CRITICAL();
-        uint8_t dropped = dropped_flags;
-        dropped_flags = 0;
+        if (uxQueueMessagesWaiting(queue) == 0) {
+            CMD_IF_IRQMASK_CLEAR = dropped_flags;
+            dropped_flags = 0;
+        }
         portEXIT_CRITICAL();
-        CMD_IF_IRQMASK_CLEAR = dropped;
     }
 }
 
