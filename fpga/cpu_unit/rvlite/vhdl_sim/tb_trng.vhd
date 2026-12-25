@@ -33,6 +33,11 @@ architecture test of tb_trng is
     signal raw          : std_logic_vector(c_rings-1 downto 0);
     signal read         : std_logic := '0';
     signal seed         : std_logic_vector(31 downto 0);
+    signal raw_write    : std_logic := '0';
+    signal raw_select   : std_logic_vector(2 downto 0) := "000";
+    signal raw_read     : std_logic := '0';
+    signal raw_word     : std_logic_vector(31 downto 0);
+    signal history      : std_logic_vector(0 to 255) := (others => '0'); -- selected source, last one in 0
     signal phase        : natural := 0;
     signal done         : boolean := false;
     alias  opst         : std_logic_vector(1 downto 0) is seed(31 downto 30);
@@ -52,15 +57,34 @@ begin
     i_trng: entity work.trng
     generic map (
         g_rings       => c_rings,
-        g_window_bits => c_window_bits
+        g_window_bits => c_window_bits,
+        g_raw_access  => true
     )
     port map (
         clock   => clock,
         reset   => reset,
         raw_i   => raw,
         read_i  => read,
-        seed_o  => seed
+        seed_o  => seed,
+
+        raw_write_i  => raw_write,
+        raw_select_i => raw_select,
+        raw_read_i   => raw_read,
+        raw_o        => raw_word
     );
+
+    process(clock)
+        variable v  : std_logic;
+    begin
+        if rising_edge(clock) then
+            if raw_select = "000" then
+                v := raw(0) xor raw(1) xor raw(2) xor raw(3) xor raw(4) xor raw(5);
+            else
+                v := raw(to_integer(unsigned(raw_select)) - 1);
+            end if;
+            history <= v & history(0 to 254);
+        end if;
+    end process;
 
     phase <= (phase + 1) mod c_window when rising_edge(clock);
 
@@ -117,6 +141,27 @@ begin
                 report msg & ": entropy bits not zero" severity failure;
         end procedure;
 
+        -- The word became valid at the last clock, and the samples have one register in the
+        -- trng block, so sample 29 is in history(1) and sample 0 in history(30). 'age' is the
+        -- number of clocks that the word is waiting already.
+        procedure check_raw(age : natural; lost : std_logic; msg : string) is
+        begin
+            assert raw_word(31) = '1' and raw_word(30) = lost
+                report msg & ": bad flags " & hstr(raw_word) severity failure;
+            for i in 0 to 29 loop
+                assert raw_word(i) = history(30 - i + age)
+                    report msg & ": bad sample " & integer'image(i) severity failure;
+            end loop;
+        end procedure;
+
+        procedure do_raw_read is
+        begin
+            raw_read <= '1';
+            clocks(1);
+            raw_read <= '0';
+            wait for 1 ps;
+        end procedure;
+
         procedure do_reset is
         begin
             reset <= '1';
@@ -168,6 +213,35 @@ begin
         check(c_es16, "Word not read");
         assert seed /= previous
             report "Word should be refreshed" severity failure;
+
+        -- Raw samples: first the mixed bit, then each ring
+        for i in 0 to c_rings loop
+            raw_select <= std_logic_vector(to_unsigned(i, 3));
+            raw_write  <= '1';
+            clocks(1);
+            raw_write  <= '0';
+            clocks(29);
+            assert raw_word(31 downto 30) = "00" report "Raw samples too early" severity failure;
+            clocks(1);
+            for j in 1 to 10 loop
+                check_raw(0, '0', "Raw samples");
+                clocks(j);
+                check_raw(j, '0', "Raw samples, read later");
+                do_raw_read;
+                assert raw_word(31 downto 30) = "00" report "Raw samples not cleared" severity failure;
+                clocks(29 - j);
+            end loop;
+            -- Reading in the same clock in which new samples arrive loses nothing
+            clocks(29);
+            do_raw_read;
+            check_raw(0, '0', "Raw samples, read at the last moment");
+            clocks(30);
+            check_raw(0, '1', "Raw samples lost");
+            do_raw_read;
+            clocks(29);
+            check_raw(0, '0', "Raw samples after loss");
+        end loop;
+        clocks(2*c_window);
 
         -- Health tests
         check_failure(all_stopped);

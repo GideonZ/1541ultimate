@@ -19,6 +19,7 @@ generic (
     g_mult          : boolean := true;
     g_forwarding    : boolean := false; -- operand forwarding in the core
     g_trng          : boolean := false; -- true random number generator; 'seed' CSR (Zkr)
+    g_trng_raw      : boolean := false; -- raw samples of the TRNG in CSR 0x7C0, for tests only
     g_gprf_ram      : string := "auto";
     g_start_addr    : std_logic_vector(31 downto 0) := X"80000000";
     g_bootrom       : boolean := true;
@@ -92,6 +93,7 @@ begin
         g_mult       => g_mult,
         g_forwarding => g_forwarding,
         g_trng       => g_trng,
+        g_trng_raw   => g_trng_raw,
         g_gprf_ram   => g_gprf_ram,
         g_start_addr => g_start_addr )
     port map (
@@ -107,14 +109,16 @@ begin
     r_fe: if g_field_engine generate
         -- Both slaves are ready unless busy with a request of their own, so the
         -- core may only proceed when both are; data comes from the one last accepted.
+        -- A slave may only see the request when the other one is ready too. Otherwise
+        -- it accepts a request that the core repeats, and the access is done again.
         fe_sel <= '1' when cdmem_o.adr_o(31 downto 28) = X"2" else '0';
 
-        process(cdmem_o, fe_sel)
+        process(cdmem_o, fe_sel, fe_resp, mdmem_i)
         begin
             fe_req  <= cdmem_o;
             mdmem_o <= cdmem_o;
-            fe_req.ena_o  <= cdmem_o.ena_o and fe_sel;
-            mdmem_o.ena_o <= cdmem_o.ena_o and not fe_sel;
+            fe_req.ena_o  <= cdmem_o.ena_o and fe_sel and mdmem_i.ena_i;
+            mdmem_o.ena_o <= cdmem_o.ena_o and not fe_sel and fe_resp.ena_i;
         end process;
 
         cdmem_i.ena_i <= fe_resp.ena_i and mdmem_i.ena_i;
