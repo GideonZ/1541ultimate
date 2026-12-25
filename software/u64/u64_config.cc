@@ -1801,6 +1801,7 @@ SubsysResultCode_e U64Config :: executeCommand(SubsysCommand *cmd)
     			printf("Monitor detected, now reading EDID.\n");
                 if (!i2c->i2c_lock("EDID Read")) {
                     U64_HDMI_REG = U64_HDMI_DDC_DISABLE;
+                    cmd->user_interface->popup("Failed to read EDID", BUTTON_OK);
                     break;
                 }
                 i2c->set_channel(I2C_CHANNEL_HDMI);
