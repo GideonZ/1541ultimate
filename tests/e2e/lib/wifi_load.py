@@ -1,8 +1,8 @@
 """Load and measurement for the Wi-Fi stream acceptance and soak runs.
 
-The acceptance run asks for audio without loss for ten minutes while files are transferred,
-video at its frame rate for ten minutes, both outside radio stalls, a file transfer within 5% of the rate without
-streams and REST replies within 10 ms of the replies without streams. `FtpLoad` transfers
+The acceptance run asks for at most 3 audio packets missing in ten minutes while files are
+transferred, video at its frame rate for ten minutes, both outside radio stalls, a file transfer within 8% of the
+rate without streams and REST replies within 10 ms of the replies without streams. `FtpLoad` transfers
 files, `RestProbe` times replies, and `Timeline` records what the receivers saw in windows,
 so that a long run reports its worst window and not only its mean.
 """

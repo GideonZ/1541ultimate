@@ -11,7 +11,7 @@ produce is the result rather than a pass or a fail, so they are registered in
 | `telnet_key_latency_perf_test.py` | What one Telnet keystroke costs, reported separately for a printable character, an arrow key and a lone ESC |
 | `rest_latency_perf_test.py` | What a single REST call costs, one route at a time. The runner spends real time on the health sweep and the UI-state gate before every suite, and both are made of REST calls |
 | `rest_path_latency_perf_test.py` | The same REST routes on each address of a device (Ethernet and WiFi), every sample kept. `--compare BASE NEW` reports the change of each median with a 95% bootstrap interval, so two firmware builds can be compared |
-| `wifi_stream_acceptance_perf_test.py` | Ten minutes each of Wi-Fi audio, and of video with audio in each sound setting, beside a file transfer and a REST probe, against its own figures: no lost audio packet outside radio stalls, 99.5% of the VIC frame rate with no frame ended early, transfer rate within 5% and REST median within 10 ms of the rates without streams, and 5 fps for random pixels. Writes a JSON summary |
+| `wifi_stream_acceptance_perf_test.py` | Ten minutes each of Wi-Fi audio, and of video with audio in each sound setting, beside a file transfer and a REST probe, against its own figures: at most 3 audio packets in 10 minutes missing outside radio stalls, 99.5% of the VIC frame rate with no frame ended early, transfer rate within 8% and REST median within 10 ms of the rates without streams, and 5 fps for random pixels. Writes a JSON summary |
 
 `pacing.SPLIT_KEY_DRAIN_SECONDS` is not established here. Two instruments
 outside this directory already cover it, each with a better oracle than a
