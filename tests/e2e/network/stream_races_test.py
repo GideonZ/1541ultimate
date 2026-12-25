@@ -80,6 +80,7 @@ def contention(rig: sb.Rig, level: sb.Level) -> None:
                     sb.expect(code == 200 or BUSY in text, f"HTTP {code}: {text[:120]}")
             return run
 
+        mark = rig.mark()
         sb.parallel([client(i) for i in range(clients)])
         entries = [e for e in rig.bench.listed() if (e["stream"], e["interface"]) == key]
         sb.expect(len(entries) <= 1, f"{sb.NAMES[key]} is listed {len(entries)} times")
@@ -90,9 +91,11 @@ def contention(rig: sb.Rig, level: sb.Level) -> None:
             winner = [r for r in allowed if r.entry() == got]
             sb.expect(winner, f"{sb.NAMES[key]}: the list has {got}, which no client asked for")
             rig.started(winner[0])
-        rig.bench.sleep(sb.DRAIN_S)
-        mark = rig.mark()
-        rig.check(mark, shot=False)     # the packets agree with the list, whoever won
+        fresh = (key,)
+        if interface == sb.ETHERNET:    # its numbers do not show where a stream began
+            rig.bench.sleep(sb.DRAIN_S)
+            mark, fresh = rig.mark(), ()
+        rig.check(mark, touched=fresh, shot=False)      # the packets agree with the list, whoever won
         rig.stop(stream, interface)
     finish(rig, heap, "after clients that start and stop at once")
 

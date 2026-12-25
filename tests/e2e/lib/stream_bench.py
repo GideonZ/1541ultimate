@@ -60,6 +60,7 @@ MODE_FAMILY = {name: ("PAL" if lines == 272 else "NTSC") for name, lines in MODE
 # A stream that stopped has this long to run dry, then a silent window follows. Sound comes every 8 ms
 # at most and video every 20 ms, so a stream that goes on shows many packets in the window.
 DRAIN_S = 0.2
+OVERLAP_S = 2.0         # an access point can hold packets back for more than a second
 QUIET_S = 0.15
 RESTART_S = 1.0                 # the restart of the Wi-Fi video, with its ARP wait. MEASURE
 FIRST_PACKET_S = 4.0            # MEASURE: the longest a start needs to its first packets
@@ -929,8 +930,13 @@ class Rig:
             # One may have begun a while after the other; only the time both were running can be compared.
             sinks = [self.sink_of(r) for r in both[2:]]
             firsts = [next((t for t, d in sink.since(start) if not sr.is_palette_datagram(d)), start) for sink in sinks]
-            wired, wifi = (sink.media(max(firsts)) for sink in sinks)
-            result = sc.compare_audio(wired, wifi, both[3].mode, both[3].rate)
+            deadline = self.bench.now() + OVERLAP_S
+            while True:     # packets that were held back are older than the start of the wired stream
+                wired, wifi = (sink.media(max(firsts)) for sink in sinks)
+                result = sc.compare_audio(wired, wifi, both[3].mode, both[3].rate)
+                if result.compared or self.bench.now() > deadline:
+                    break
+                self.bench.sleep(DRAIN_S)
             result.check()
 
     def check(self, mark: float, touched: tuple = (), pictures: int = 2, shot: bool = True) -> None:
