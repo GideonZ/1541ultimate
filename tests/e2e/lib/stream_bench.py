@@ -949,10 +949,10 @@ class Rig:
             sinks = [self.sink_of(r) for r in both[2:]]
             firsts = [next((t for t, d in sink.since(start) if not sr.is_palette_datagram(d)), start) for sink in sinks]
             deadline = self.bench.now() + OVERLAP_S
-            while True:     # packets that were held back are older than the start of the wired stream
+            while True:     # held back packets are older than the start of the wired stream, a gap leaves less to compare
                 wired, wifi = (sink.media(max(firsts)) for sink in sinks)
                 result = sc.compare_audio(wired, wifi, both[3].mode, both[3].rate)
-                if result.compared or self.bench.now() > deadline:
+                if result.compared >= max(1, result.needed * result.received) or self.bench.now() > deadline:
                     break
                 self.bench.sleep(DRAIN_S)
             result.check()
