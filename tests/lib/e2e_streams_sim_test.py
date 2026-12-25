@@ -297,6 +297,38 @@ def raced_starts() -> None:
             sb.parallel = parallel
 
 
+def netmasks() -> None:
+    """The netmask of the interface whose subnet holds this computer, from the network target."""
+    interfaces = [bytes((10, 0, 0, 5, 255, 255, 255, 0, 10, 0, 0, 1)),
+                  bytes((172, 16, 4, 9, 255, 255, 240, 0, 172, 16, 0, 1))]
+
+    class FakeUci:
+        def __init__(self, _machine) -> None:
+            pass
+
+        def transact(self, command: bytes):
+            data = bytes([len(interfaces)]) if command[1] == 2 else interfaces[command[2]]
+            return SimpleNamespace(data=data, status_text=b"00,OK")
+
+    original = sb.uci_lib.Uci, sb.uci_lib.interface_present
+    bench = sb.DeviceBench(SimpleNamespace(machine=None, target=SimpleNamespace(video_group="239.0.1.64")),
+                           "172.16.2.3", None)
+    try:
+        sb.uci_lib.Uci, sb.uci_lib.interface_present = FakeUci, lambda _uci: True
+        for address, mask in (("172.16.2.3", "255.255.240.0"), ("10.0.0.77", "255.255.255.0"),
+                              ("192.168.1.2", None)):
+            sb.expect(bench.netmask(address) == mask, f"netmask towards {address}: {bench.netmask(address)}")
+        sb.uci_lib.interface_present = lambda _uci: False
+        sb.expect(bench.netmask("10.0.0.77") is None, "a netmask without the command interface")
+    finally:
+        sb.uci_lib.Uci, sb.uci_lib.interface_present = original
+    options = importlib.import_module(MODULES["options"])
+    for mask, wanted in (("255.255.254.0", "192.0.3.255"), (None, None)):
+        rig = sb.Rig(sim_device.SimBench(mask=mask))
+        got = options.subnet_broadcast(rig)
+        sb.expect((got, len(rig.skips)) == (wanted, int(wanted is None)), f"netmask {mask}: {got}, {rig.skips}")
+
+
 def device_bench_parts() -> None:
     """What DeviceBench itself does, which the stand-in replaces."""
     def bench_with(code: int, body: bytes):
@@ -367,6 +399,7 @@ def main() -> int:
                 failed_read_and_busy_start()
             with check("settings are read and receivers bound as they have to be"):
                 device_bench_parts()
+                netmasks()
                 repeated_packets()
                 two_restarts()
             with check("a packet that was on its way when its stream stopped"):

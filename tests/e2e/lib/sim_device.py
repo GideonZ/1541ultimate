@@ -172,6 +172,10 @@ class SimBench(sb.Bench):
     defects: set = field(default_factory=set)
     wifi: bool = True
     shots: bool = True
+    mask: str | None = "255.255.255.0"
+
+    def netmask(self, address: str) -> str | None:
+        return self.mask
 
     def __post_init__(self) -> None:
         self.receiver = RECEIVER

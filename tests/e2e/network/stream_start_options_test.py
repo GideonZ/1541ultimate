@@ -12,6 +12,7 @@ setting; below it every value and every pair of values.
 """
 
 import argparse
+import ipaddress
 import json
 import sys
 from itertools import pairwise, product
@@ -283,10 +284,22 @@ def refused_calls(rig: sb.Rig, level: sb.Level) -> None:
     detail(f"{len(REFUSED)} refused calls, with streams off and on")
 
 
-def destinations_refused(rig: sb.Rig) -> list[tuple]:
+def subnet_broadcast(rig: sb.Rig) -> str | None:
+    """The broadcast address of the subnet of this computer, after the netmask the device reports."""
+    mask = rig.bench.netmask(rig.bench.receiver) if rig.wifi else None
+    if mask:
+        network = ipaddress.ip_network(f"{rig.bench.receiver}/{mask}", strict=False)
+        if network.prefixlen < 31:
+            return str(network.broadcast_address)
+    if rig.wifi:
+        rig.skips.append(("the broadcast address of the subnet is refused",
+                          "the device reports no netmask for the subnet of this computer"))
+    return None
+
+
+def destinations_refused(rig: sb.Rig, subnet: str | None) -> list[tuple]:
     """(command, ip as it goes into the query, status, error text)."""
     host = rig.bench.receiver
-    subnet = host.rsplit(".", 1)[0] + ".255"     # MEASURE: assumes a /24 network
     cases = []
     for command in ("start_wifi", "start") if rig.wifi else ("start",):
         cases += [(command, ip, 400, "Invalid Parameter")
@@ -296,8 +309,9 @@ def destinations_refused(rig: sb.Rig) -> list[tuple]:
     if rig.wifi:
         single = "A WiFi stream needs a single host, not a multicast group or broadcast"
         cases += [("start_wifi", "239.0.1.64", 400, single), ("start_wifi", "224.0.0.1:11000", 400, single),
-                  ("start_wifi", "255.255.255.255", 400, single), ("start_wifi", "0.0.0.0", 400, single),
-                  ("start_wifi", subnet, 400, single)]
+                  ("start_wifi", "255.255.255.255", 400, single), ("start_wifi", "0.0.0.0", 400, single)]
+        if subnet:
+            cases.append(("start_wifi", subnet, 400, single))
     return cases
 
 
@@ -322,6 +336,7 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
             except sb.Failure as exc:
                 raise sb.Failure(f"{stream}:{command} ip={form!r}: {exc}") from None
         rig.stop(*key)
+    subnet = subnet_broadcast(rig)
     for running_first in (False, True) if level.deep else (True,):
         mark = rig.mark()
         if running_first:
@@ -329,10 +344,10 @@ def destinations(rig: sb.Rig, level: sb.Level) -> None:
                 rig.start(*key)
             rig.check_streams(mark, rig.keys)
             mark = rig.mark()
-        for command, ip, status, text in destinations_refused(rig):
+        for command, ip, status, text in destinations_refused(rig, subnet):
             for stream in (sb.VIDEO, sb.AUDIO):
                 refusal(rig, stream, command, f"ip={ip}", status, text)
-        # The device itself does not answer its own ARP question. MEASURE.
+        # The device does not answer its own ARP question: measured on two devices.
         for entry in rig.bench.listed():
             if entry["interface"] == sb.WIFI and entry["stream"] == sb.AUDIO:
                 refusal(rig, sb.AUDIO, "start_wifi", f"ip={entry['source_ip']}", 404, "Network Host Resolve Error")

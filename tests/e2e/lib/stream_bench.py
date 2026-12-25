@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import ipaddress
 import json
 import socket
 import sys
@@ -278,6 +279,10 @@ class Bench:
         code, _, _ = self.request("GET", "/v1/version")
         expect(code == 200, f"GET /v1/version answered HTTP {code}")
 
+    def netmask(self, address: str) -> str | None:
+        """The netmask of the device's interface whose subnet holds `address`; None when the device reports none."""
+        return None
+
     # -- settings and machine --
     def config_get(self, category: str, item: str) -> str | None:
         raise NotImplementedError
@@ -382,6 +387,25 @@ class DeviceBench(Bench):
             result = load.finish()
         expect(not result["errors"], f"the file transfer failed: {result['errors']}")
         expect(result["uploads"] > 0, "no file was transferred")
+
+    def netmask(self, address: str) -> str | None:
+        uci = uci_lib.Uci(self.api.machine)
+        if not uci_lib.interface_present(uci):
+            return None
+
+        def ask(*command: int) -> bytes:
+            answer = uci.transact(bytes([uci_lib.TARGET_NETWORK, *command]))
+            expect(answer.status_text == ws.STATUS_OK, f"network command {command} answered {answer.status_text!r}")
+            return answer.data
+
+        host = int(ipaddress.IPv4Address(address))
+        masks = set()
+        for index in range(ask(0x02)[0]):               # GET_INTERFACE_COUNT
+            data = ask(0x05, index)                     # GET_IPADDR: address, netmask, gateway
+            own, mask = int.from_bytes(data[:4], "big"), int.from_bytes(data[4:8], "big")
+            if mask and own & mask == host & mask:
+                masks.add(mask)
+        return str(ipaddress.IPv4Address(masks.pop())) if len(masks) == 1 else None
 
     def config_get(self, category: str, item: str) -> str | None:
         """None only when the device says that it has no such setting; anything else that goes wrong raises."""
