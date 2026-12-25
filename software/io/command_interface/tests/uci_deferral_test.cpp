@@ -37,6 +37,7 @@ static struct Gateware {
     int idle_validates;         // VALIDATE written while the state was 00
     bool hold_irq;              // the C64 acts, and the ISR has not run yet
     bool in_irq;
+    int irq_entries;            // times the ISR was entered
 } gw;
 
 // The console, which no interrupt handler may write: it can block, or enable interrupts.
@@ -55,8 +56,13 @@ uint8_t *uci_model_memory(void) { return gw.memory; }
 static void gw_irq(void)
 {
     // io_irq <= '1' when (handshake_in and not irq_mask) /= "000"
-    if (!gw.hold_irq && !gw.in_irq && (gw.handshake_in & ~gw.irq_mask & 7)) {
+    // A level: the ISR is entered again for as long as it holds. The bound ends a spin.
+    for (int i = 0; i < 100; i++) {
+        if (gw.hold_irq || gw.in_irq || !(gw.handshake_in & ~gw.irq_mask & 7)) {
+            break;
+        }
         gw.in_irq = true;
+        gw.irq_entries++;
         command_interface_irq();
         gw.in_irq = false;
     }
@@ -505,8 +511,70 @@ static void test_full_queue_in_irq(void)
     CHECK(irq_console_writes == 0);
     CHECK(cmd_if.queue_overflows == overflows + 1);
     run_server();
-    CMD_IF_IRQMASK_CLEAR = CMD_ABORT_DATA; // raise the dropped flag again
+    expect_next_command_works();
+}
+
+// A dropped post leaves its flag masked. The server must unmask it once it has caught up,
+// or the C64 is never heard on that flag again.
+static void test_new_command_dropped(void)
+{
+    begin("new command dropped from a full queue");
+    fill_queue(0x08);
+    gw.irq_entries = 0;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    CHECK(gw.irq_entries == 1);            // no spin while the queue stays full
+    CHECK(fake.parses == 0);
     run_server();
+    CHECK(gw.irq_entries == 2);            // raised once more, and posted
+    CHECK(fake.parses == 1);
+    CHECK(response_is("NOW"));
+    CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
+}
+
+static void test_abort_dropped(void)
+{
+    begin("abort dropped from a full queue");
+    start_deferred(c_cmd_fake, sizeof(c_cmd_fake));
+    fill_queue(0x08);
+    gw.irq_entries = 0;
+    c64_abort();
+    CHECK(gw.irq_entries == 1);
+    run_server();
+    CHECK(gw.irq_entries == 2);
+    CHECK(fake.aborts == 1);
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
+    expect_next_command_works();
+}
+
+// The queue fills with C64 resets while the server does not run, then a command is lost.
+static void test_resets_fill_queue(void)
+{
+    begin("queue full of resets, then a new command");
+    for (int i = 0; i < 16; i++) {
+        c64_reset();
+    }
+    gw.irq_entries = 0;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    CHECK(gw.irq_entries == 1);
+    run_server();                          // the resets end that command
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
+    expect_next_command_works();
+}
+
+// The flag is raised again only behind everything queued before it: a reset in the queue
+// ends the command, and must not leave an item for it that is then read as a null command.
+static void test_dropped_behind_reset(void)
+{
+    begin("dropped command behind a queued reset");
+    uint8_t item = 0x08;
+    for (int i = 0; i < 15; i++) {
+        xQueueSend(cmd_if.queue, &item, 0);
+    }
+    c64_reset();
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    run_server();
+    CHECK(fake.parses == 0);
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
     expect_next_command_works();
 }
 
@@ -533,6 +601,10 @@ int main(int argc, char **argv)
         { "older",        test_older_report_after_newer },
         { "gw-reset",     test_gateware_reset_first },
         { "irq-full",     test_full_queue_in_irq },
+        { "drop-new",     test_new_command_dropped },
+        { "drop-abort",   test_abort_dropped },
+        { "drop-resets",  test_resets_fill_queue },
+        { "drop-order",   test_dropped_behind_reset },
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!only || !strcmp(only, cases[i].name)) {
