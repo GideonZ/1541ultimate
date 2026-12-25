@@ -55,6 +55,9 @@ ERROR_RX_TIMEOUT   = $E9
 ; Control codes received from software via FIFO
 ; $57 : Switch to WARP mode (from initial waiting state)
 ; $1D : Switch to MASTER mode to send ATN commands (from initial waiting state)
+; $1E : Run the IDEDOS speeder's LOAD on the channel the software talks on (idle state)
+; $1F : Run the IDEDOS speeder's SAVE to the channel the software listens on (idle state)
+; $19 : Start the IDEDOS speeder's SAVE and refuse its first byte (idle state)
 
 CMD_GO_WARP         = $57
 CMD_TX_END          = $10
@@ -62,6 +65,9 @@ CMD_MASTER_TURNARND = $1A
 CMD_MASTER_RELEASE  = $1B
 CMD_MASTER_TX       = $1C
 CMD_MASTER_START    = $1D
+CMD_FAST_LOAD       = $1E
+CMD_FAST_SAVE       = $1F
+CMD_FAST_REFUSE     = $19
 
 start
             JUMP reset_vec   # Must be at address 0
@@ -137,8 +143,14 @@ atn_irq_vec
             SET CLK=1  # release clock
             SET JIFFYDOS=0      # JiffyDOS detection has to be done on each ATN
             SET ADDRESSED=0     # no one is addressed anymore on new ATN
-            WAIT FOR 20 us
-            WAIT UNTIL CLK=0  
+            # The host takes CLK with ATN or soon after it: the KERNAL a few us later, JiffyDOS
+            # 18 us later. IDEDOS, before it opens a file, takes CLK with ATN and lets go of it
+            # again 12 us later, then waits for every device to release DATA, as for a byte.
+            # So CLK is looked for from the start, not only after 20 us, which missed the IDEDOS
+            # pulse and held DATA low until IDEDOS gave up: DEVICE NOT PRESENT, for every
+            # device on the bus. The 4 us let our own CLK rise first, if we were holding it.
+            WAIT FOR 4 us
+            WAIT UNTIL CLK=0
             LOAD CTRL_ATN_BEGIN
             PUSHC
 
@@ -398,6 +410,20 @@ JIFFY_RX
             # clk(2)data(0) => !bit2 & !bit0
             # clk(3)data(1) => EOI & STATUS
 
+            SUB _rx_pairs
+            WAIT FOR 13 us
+            IN EOI=CLK
+            IF NOT DATA THEN _error
+            WAIT FOR 6 us
+            SET DATA=0
+            WAIT FOR 10 us
+            PUSHD
+            IF EOI THEN _end_of_rx
+            JUMP JIFFY_RX
+
+# The four bit pairs of a byte the host sends, 17, 30, 41 and 54 us after it started it:
+# a JiffyDOS byte after the host releases CLK, an IDEDOS speeder byte after it pulls DATA.
+_rx_pairs
             WAIT FOR 17 us
             IN DATABIT4=!CLK
             IN DATABIT5=!DATA
@@ -410,15 +436,7 @@ JIFFY_RX
             WAIT FOR 13 us
             IN DATABIT2=!CLK
             IN DATABIT0=!DATA
-            WAIT FOR 13 us
-            IN EOI=CLK
-            IF NOT DATA THEN _error
-            WAIT FOR 6 us
-            SET DATA=0
-            WAIT FOR 10 us
-            PUSHD
-            IF EOI THEN _end_of_rx
-            JUMP JIFFY_RX
+            RET
 
 RECEIVE_BYTE
 # initial state: DATA is low, CLK has to become 1
@@ -547,6 +565,56 @@ reset_vec
             IF NOT CTRL THEN reset_vec # Ignore all data bytes
             IF DATABYTE IS CMD_GO_WARP THEN WARP_START
             IF DATABYTE IS CMD_MASTER_START THEN MASTER_START
+            IF DATABYTE IS CMD_FAST_LOAD THEN FAST_LOAD
+            IF DATABYTE IS CMD_FAST_SAVE THEN FAST_SAVE
+            IF DATABYTE IS CMD_FAST_REFUSE THEN FAST_REFUSE
+            JUMP reset_vec
+
+# The IDEDOS speeder (doc/softiec_ide64_mode.md), which IDEDOS starts with M-E after the
+# drive said it is a 1581. The software sends the command once the UNLISTEN after the M-E
+# is over. The host waits, without a timeout, for CLK low, then pulls DATA for a moment.
+# ATN ends either direction, as it ends the real drive's code.
+#
+# LOAD: after that start it is the JiffyDOS LOAD of DO_JIFFY_LOAD to the cycle: a block
+# starts with DATA low before CLK goes high, the host pulls DATA for every byte and reads
+# its bit pairs at 16, 26, 37 and 47 cycles, CLK low at a byte's request ends a block, and
+# the end of the file is CLK high with DATA high, then CLK low.
+FAST_LOAD
+            SET CLK=0
+            SET EOI=0
+            WAIT UNTIL DATA=0           # the host's answer; DO_JIFFY_LOAD waits for its end
+            JUMP DO_JIFFY_LOAD
+
+# SAVE: the host waits for CLK high, pulls DATA and sends the byte as four bit pairs at 11,
+# 21, 35 and 47 cycles, the pairs of a JiffyDOS byte, so _rx_pairs reads them; it releases
+# at 58 cycles and wants CLK low, the acknowledge, at 62 (IDEDOS bank 1 $A24A-$A27B). CLK
+# high again takes the next byte.
+FAST_SAVE
+            SET CLK=0
+            WAIT UNTIL DATA=0           # the host's answer
+            WAIT UNTIL DATA=1
+_fast_save_byte
+            IF UPFIFOFULL THEN _fast_save_byte
+            SET CLK=1                   # ready for a byte
+            WAIT FOR 2 us               # rise time
+            WAIT UNTIL DATA=0           # a byte starts
+            SUB _rx_pairs
+            SET CLK=0                   # acknowledge, at about 54 us
+            PUSHD
+            # The host releases its last pair at 58 cycles and reads the acknowledge at 62,
+            # then waits for CLK high without a time limit; a 1581 releases CLK at about 71.
+            WAIT FOR 16 us
+            WAIT UNTIL DATA=1
+            JUMP _fast_save_byte
+
+# A SAVE whose file did not open (63 for a name that exists): the start, then CLK high for a
+# byte that is never acknowledged, so the host stops with ST=$80, FILE DATA ERROR, as with a
+# 1581. Leaving CLK high instead would hang the host, which waits for it without a timeout.
+FAST_REFUSE
+            SET CLK=0
+            WAIT UNTIL DATA=0           # the host's answer
+            WAIT UNTIL DATA=1
+            SET CLK=1                   # ready for a byte that is not taken
             JUMP reset_vec
 
 MASTER_START

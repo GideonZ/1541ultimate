@@ -82,6 +82,7 @@ typedef struct {
     int current_tx_pnt;                 /*!< Pointer in buffer being currently transmitted */
 
     command_buf_t *current_rx_buf;      /*!< Buffer currently being received into; null when none */
+    bool rx_waiting;                    /*!< Start byte read, waiting for a free RX buffer */
     int rx_resync;                      /*!< An overflow damaged the open frame: skip everything up to the next 0xC0 */
 
 } my_uart_obj_t;
@@ -118,6 +119,141 @@ void hexp(void *p)
     hex(v >> 0);
 }
 
+
+// Reads the RX FIFO into buffers. Called with the UART's lock held, from the RX interrupt and by whoever returns a buffer
+// that reception waits for. Without a free buffer for the next frame the RX interrupts stay off and the bytes stay in the
+// FIFO, so that RTS stops the sender. No interrupt is certain to end that wait: the RX status is acknowledged, and for
+// TXFIFO_EMPTY see my_uart_tx_fill. Bounded (one FIFO).
+static void UART_ISR_ATTR my_uart_rx_drain(my_uart_obj_t *p_uart, uint8_t uart_num, portBASE_TYPE *woken)
+{
+    // Let's see how many bytes there are in the FIFO
+    int rx_fifo_len = (int)uart_hal_get_rxfifo_len(&(uart_context[uart_num].hal));
+    // An overflow shows in the raw status only: its interrupt is not enabled (my_uart_init), so the status above
+    // masks it. Seen here, at the RX interrupt that the full FIFO brings. Bytes were lost at an unknown place in the
+    // stream: the FIFO is emptied and not read (it is not known to hold an unbroken run), the frame that is open is
+    // damaged and thrown away, and everything up to the next 0xC0 is skipped (the end of the damaged frame, or the
+    // start of the next one). A waiting start byte is discarded too: without an open frame the next 0xC0 opens one.
+    if (uart_hal_get_intraw_mask(&(uart_context[uart_num].hal)) & UART_INTR_RXFIFO_OVF) {
+        uart_hal_clr_intsts_mask(&(uart_context[uart_num].hal), UART_INTR_RXFIFO_OVF);
+        uart_hal_rxfifo_rst(&(uart_context[uart_num].hal));
+        p_uart->rx_waiting = false;
+        rx_fifo_len = 0;
+        if (p_uart->current_rx_buf) {
+            p_uart->current_rx_buf->size = 0;
+            p_uart->current_rx_buf->slipEscape = 0;
+            p_uart->rx_resync = 1;
+        }
+    }
+    uint32_t fifo_addr = (uart_num == UART_NUM_0) ? UART_FIFO_REG(0) : (uart_num == UART_NUM_1) ? UART_FIFO_REG(1) : UART_FIFO_REG(2);
+
+    // Copy data into buffer, decoding SLIP packet on the fly
+    // Use the buffer that we already have open, if any
+    command_buf_t *buf = p_uart->current_rx_buf;
+
+#if UART_DEBUG_IRQ
+    WRITE_PERI_REG(UART_FIFO_AHB_REG(0), 'R');
+    hex(rx_fifo_len);
+#endif
+    while(rx_fifo_len > 0 || p_uart->rx_waiting) {
+        uint8_t store, data;
+        if (p_uart->rx_waiting) {
+            data = 0xC0;
+        } else {
+            data = READ_PERI_REG(fifo_addr);
+            rx_fifo_len--;
+        }
+        store = 1;
+
+        if (data == 0xC0) {
+            store = 0;
+            if (p_uart->rx_resync) {
+                // The end of the damaged frame, or the start of the next: in sync again, and the buffer
+                // stays open and empty (a second 0xC0 right after it finds it empty)
+                p_uart->rx_resync = 0;
+            } else if (!buf) {
+                if (cmd_buffer_get_free_isr(p_uart->buffer_context, &buf, woken) == pdTRUE) {
+                    p_uart->rx_waiting = false;
+                    buf->size = 0; // reset pointer
+                    buf->slipEscape = 0;
+                    p_uart->current_rx_buf = buf;
+                } else {
+                    p_uart->rx_waiting = true; // the start is read, the rest stays in the FIFO
+                    break;
+                }
+            } else {
+                if (buf->size) {
+                    if (buf->object) { // Is there a dispatcher associated with the buffer? Use it.
+                        dispatcher_t *dispatcher = (dispatcher_t *)buf->object;
+#if UART_DEBUG_IRQ
+                        WRITE_PERI_REG(UART_FIFO_AHB_REG(0), ']');
+                        hex(buf->bufnr);
+                        WRITE_PERI_REG(UART_FIFO_AHB_REG(0), ':');
+                        hexp(dispatcher);
+                        WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '\'');
+                        hexp(dispatcher->queue);
+#endif
+                        xQueueSendFromISR(dispatcher->queue, &buf, woken);
+                    } else {
+#if UART_DEBUG_IRQ
+                        WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '>');
+                        hex(buf->bufnr);
+#endif
+                        cmd_buffer_received_isr(p_uart->buffer_context, buf, woken);
+                    }
+                    p_uart->current_rx_buf = NULL;
+                    buf = NULL;
+                    // let the next IRQ get a new buffer.
+                } else {
+                    // Do nothing, apparently we were out of sync
+                }
+            }
+        } else if(buf && p_uart->rx_resync) {
+            // The rest of a damaged frame: skipped
+        } else if(buf) {
+            switch (data) {
+            case 0xDB:
+                store = 0;
+                buf->slipEscape = 1;
+                break;
+
+            case 0xDC:
+                if (buf->slipEscape) {
+                    data = 0xC0;
+                }
+                buf->slipEscape = 0;
+                break;
+
+            case 0xDD:
+                if (buf->slipEscape) {
+                    data = 0xDB;
+                }
+                buf->slipEscape = 0;
+                break;
+
+            default:
+                buf->slipEscape = 0;
+                break;
+            }
+
+            if (store) {
+                if (buf->size < CMD_BUF_SIZE) {
+                    buf->data[buf->size++] = data;
+                } else {
+                    buf->dropped++;
+                }
+            }
+        } else {
+            // Data that we can't store anywhere else
+            // sneakily return it to UART0 for debug
+            WRITE_PERI_REG(UART_FIFO_AHB_REG(0), data);
+        }
+    }
+    WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '{');
+    if (!p_uart->rx_waiting) {
+        uart_hal_ena_intr_mask(&(uart_context[uart_num].hal), UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL);
+    }
+    WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '}');
+}
 
 // Sends what fits of the queued frames into the TX FIFO, as many as there is room for, and says whether any is left.
 // Called with the UART's lock held, from the TX interrupt and from my_uart_transmit_packet, so that no frame has to wait
@@ -173,6 +309,9 @@ static bool UART_ISR_ATTR my_uart_tx_fill(my_uart_obj_t *p_uart, uint8_t uart_nu
         WRITE_PERI_REG(fifo_addr, 0xC0); // close!
         cmd_buffer_free_isr(p_uart->buffer_context, p_uart->current_tx_buf, woken); // free buffer!
         p_uart->current_tx_buf = NULL; // currently not transmitting
+        if (p_uart->rx_waiting) { // a reply is sent from an RX buffer
+            my_uart_rx_drain(p_uart, uart_num, woken);
+        }
     }
 }
 
@@ -182,10 +321,6 @@ void UART_ISR_ATTR my_uart_intr_handler(void *param)
     my_uart_obj_t *p_uart = (my_uart_obj_t *) param;
     uint8_t uart_num = p_uart->uart_num;
     uint32_t uart_intr_status = 0;
-    command_buf_t *buf;
-    uint8_t store, data;
-    uint32_t fifo_addr;
-    int rx_fifo_len;
 
     portBASE_TYPE HPTaskAwoken = pdFALSE;
 
@@ -211,133 +346,13 @@ void UART_ISR_ATTR my_uart_intr_handler(void *param)
 
 
         if (uart_intr_status & (UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL)) {
-            // Turn off Interrupts temporarily
             UART_ENTER_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
+            // Turn off Interrupts temporarily
             uart_hal_disable_intr_mask(&(uart_context[uart_num].hal), (UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL));
-            UART_EXIT_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
             // Acknowledge the interrupt
             uart_hal_clr_intsts_mask(&(uart_context[uart_num].hal), (UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL));
-
-            // Let's see how many bytes there are in the FIFO
-            rx_fifo_len = (int)uart_hal_get_rxfifo_len(&(uart_context[uart_num].hal));
-            // An overflow shows in the raw status only: its interrupt is not enabled (my_uart_init), so the status above
-            // masks it. Seen here, at the RX interrupt that the full FIFO brings. Bytes were lost at an unknown place in the
-            // stream: the FIFO is emptied and not read (it is not known to hold an unbroken run), the frame that is open is
-            // damaged and thrown away, and everything up to the next 0xC0 is skipped (the end of the damaged frame, or the
-            // start of the next one). Without an open frame there is nothing to skip: bytes with no buffer are dropped up to
-            // the next 0xC0 anyway.
-            if (uart_hal_get_intraw_mask(&(uart_context[uart_num].hal)) & UART_INTR_RXFIFO_OVF) {
-                uart_hal_clr_intsts_mask(&(uart_context[uart_num].hal), UART_INTR_RXFIFO_OVF);
-                UART_ENTER_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
-                uart_hal_rxfifo_rst(&(uart_context[uart_num].hal));
-                UART_EXIT_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
-                rx_fifo_len = 0;
-                if (p_uart->current_rx_buf) {
-                    p_uart->current_rx_buf->size = 0;
-                    p_uart->current_rx_buf->slipEscape = 0;
-                    p_uart->rx_resync = 1;
-                }
-            }
-            fifo_addr = (uart_num == UART_NUM_0) ? UART_FIFO_REG(0) : (uart_num == UART_NUM_1) ? UART_FIFO_REG(1) : UART_FIFO_REG(2);
-
-            // Copy data into buffer, decoding SLIP packet on the fly
-            // Use the buffer that we already have open, if any
-            buf = p_uart->current_rx_buf;
-
-#if UART_DEBUG_IRQ
-            WRITE_PERI_REG(UART_FIFO_AHB_REG(0), 'R');
-            hex(rx_fifo_len);
-#endif
-            while(rx_fifo_len > 0) {
-                data = READ_PERI_REG(fifo_addr);
-                rx_fifo_len--;
-                store = 1;
-
-                if (data == 0xC0) {
-                    store = 0;
-                    if (p_uart->rx_resync) {
-                        // The end of the damaged frame, or the start of the next: in sync again, and the buffer
-                        // stays open and empty (a second 0xC0 right after it finds it empty)
-                        p_uart->rx_resync = 0;
-                    } else if (!buf) {
-                        if (cmd_buffer_get_free_isr(p_uart->buffer_context, &buf, &HPTaskAwoken) == pdTRUE) {
-                            buf->size = 0; // reset pointer
-                            buf->slipEscape = 0;
-                            p_uart->current_rx_buf = buf;
-                        }
-                    } else {
-                        if (buf->size) {
-                            if (buf->object) { // Is there a dispatcher associated with the buffer? Use it.
-                                dispatcher_t *dispatcher = (dispatcher_t *)buf->object;
-#if UART_DEBUG_IRQ
-                                WRITE_PERI_REG(UART_FIFO_AHB_REG(0), ']');
-                                hex(buf->bufnr);
-                                WRITE_PERI_REG(UART_FIFO_AHB_REG(0), ':');
-                                hexp(dispatcher);
-                                WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '\'');
-                                hexp(dispatcher->queue);
-#endif
-                                xQueueSendFromISR(dispatcher->queue, &buf, &HPTaskAwoken);
-                            } else {
-#if UART_DEBUG_IRQ
-                                WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '>');
-                                hex(buf->bufnr);
-#endif
-                                cmd_buffer_received_isr(p_uart->buffer_context, buf, &HPTaskAwoken);
-                            }
-                            p_uart->current_rx_buf = NULL;
-                            buf = NULL;
-                            // let the next IRQ get a new buffer.
-                        } else {
-                            // Do nothing, apparently we were out of sync
-                        }
-                    }
-                } else if(buf && p_uart->rx_resync) {
-                    // The rest of a damaged frame: skipped
-                } else if(buf) {
-                    switch (data) {
-                    case 0xDB:
-                        store = 0;
-                        buf->slipEscape = 1;
-                        break;
-
-                    case 0xDC:
-                        if (buf->slipEscape) {
-                            data = 0xC0;
-                        }
-                        buf->slipEscape = 0;
-                        break;
-
-                    case 0xDD:
-                        if (buf->slipEscape) {
-                            data = 0xDB;
-                        }
-                        buf->slipEscape = 0;
-                        break;
-
-                    default:
-                        buf->slipEscape = 0;
-                        break;
-                    }
-
-                    if (store) {
-                        if (buf->size < CMD_BUF_SIZE) {
-                            buf->data[buf->size++] = data;
-                        } else {
-                            buf->dropped++;
-                        }
-                    }
-                } else {
-                    // Data that we can't store anywhere else
-                    // sneakily return it to UART0 for debug
-                    WRITE_PERI_REG(UART_FIFO_AHB_REG(0), data);
-                }
-            }
-            WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '{');
-            UART_ENTER_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
-            uart_hal_ena_intr_mask(&(uart_context[uart_num].hal), (UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL));
+            my_uart_rx_drain(p_uart, uart_num, &HPTaskAwoken);
             UART_EXIT_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
-            WRITE_PERI_REG(UART_FIFO_AHB_REG(0), '}');
         } // end of receive code
 
         if (uart_intr_status & UART_INTR_RXFIFO_OVF) {
@@ -377,7 +392,7 @@ BaseType_t my_uart_transmit_packet(uint8_t uart_num, command_buf_t *buf)
         }
         return pdTRUE;
     }
-    cmd_buffer_free(obj->buffer_context, buf);
+    my_uart_free_buffer(uart_num, buf);
     return pdFALSE;
 }
 
@@ -392,9 +407,15 @@ BaseType_t my_uart_free_buffer(uint8_t uart_num, command_buf_t *buf)
     my_uart_obj_t *obj = p_uart_obj[uart_num];
     BaseType_t ret = cmd_buffer_free(obj->buffer_context, buf);
 
+    portBASE_TYPE woken = pdFALSE;
     UART_ENTER_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
-    uart_hal_ena_intr_mask(&(uart_context[uart_num].hal), UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_FULL);
+    if (obj->rx_waiting) {
+        my_uart_rx_drain(obj, uart_num, &woken);
+    }
     UART_EXIT_CRITICAL_ISR(&(uart_context[uart_num].spinlock));
+    if (woken == pdTRUE) {
+        taskYIELD();
+    }
 
     return ret;
 }

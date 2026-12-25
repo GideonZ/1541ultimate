@@ -53,7 +53,7 @@ int dbg_printf(const char *fmt, ...);
 #define msg150stor "150 Opening BINARY mode data connection for %s."
 #define msg200 "200 Command okay."
 #define msg202 "202 Command not implemented, superfluous at this site."
-#define msg211 "211-Features:\r\n MLST size*;type*;modify*\r\n MLSD\r\n211 End"
+#define msg211 "211-Features:\r\n SIZE\r\n MLST size*;type*;modify*\r\n MLSD\r\n211 End"
 #define msg212 "212 Directory status."
 #define msg213 "213 %d"
 #define msg214 "214 %s."

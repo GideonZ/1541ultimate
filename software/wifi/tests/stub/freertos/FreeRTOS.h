@@ -11,7 +11,7 @@ typedef void *SemaphoreHandle_t;
 #define pdTRUE  1
 #define pdFALSE 0
 #define portMAX_DELAY ((TickType_t)0xFFFFFFFFu)
-#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+#define pdMS_TO_TICKS(ms) ((TickType_t)((ms) / 10))
 #ifdef __cplusplus
 extern "C" {
 #endif

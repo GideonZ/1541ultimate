@@ -3,8 +3,9 @@ CROSS	     = riscv32-unknown-elf-
 ELFTYPE      = elf32-littleriscv
 ARCHITECTURE = riscv
 # CPU architecture and ABI
-MARCH ?= rv32im
-MABI  ?= ilp32
+MARCH    ?= rv32im
+LIBMARCH ?= rv32i
+MABI     ?= ilp32
 
 include ../../../common/environment.mk
 

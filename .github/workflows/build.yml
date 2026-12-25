@@ -338,12 +338,17 @@ jobs:
 
       - name: Copy U2+L factory files
         run: |
+          make -C target/pc/linux/makefat && \
+          pushd target/pc/linux/makefat && \
+          result/makefat && \
+          popd && \
           mkdir -p u2pl && \
           cp software/wifi/raw_c3/build/bootloader/bootloader.bin u2pl && \
           cp software/wifi/raw_c3/build/partition_table/partition-table.bin u2pl && \
           cp software/wifi/raw_c3/build/bridge.bin u2pl && \
           cp target/u2plus_L/riscv/ultimate/result/ultimate.app u2pl && \
-          cp target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit u2pl
+          cp target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit u2pl && \
+          cp target/pc/linux/makefat/fat_u2pl.bin u2pl/fat.bin
 
       - name: Upload Factory Artifacts U2+L
         uses: actions/upload-artifact@v7
@@ -355,6 +360,7 @@ jobs:
             u2pl/bridge.bin
             u2pl/ultimate.app
             u2pl/u2p_ecp5_impl1.bit
+            u2pl/fat.bin
 
       - name: Upload Factory Artifacts U64II
         uses: actions/upload-artifact@v7

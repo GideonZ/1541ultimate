@@ -340,11 +340,13 @@ class MachineApi:
     def menu_button(self) -> None:
         self._act("menu_button")
 
-    def readmem(self, address: int, length: int = 256) -> bytes:
+    def readmem(self, address: int, length: int = 256, mode: str | None = None) -> bytes:
         if not 0 < length <= MAX_READ_LENGTH:
             raise Failure(f"length {length} is outside 1..{MAX_READ_LENGTH}")
-        return self._rest.expect("GET", "/v1/machine:readmem",
-                                 params={"address": _hex_address(address), "length": length})
+        params = {"address": _hex_address(address), "length": length}
+        if mode is not None:
+            params["mode"] = mode
+        return self._rest.expect("GET", "/v1/machine:readmem", params=params)
 
     def writemem(self, address: int, data: bytes, idempotent: bool = False) -> None:
         """Write `data` at `address`.
