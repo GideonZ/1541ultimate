@@ -200,6 +200,9 @@ def ladder_run(ctx: Context, options: dict, with_video: bool):
 
 def case_audio(ctx: Context) -> None:
     for label, options in ws.sound_options():
+        # The standard changes the pitch and the packet rate, not the packing; wifi-stream-equal has every mode in both.
+        if ctx.standard != "PAL" and options.get("channel_mode", "auto") != "auto":
+            continue
         with check(f"{ctx.standard}: audio only, {label}"):
             audio, stats, _, _ = ladder_run(ctx, options, with_video=False)
             audio_health(ctx, stats, ws.block_rate(ctx.standard), label)
