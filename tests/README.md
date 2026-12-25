@@ -324,6 +324,7 @@ e2e:
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
+  hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
   iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
@@ -412,6 +413,16 @@ e2e:
   usb-bulk-out-integrity            .      .      .      x      x
   usb-mouse                         x      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
+  vice-cia                          .      .      .      x      x
+  vice-cpu                          .      .      .      x      x
+  vice-drive                        .      .      .      x      x
+  vice-general                      .      .      .      x      x
+  vice-interrupts                   .      .      .      x      x
+  vice-lorenz                       .      .      .      x      x
+  vice-memory                       .      .      .      x      x
+  vice-sid                          .      .      .      x      x
+  vice-testbench-known              .      x      x      x      x
+  vice-vicii                        .      .      .      x      x
   wake-on-wifi                      .      .      .      x      x
   web-index                         .      .      .      x      x
   web-theme                         .      .      .      x      x
@@ -452,8 +463,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           20     43    125    151    151
-  suite runs                       20     43    125    302    453
+  suites                           20     44    126    162    162
+  suite runs                       20     44    126    324    486
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
