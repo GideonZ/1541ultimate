@@ -509,6 +509,7 @@ TEST(tcp_port_reuse, old_segments_leave_time_wait_alone)
         EXPECT_EQ(time_wait_count(), 1);
     }
     rig.inject(40000, 80, next - 2, 0, kFlagSyn);
+    rig.inject(40000, 80, next, 0, kFlagSyn); // not above what the device expects
     rig.inject(40000, 21, next + 100000, 0, kFlagSyn);
     rig.inject(40001, 80, next + 100000, 0, kFlagSyn);
     EXPECT_EQ(time_wait_count(), 1);

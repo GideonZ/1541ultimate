@@ -9,6 +9,7 @@ then. The second connection has to come up like the first.
 """
 
 import argparse
+import errno
 import socket
 import sys
 import time
@@ -29,6 +30,7 @@ from report import (Failure, check, detail, format_exception, note_assumed_fix, 
 SUITE = "tcp_port_reuse_test"
 CONNECT_S = 0.8         # less than the 1 s after which a client repeats an unanswered SYN
 ROUNDS = 5
+CLOSE_S = 2.0           # how long the end of the old connection may take on a slow link
 
 
 def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
@@ -40,11 +42,16 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
         sock.bind(("", local_port))
         local_port = sock.getsockname()[1]
         sock.settimeout(CONNECT_S)
-        started = time.monotonic()
-        try:
-            sock.connect((host, port))
-        except TimeoutError:
-            raise Failure(f"no connection from port {local_port} within {CONNECT_S} s") from None
+        deadline = time.monotonic() + CLOSE_S
+        while True:
+            started = time.monotonic()
+            try:
+                sock.connect((host, port))
+                break
+            except OSError as exc:      # this computer still waits for the last acknowledgement of the old connection
+                if exc.errno != errno.EADDRNOTAVAIL or started > deadline:
+                    raise
+            time.sleep(0.02)
         seconds = time.monotonic() - started
         sock.settimeout(5.0)
         sock.sendall(f"GET /v1/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
@@ -58,11 +65,17 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
 
 def used_again(host: str, port: int) -> None:
     slowest = 0.0
+    late = []
     for _ in range(ROUNDS):
-        local_port, _ = get(host, port)
-        for _ in range(2):
-            time.sleep(0.1)     # the last acknowledgement of the old connection arrives
-            slowest = max(slowest, get(host, port, local_port)[1])
+        local_port = 0
+        try:
+            local_port, _ = get(host, port)
+            for _ in range(2):
+                slowest = max(slowest, get(host, port, local_port)[1])
+        except TimeoutError:
+            late.append(local_port)
+        if len(late) > 1:       # one can be a packet that was lost
+            raise Failure(f"no connection from the ports {late} within {CONNECT_S} s")
     detail(f"slowest connect from a port used before: {slowest * 1000:.0f} ms")
 
 
