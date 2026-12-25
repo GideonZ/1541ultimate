@@ -52,7 +52,11 @@ static inline int stream_port(const char *text)
 void stream_popup_text(const char *text, char *out, int size);
 
 // The ARP target, or zero if the destination needs a gateway and none is configured.
-uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3]);
+// Inline, because the U2+ images use it without linking stream_setup.cc.
+static inline uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3])
+{
+    return ((dest_ip & ip[1]) == (ip[0] & ip[1])) ? dest_ip : ip[2];
+}
 
 // False for a multicast group, and for the broadcast address of all networks or of the
 // subnet in `ip`, which holds the address, the netmask and the gateway.

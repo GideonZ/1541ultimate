@@ -119,11 +119,6 @@ const char *stream_start_wifi_mode(int streamID, const char *palette, const char
     return NULL;
 }
 
-uint32_t stream_query_ip(uint32_t dest_ip, const uint32_t ip[3])
-{
-    return ((dest_ip & ip[1]) == (ip[0] & ip[1])) ? dest_ip : ip[2];
-}
-
 bool stream_single_host(uint32_t dest_ip, const uint32_t ip[3])
 {
     if (((dest_ip & 0x000000F0) == 0x000000E0) || (dest_ip == 0xFFFFFFFF) || (dest_ip == 0)) {

@@ -10,10 +10,10 @@
 #include "netdb.h"
 #include "userinterface.h"
 #include "profiler.h"
+#include "stream_setup.h"
 
 extern "C" {
 #include "dump_hex.h"
-#include "stream_setup.h"
 }
 
 #define CFG_STREAM_DEST0    0xD0
@@ -171,10 +171,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 
     stream->dest_ip = addrs[0];
 
-    uint32_t query_ip = stream->dest_ip;
-    if ((stream->dest_ip & ip.ipaddr32[1]) != (ip.ipaddr32[2] & ip.ipaddr32[1])) {
+    const uint32_t query_ip = stream_query_ip(stream->dest_ip, ip.ipaddr32);
+    if (query_ip != stream->dest_ip) {
         printf("You requested an external IP address (%08X)\n", stream->dest_ip);
-        query_ip = ip.ipaddr32[2];
     }
 
 /*
