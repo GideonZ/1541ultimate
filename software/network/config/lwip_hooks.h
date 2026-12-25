@@ -12,6 +12,11 @@ struct netif;
 /* LWIP_HOOK_IP4_ROUTE_SRC, see lwipopts.h. Implemented in io/network/network_interface.cc. */
 struct netif *ultimate_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest);
 
+struct pbuf;
+
+/* LWIP_HOOK_IP4_INPUT, see lwipopts.h. Implemented in io/network/network_interface.cc. */
+int ultimate_ip4_input(struct pbuf *p, struct netif *inp);
+
 #ifdef __cplusplus
 }
 #endif

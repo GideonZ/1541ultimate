@@ -393,6 +393,7 @@ e2e:
   stream-suites                     x      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
+  tcp-port-reuse                    .      .      x      x      x
   telnet-drain                      .      x      x      x      x
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
@@ -451,8 +452,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           20     43    124    150    150
-  suite runs                       20     43    124    300    450
+  suites                           20     43    125    151    151
+  suite runs                       20     43    125    302    453
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

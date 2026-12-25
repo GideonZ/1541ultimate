@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""E2E: a client that uses its port again for a new connection is served at once.
+
+The device keeps a connection that it closed first in TIME-WAIT for 120 s. A client
+is free to use the port again before that, and picks one of its own accord now and
+then. The second connection has to come up like the first.
+
+    ./run-tests --suite tcp-port-reuse u64
+"""
+
+import argparse
+import socket
+import sys
+import time
+from pathlib import Path
+
+# The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
+                            if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
+import bootstrap  # noqa: E402,F401
+
+import cli  # noqa: E402
+import machine as machine_lib  # noqa: E402
+import targets  # noqa: E402
+from api import UltimateApi  # noqa: E402
+from report import (Failure, check, detail, format_exception, note_assumed_fix,  # noqa: E402
+                    suite_fail, suite_ok, suite_skip)
+
+SUITE = "tcp_port_reuse_test"
+CONNECT_S = 0.8         # less than the 1 s after which a client repeats an unanswered SYN
+ROUNDS = 5
+
+
+def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
+    """One GET /v1/version on a connection of its own: `(client port, seconds to connect)`.
+
+    It reads to the end, so the device closes first and the client keeps nothing of the connection."""
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("", local_port))
+        local_port = sock.getsockname()[1]
+        sock.settimeout(CONNECT_S)
+        started = time.monotonic()
+        try:
+            sock.connect((host, port))
+        except TimeoutError:
+            raise Failure(f"no connection from port {local_port} within {CONNECT_S} s") from None
+        seconds = time.monotonic() - started
+        sock.settimeout(5.0)
+        sock.sendall(f"GET /v1/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+        answer = b""
+        while data := sock.recv(4096):
+            answer += data
+        if not answer.startswith(b"HTTP/1.1 200"):
+            raise Failure(f"GET /v1/version answered {answer[:60]!r}")
+        return local_port, seconds
+
+
+def used_again(host: str, port: int) -> None:
+    slowest = 0.0
+    for _ in range(ROUNDS):
+        local_port, _ = get(host, port)
+        for _ in range(2):
+            time.sleep(0.1)     # the last acknowledgement of the old connection arrives
+            slowest = max(slowest, get(host, port, local_port)[1])
+    detail(f"slowest connect from a port used before: {slowest * 1000:.0f} ms")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    cli.add_device_arguments(parser, timeout=5.0, colour=False)
+    args = parser.parse_args()
+    target = targets.device_of(args.host)
+    info = UltimateApi(args.host, args.password or None, args.timeout).info()
+    machine = machine_lib.identify(target, lambda: (str(info.product), str(info.firmware_version)))
+    absent = machine.missing_fix(machine_lib.TCP_PORT_REUSE)
+    if absent:
+        suite_skip(SUITE, absent)
+        return 0
+    if machine.assumed_fix(machine_lib.TCP_PORT_REUSE):
+        note_assumed_fix(machine_lib.TCP_PORT_REUSE, machine.kind)
+    try:
+        with check("a new connection from a port that was used a moment ago"):
+            used_again(target, targets.parse(args.host).rest_port)
+    except (Failure, OSError) as exc:
+        suite_fail(SUITE, format_exception(exc))
+        return 1
+    suite_ok(SUITE)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
