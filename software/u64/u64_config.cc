@@ -1417,13 +1417,49 @@ int U64Config :: setPllOffset(ConfigItem *it)
 }
 
 
+// The case LEDs, two nibbles with an entry of ledselects each. The FPGA's "Any Activity" does
+// not know the SoftIEC drive, so while that is active, a LED that shows any activity is
+// switched on, and one that shows the inverse is switched off (SI-108).
+#define CASELED_ON          0
+#define CASELED_OFF         1
+#define CASELED_ANY_ACT     8
+#define CASELED_NOT_ANY_ACT 12
+static volatile uint8_t caseled_configured;
+static volatile bool caseled_softiec_active = false;
+
+static uint8_t caseled_selector(uint8_t sel)
+{
+    if (caseled_softiec_active) {
+        if (sel == CASELED_ANY_ACT) {
+            return CASELED_ON;
+        }
+        if (sel == CASELED_NOT_ANY_ACT) {
+            return CASELED_OFF;
+        }
+    }
+    return sel;
+}
+
+static void caseled_apply(void)
+{
+    uint8_t both = caseled_configured;
+    U64_CASELED_SELECT = (caseled_selector(both >> 4) << 4) | caseled_selector(both & 15);
+}
+
+void caseled_softiec(bool on)
+{
+    caseled_softiec_active = on;
+    caseled_apply();
+}
+
 int U64Config :: setLedSelector(ConfigItem *it)
 {
     if(it) {
         ConfigStore *cfg = it->store;
         uint8_t sel0 = (uint8_t)cfg->get_value(CFG_LED_SELECT_0);
         uint8_t sel1 = (uint8_t)cfg->get_value(CFG_LED_SELECT_1);
-        U64_CASELED_SELECT = (sel1 << 4) | sel0;
+        caseled_configured = (sel1 << 4) | sel0;
+        caseled_apply();
     }
     return 0;
 }
