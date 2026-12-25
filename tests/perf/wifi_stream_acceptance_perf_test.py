@@ -24,6 +24,9 @@ loss of a phase stays within `--max-loss`. More than 10% of windows with a stall
 1 s, fails the run. With random pixels, a short pause already fills the queue of the module, so there only
 the total loss counts.
 
+Run it on one device at a time and keep other large transfers off the same Wi-Fi: a second device that streams
+random pixels makes the first one leave out pictures and lose sound.
+
 These are this run's own acceptance figures. A picture of one colour is a few hundred bytes a
 frame, so it is held to the VIC rate; random pixels, about 54 kB a frame, are limited by the link.
 A frame that ended early (the device closed it with an end packet) is
