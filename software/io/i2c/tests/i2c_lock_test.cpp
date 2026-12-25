@@ -93,6 +93,7 @@ static int getFpgaCapabilities() { return CAPAB_ULTIMATE64; }
 typedef int FRESULT;
 #define FR_OK 0
 static int dialogs, files_opened;
+static std::string popup_text;
 // The mutex and the DDC switch as they were when the person was asked for a file name.
 static Owner owner_at_name_box;
 static bool ddc_at_name_box;
@@ -110,7 +111,7 @@ struct UserInterface {
         strcpy(name, "edid");
         return 4;
     }
-    void popup(const char *, int) { dialogs++; }
+    void popup(const char *text, int) { dialogs++; popup_text = text; }
 };
 struct SubsysCommand { int functionID; UserInterface *user_interface; std::string path; };
 static void set_extension(char *, const char *, int) { }
@@ -211,9 +212,11 @@ TEST(I2cLock, save_edid_busy)
 {
     start_with(OTHER_TASK);
     dialogs = files_opened = 0;
+    popup_text.clear();
     save_edid();
     EXPECT_BUS_LEFT_ALONE();
-    EXPECT_EQ(dialogs, 0);
+    EXPECT_EQ(dialogs, 1); // the person is told, as for a read that fails
+    EXPECT_TRUE(popup_text == "Failed to read EDID");
     EXPECT_EQ(files_opened, 0);
     EXPECT_FALSE(U64_HDMI_REG.ddc);
 }
