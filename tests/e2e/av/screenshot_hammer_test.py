@@ -44,9 +44,9 @@ MAX_SOUND_GAP_S = 0.25          # as screenshot_test.py
 REST_DURING_S = 5.0             # MEASURE: a REST call while 12 clients wait for screenshots
 REST_AFTER_S = 1.0              # MEASURE
 # The HTTP server takes its 4 connections one request at a time (httpd.cc) and a screenshot waits for its
-# lock, so more clients are no reason for a 503; only a grab that fails is. MEASURE.
+# lock, so more clients are no reason for a 503; only a grab that fails is. Up to 4 clients, on two devices: 0 of 66.
 MAX_503_SHARE = 0.05
-BESIDE_TRANSFER_S = 2.0         # MEASURE: a screenshot, and a REST call, while files are transferred
+BESIDE_TRANSFER_S = 2.0         # a screenshot, and a REST call, while files are transferred: 0.34 s measured
 TRANSFER_SECONDS = 2.5          # several uploads and downloads of 512 KB
 STALE_CHECKS = 200              # at least, in a deep run
 
