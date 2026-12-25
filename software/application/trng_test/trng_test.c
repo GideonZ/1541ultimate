@@ -5,9 +5,9 @@
  * loaded into memory by 'Run Update' of the running firmware, and writes nothing to
  * flash. Switch the machine off and on to return to the normal firmware.
  *
- * It needs no input. While it waits between two passes, 'd' gives a hex dump of the
- * last block of data, and 'r' of the raw samples, for tests on the PC. The raw samples
- * are only there when the FPGA is built with g_trng_raw. See doc/trng_test.md.
+ * It needs no input. After the first pass, it gives a hex dump of the raw samples and
+ * of the random data, for tests on the PC. The raw samples are only there when the FPGA
+ * is built with g_trng_raw. See doc/trng_test.md.
  */
 #include <stdint.h>
 #include <string.h>
@@ -20,8 +20,6 @@
 #ifndef CLOCK_FREQ
 #error "CLOCK_FREQ is needed to check the speed"
 #endif
-
-#define WAIT_SECONDS 10
 
 static uint16_t words[STATS_WORDS];
 static uint16_t scratch[65536];
@@ -159,10 +157,10 @@ static int raw_present(void)
 }
 
 // There are only 30 clock cycles for each word, thus the loop is in assembly
-static void raw_capture(uint32_t source, uint32_t *dest)
+static void raw_capture(uint32_t source, uint32_t *dest, int count)
 {
     uint32_t value;
-    uint32_t *end = dest + RAW_WORDS;
+    uint32_t *end = dest + count;
     __asm__ volatile (
         "   csrrw x0, 0x7C0, %[source] \n"
         "1: csrrs %[value], 0x7C0, x0  \n"
@@ -180,7 +178,8 @@ static void raw_test(void)
     printf("\nRaw samples:   ones %  toggles %  gaps\n");
     for (int source = 0; source < RAW_SOURCES; source++) {
         uint32_t ones = 0, toggles = 0, gaps = 0, last = 0;
-        raw_capture(source, raw[source]);
+        raw_capture(source, raw[source], 64); // gets the loop into the instruction cache
+        raw_capture(source, raw[source], RAW_WORDS);
         for (int i = 0; i < RAW_WORDS; i++) {
             uint32_t w = raw[source][i];
             gaps += (w & RAW_LOST) != 0;
@@ -266,20 +265,14 @@ int main(int argc, char *argv[])
         }
         printf("\nPass %d: %s. Total: %d of %d passes with a failure.\n", pass, failed ? "FAILED" : "all tests ok", bad, pass);
         printf("These tests find a bad source, but do not prove that the output is unpredictable.\n");
-        printf("Press within %d seconds: 'd' for a hex dump%s (takes about 3 minutes).\n", WAIT_SECONDS,
-                has_raw ? ", 'r' for a dump of the raw samples" : "");
 
-        for (int i = 0; i < WAIT_SECONDS * 100; i++) {
-            if (uart_data_available()) {
-                int c = uart_get_byte(1);
-                if ((c == 'd') || (c == 'D')) {
-                    dump();
-                } else if (has_raw && ((c == 'r') || (c == 'R'))) {
-                    raw_dump();
-                }
-                break;
+        if (pass == 1) {
+            printf("Hex dump of the %srandom data. This takes about %d minutes.\n", has_raw ? "raw samples and the " : "",
+                    has_raw ? 6 : 3);
+            if (has_raw) {
+                raw_dump();
             }
-            wait_ms(10);
+            dump();
         }
     }
     return 0;

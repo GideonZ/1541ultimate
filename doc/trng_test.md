@@ -25,7 +25,9 @@ in the U2+L and U64E2 FPGAs, when built with `g_trng => true`.
 4. Each pass collects 1 MB (21 s at 100 MHz, 43 s at 50 MHz), and then calculates.
    Passes repeat until the machine is switched off.
 
-Press `d` within 10 seconds after a pass for a hex dump of the data. Log it, and convert it with:
+After the first pass, the program gives a hex dump of the raw samples (see below) and of the random
+data. This takes 6 minutes, or 3 minutes when the FPGA does not have the raw samples. Log it, and
+convert the random data with:
 
     sed -n '/BEGIN/,/END/p' log.txt | grep -v -- --- | tr -d '\r' | xxd -r -p > random.bin
 
@@ -57,7 +59,7 @@ The samples are in the custom CSR 0x7C0. Writing it selects the source and start
 | 29..0 | Samples of 30 consecutive clock cycles, the first one in bit 0. |
 
 The test program captures 1 million samples of each source, and shows the percentage of ones and
-toggles, and the number of gaps. Press `r` after a pass to dump them. Then run on the PC (it needs
+toggles, and the number of gaps. They are dumped after the first pass. Then run on the PC (it needs
 Python 3 with numpy):
 
     software/application/trng_test/analyze_raw.py log.txt raw
