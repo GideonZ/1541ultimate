@@ -91,6 +91,7 @@ def contention(rig: sb.Rig, level: sb.Level) -> None:
             winner = [r for r in allowed if r.entry() == got]
             sb.expect(winner, f"{sb.NAMES[key]}: the list has {got}, which no client asked for")
             rig.started(winner[0])
+        rig.done()          # packets of an earlier start show nothing about the one that won
         fresh = (key,)
         if interface == sb.ETHERNET:    # its numbers do not show where a stream began
             rig.bench.sleep(sb.DRAIN_S)

@@ -14,6 +14,7 @@ import contextlib
 import importlib
 import importlib.util
 import io
+import math
 import os
 import signal
 import socket
@@ -257,6 +258,45 @@ def packet_under_way_at_a_stop() -> None:
             sb.expect(allowed, f"a packet {arrives - 1.0:.3f} s after the stop is not reported")
 
 
+def raced_starts() -> None:
+    """The clients of the race case, one after the other in a fixed order. A Wi-Fi start that replaces a
+    running stream and then sends nothing is found; a stop as the last request is no fault."""
+    races = importlib.import_module(MODULES["races"])
+
+    class Silent(sim_device.SimBench):
+        racing = dead = False
+
+        def begin(self, stream, interface, ip, options, origin):
+            replaced = (stream, interface) in self.streams
+            super().begin(stream, interface, ip, options, origin)
+            if self.dead and self.racing and interface == "wifi" and replaced:
+                self.streams[stream, interface].next_at = math.inf
+
+    parallel = sb.parallel
+    for dead, order in ((True, (0, 1, 2)), (False, (1, 2, 0))):
+        bench = Silent()
+        bench.dead = dead
+        rig = sb.Rig(bench)
+
+        def in_order(clients, order=order, bench=bench):
+            bench.racing = True
+            for index in order:
+                clients[index]()
+            bench.racing = False
+
+        sb.parallel = in_order
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rig.setup()
+                races.contention(rig, sb.Level("standard"))
+        except sb.Failure as exc:
+            sb.expect(dead, f"clients in the order {order}: {exc}")
+        else:
+            sb.expect(not dead, "a raced start that sends nothing is not found")
+        finally:
+            sb.parallel = parallel
+
+
 def device_bench_parts() -> None:
     """What DeviceBench itself does, which the stand-in replaces."""
     def bench_with(code: int, body: bytes):
@@ -317,6 +357,8 @@ def main() -> int:
                 sb.expect(not missed, f"not found: {missed}")
                 names = {d[0] for d in defects}
                 detail(f"{len(names)} planted defects in {len(defects)} runs")
+            with check("a raced start that sends nothing is found, and a last stop is no fault"):
+                raced_starts()
             with check("a failure leaves no stream, setting or palette behind"):
                 after_a_failure()
             with check("an interrupt with clients running restores as well"):
