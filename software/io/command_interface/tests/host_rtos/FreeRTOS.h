@@ -47,8 +47,33 @@ inline pthread_mutex_t *host_rtos_critical(void)
     pthread_once(&once, init::run);
     return &m;
 }
-#define portENTER_CRITICAL() pthread_mutex_lock(host_rtos_critical())
-#define portEXIT_CRITICAL() pthread_mutex_unlock(host_rtos_critical())
+// How deep the calling thread is in critical sections, and what a test runs when it has
+// left the outermost one: an interrupt that became due inside is taken there.
+inline int *host_rtos_critical_depth(void)
+{
+    static __thread int depth = 0;
+    return &depth;
+}
+inline void (*&host_rtos_critical_exit_hook())(void)
+{
+    static void (*hook)(void) = NULL;
+    return hook;
+}
+static inline void host_rtos_enter_critical(void)
+{
+    pthread_mutex_lock(host_rtos_critical());
+    (*host_rtos_critical_depth())++;
+}
+static inline void host_rtos_exit_critical(void)
+{
+    int depth = --(*host_rtos_critical_depth());
+    pthread_mutex_unlock(host_rtos_critical());
+    if (depth == 0 && host_rtos_critical_exit_hook()) {
+        host_rtos_critical_exit_hook()();
+    }
+}
+#define portENTER_CRITICAL() host_rtos_enter_critical()
+#define portEXIT_CRITICAL() host_rtos_exit_critical()
 
 typedef struct HostQueue {
     pthread_mutex_t lock;
@@ -146,11 +171,21 @@ static inline BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, Ba
     return xQueueSend(q, item, 0);
 }
 
+// Called once a queue's length has been read: a test can act between that and its use.
+inline void (*&host_rtos_waiting_hook(void))(QueueHandle_t, int)
+{
+    static void (*hook)(QueueHandle_t, int) = NULL;
+    return hook;
+}
+
 static inline UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q)
 {
     pthread_mutex_lock(&q->lock);
     int n = q->count;
     pthread_mutex_unlock(&q->lock);
+    if (host_rtos_waiting_hook()) {
+        host_rtos_waiting_hook()(q, n);
+    }
     return (UBaseType_t)n;
 }
 
