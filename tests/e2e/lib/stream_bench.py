@@ -31,6 +31,7 @@ import screenshot_decode as shot
 import stream_compare as sc
 import stream_receiver as sr
 import uci as uci_lib
+import wifi_load as wl
 import wifi_stream as ws
 from api import UltimateApi
 from report import (Failure, check, check_skip, check_start, detail, format_exception,
@@ -272,6 +273,10 @@ class Bench:
         expect(code == 200, f"machine:heap answered HTTP {code}")
         return int(json.loads(body)["free"])
 
+    def transfer(self) -> contextlib.AbstractContextManager:
+        """Upload and download a file without a pause meanwhile."""
+        raise NotImplementedError
+
     def version_answers(self) -> None:
         code, _, _ = self.request("GET", "/v1/version")
         expect(code == 200, f"GET /v1/version answered HTTP {code}")
@@ -369,6 +374,17 @@ class DeviceBench(Bench):
                 timeout: float = REQUEST_S) -> tuple[int, dict, bytes]:
         stop_point()
         return self.api.rest.request(method, path, params=params, timeout=timeout, retries=1)
+
+    @contextlib.contextmanager
+    def transfer(self):
+        load = wl.FtpLoad(self.api.host, self.api.rest.password or None, REQUEST_S)
+        load.start()
+        try:
+            yield
+        finally:
+            result = load.finish()
+        expect(not result["errors"], f"the file transfer failed: {result['errors']}")
+        expect(result["uploads"] > 0, "no file was transferred")
 
     def config_get(self, category: str, item: str) -> str | None:
         """None only when the device says that it has no such setting; anything else that goes wrong raises."""

@@ -61,6 +61,7 @@ DEFECTS = [
     ("shot_leaks", "hammer", "every screenshot keeps 4 KB"),
     ("shot_503", "hammer", "one screenshot in five is refused, with one client too"),
     ("shot_500_under_load", "hammer", "a screenshot fails with 500 while two streams run"),
+    ("shot_waits_for_transfer", "hammer", "a screenshot is not encoded while a file is transferred"),
     ("shot_freezes_stream", "hammer", "a screenshot holds the streams up for half a second"),
     ("shot_starts_stream", "states", "a screenshot starts the Wi-Fi video stream"),
     ("ring_leaks", "hammer", "a stop of the Wi-Fi video does not free its ring"),

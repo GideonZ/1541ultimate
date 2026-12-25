@@ -6,7 +6,7 @@ Ethernet streams, all four) several clients take raw and PNG screenshots while t
 picture changes. Every answer is a correct picture or a documented 503, a
 screenshot asked for after a change shows the new picture, no picture of
 alternating colours is torn, the streams go on, REST answers, and the heap comes
-back. The figures go into a JSON file (--summary). The standard profile runs three
+back. A file transfer holds neither a screenshot nor REST up. The figures go into a JSON file (--summary). The standard profile runs three
 loads with 1 and 4 clients, the deep one all six with 1, 4 and 12.
 
     ./run-tests --suite screenshot-hammer u64
@@ -33,7 +33,7 @@ import wifi_stream as ws  # noqa: E402
 from report import detail, suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "screenshot_hammer_test"
-BUDGETS = {"standard": 24.0, "deep": 280.0}
+BUDGETS = {"standard": 28.0, "deep": 280.0}
 LOADS = {"no stream": (), "Wi-Fi sound": ((sb.AUDIO, sb.WIFI),), "Wi-Fi video": ((sb.VIDEO, sb.WIFI),),
          "both Wi-Fi streams": ((sb.VIDEO, sb.WIFI), (sb.AUDIO, sb.WIFI)),
          "both Ethernet streams": ((sb.VIDEO, sb.ETHERNET), (sb.AUDIO, sb.ETHERNET)), "all four streams": sb.FOUR}
@@ -46,6 +46,8 @@ REST_AFTER_S = 1.0              # MEASURE
 # The HTTP server takes its 4 connections one request at a time (httpd.cc) and a screenshot waits for its
 # lock, so more clients are no reason for a 503; only a grab that fails is. MEASURE.
 MAX_503_SHARE = 0.05
+BESIDE_TRANSFER_S = 2.0         # MEASURE: a screenshot, and a REST call, while files are transferred
+TRANSFER_SECONDS = 2.5          # several uploads and downloads of 512 KB
 STALE_CHECKS = 200              # at least, in a deep run
 
 
@@ -215,7 +217,26 @@ def hammer(rig: sb.Rig, level: sb.Level) -> None:
     detail(f"summary in {path}")
 
 
-CASES = (("screenshots without a pause under each stream load", hammer, {"shots"}),)
+def beside_transfer(rig: sb.Rig, level: sb.Level) -> None:
+    """The encoder needs the CPU for a while, and so does a transfer: neither may wait for the end of the other."""
+    slowest = 0.0
+    with rig.bench.transfer():
+        end = rig.bench.now() + TRANSFER_SECONDS * (4 if level.deep else 1)
+        raw = False
+        while rig.bench.now() < end:
+            asked = rig.bench.now()
+            code, body = rig.bench.screenshot(raw, timeout=2 * BESIDE_TRANSFER_S)
+            sb.expect(code == 200, f"screenshot answered HTTP {code}: {body[:120]!r}")
+            picture_of(rig, raw, body)
+            rig.bench.version_answers()
+            slowest = max(slowest, rig.bench.now() - asked)
+            sb.expect(slowest <= BESIDE_TRANSFER_S, f"a screenshot and a REST call took {slowest:.1f}s beside a file transfer")
+            raw = not raw
+    detail(f"slowest screenshot with a REST call beside a file transfer: {slowest:.2f}s")
+
+
+CASES = (("screenshots without a pause under each stream load", hammer, {"shots"}),
+         ("screenshots beside a file transfer", beside_transfer, {"shots"}))
 
 
 def main(argv: list[str] | None = None) -> int:

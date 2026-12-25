@@ -536,9 +536,6 @@ static void screenshot_write(void *context, const uint8_t *data, int length)
 static void screenshot_frame(void *context, const uint8_t *frame, int lines)
 {
     screenshot_target_t *target = (screenshot_target_t *)context;
-    // The encoder needs the CPU for long enough to hold up the menu, so it runs at the priority of the menu.
-    const UBaseType_t priority = uxTaskPriorityGet(NULL);
-    vTaskPrioritySet(NULL, PRIO_USERIFACE);
     if (target->raw) {
         screenshot_write(target->file, frame, lines * WSTR_LINE_BYTES);
     } else {
@@ -546,7 +543,6 @@ static void screenshot_frame(void *context, const uint8_t *frame, int lines)
         U64Config::get_palette_rgb(rgb);
         target->encoded = WifiStreamer::write_png(screenshot_write, target->file, frame, lines, rgb);
     }
-    vTaskPrioritySet(NULL, priority);
 }
 
 API_DOC(GET, machine, screenshot,

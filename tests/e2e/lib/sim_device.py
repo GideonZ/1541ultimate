@@ -185,6 +185,7 @@ class SimBench(sb.Bench):
         self.repeat_at: dict[str, float] = {}  # by destination: when the network delivers a packet twice next
         self.held: list = []                   # (release time, stream, datagram)
         self.burst_at = 0.0
+        self.transferring = False
         self.in_flight = 0                     # screenshots being asked for at once
         self.settings_read: set = set()
         self.restart_at = 0.0                  # the video restart for a new standard that is still to come
@@ -647,6 +648,14 @@ class SimBench(sb.Bench):
         finally:
             self.in_flight -= 1
 
+    @contextlib.contextmanager
+    def transfer(self):
+        self.transferring = True
+        try:
+            yield
+        finally:
+            self.transferring = False
+
     def take_screenshot(self, args: dict) -> tuple[int, dict, bytes]:
         form = args.get("format", "png")
         if form not in ("png", "raw"):
@@ -670,6 +679,8 @@ class SimBench(sb.Bench):
         if self.has("shot_freezes_stream") and busy:
             for stream in self.streams.values():
                 stream.next_at = max(stream.next_at, self.time + 0.5)
+        if self.has("shot_waits_for_transfer") and self.transferring:
+            self.advance(20.0)
         if self.has("shot_starts_stream") and ("video", "wifi") not in self.streams and self.counter % 4 == 0:
             self.begin("video", "wifi", f"{RECEIVER}:1", {}, "rest")
         if self.has("shot_leaks"):
