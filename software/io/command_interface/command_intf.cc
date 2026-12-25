@@ -80,6 +80,7 @@ CommandInterface :: CommandInterface() : SubSystem(SUBSYSID_CMD_IF)
     }
     target = CMD_TARGET_NONE;
     cart_mode = 0;
+    queue_overflows = 0;
     ticket = 0;
     defer_requested = false;
     pending_target = CMD_TARGET_NONE;
@@ -113,7 +114,7 @@ extern "C" BaseType_t command_interface_irq(void)
 
 	BaseType_t retval;
     if (xQueueSendFromISR(cmd_if.queue, &new_flags, &retval) != pdTRUE) {
-        outbyte('\\');
+        cmd_if.queue_overflows++; // no printing from an interrupt handler
     }
 	return retval;
 }

@@ -500,8 +500,10 @@ static void test_full_queue_in_irq(void)
     begin("full queue in the interrupt handler");
     fill_queue(0x08);
     irq_console_writes = 0;
+    uint32_t overflows = cmd_if.queue_overflows;
     c64_abort();
     CHECK(irq_console_writes == 0);
+    CHECK(cmd_if.queue_overflows == overflows + 1);
     run_server();
     CMD_IF_IRQMASK_CLEAR = CMD_ABORT_DATA; // raise the dropped flag again
     run_server();

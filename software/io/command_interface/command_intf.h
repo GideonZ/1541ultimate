@@ -97,6 +97,7 @@ class CommandInterface : public SubSystem
 
 public:
 	QueueHandle_t queue; // needed from IRQ
+	volatile uint32_t queue_overflows; // posts the IRQ could not make
 
 	CommandInterface();
     ~CommandInterface();
