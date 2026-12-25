@@ -93,13 +93,23 @@ static int getFpgaCapabilities() { return CAPAB_ULTIMATE64; }
 typedef int FRESULT;
 #define FR_OK 0
 static int dialogs, files_opened;
+// The mutex and the DDC switch as they were when the person was asked for a file name.
+static Owner owner_at_name_box;
+static bool ddc_at_name_box;
 struct File { FRESULT write(const void *, uint32_t, uint32_t *) { return FR_OK; } };
 struct FileManager {
     FRESULT fopen(const char *, const char *, int, File **f) { static File file; *f = &file; files_opened++; return FR_OK; }
     void fclose(File *) { }
 };
 struct UserInterface {
-    int string_box(const char *, char *name, int) { dialogs++; strcpy(name, "edid"); return 4; }
+    int string_box(const char *, char *name, int)
+    {
+        dialogs++;
+        owner_at_name_box = owner;
+        ddc_at_name_box = U64_HDMI_REG.ddc;
+        strcpy(name, "edid");
+        return 4;
+    }
     void popup(const char *, int) { dialogs++; }
 };
 struct SubsysCommand { int functionID; UserInterface *user_interface; std::string path; };
@@ -184,6 +194,19 @@ TEST(I2cLock, save_edid_free)
     EXPECT_EQ(files_opened, 1);
     EXPECT_FALSE(U64_HDMI_REG.ddc);
 }
+// A person may take any length of time to type the name: the bus must be free meanwhile.
+TEST(I2cLock, save_edid_name_is_asked_with_the_bus_free)
+{
+    start_with(FREE);
+    dialogs = files_opened = 0;
+    owner_at_name_box = OTHER_TASK;
+    ddc_at_name_box = true;
+    save_edid();
+    EXPECT_EQ(dialogs, 1);
+    EXPECT_EQ((int)owner_at_name_box, (int)FREE);
+    EXPECT_FALSE(ddc_at_name_box);
+}
+
 TEST(I2cLock, save_edid_busy)
 {
     start_with(OTHER_TASK);
