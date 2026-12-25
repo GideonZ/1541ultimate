@@ -703,7 +703,7 @@ int C64_Subsys :: dma_load_raw(File *f)
 // posts a reply, so it cannot do that between the check and the byte while the scheduler is
 // suspended.
 // Cost: a reply can wait about 35 us for that suspension, and the stop halts the 6510 for the
-// whole range, as mode=stop does (about 16 ms for 4 KB, 170 ms for 64 KB).
+// whole range, as mode=stop does, about one cycle per byte (about 4 ms for 4 KB).
 // Only the UCI reply registers are protected. Other registers that change when read (interrupt
 // and status flags, auto-incrementing data ports) can still be affected by a live read.
 #define READ_BYTE_GAP_10US    2
