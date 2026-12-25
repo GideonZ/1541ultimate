@@ -33,6 +33,14 @@ ROUNDS = 5
 CLOSE_S = 2.0           # how long the end of the old connection may take on a slow link
 
 
+class NoConnection(Failure):
+    """The connect got no answer within CONNECT_S."""
+
+    def __init__(self, local_port: int) -> None:
+        super().__init__(f"no connection from port {local_port} within {CONNECT_S} s")
+        self.local_port = local_port
+
+
 def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
     """One GET /v1/version on a connection of its own: `(client port, seconds to connect)`.
 
@@ -48,6 +56,8 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
             try:
                 sock.connect((host, port))
                 break
+            except TimeoutError:
+                raise NoConnection(local_port) from None
             except OSError as exc:      # this computer still waits for the last acknowledgement of the old connection
                 if exc.errno != errno.EADDRNOTAVAIL or started > deadline:
                     raise
@@ -65,17 +75,21 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
 
 def used_again(host: str, port: int) -> None:
     slowest = 0.0
-    late = []
-    for _ in range(ROUNDS):
-        local_port = 0
+    lost: list[int] = []
+
+    def connected(local_port: int = 0) -> tuple[int, float]:
         try:
-            local_port, _ = get(host, port)
-            for _ in range(2):
-                slowest = max(slowest, get(host, port, local_port)[1])
-        except TimeoutError:
-            late.append(local_port)
-        if len(late) > 1:       # one can be a packet that was lost
-            raise Failure(f"no connection from the ports {late} within {CONNECT_S} s")
+            return get(host, port, local_port)
+        except NoConnection as exc:
+            lost.append(exc.local_port)
+            if len(lost) > 1:       # one can be a packet that was lost
+                raise Failure(f"no connection from the ports {lost} within {CONNECT_S} s") from None
+            return get(host, port, exc.local_port)
+
+    for _ in range(ROUNDS):
+        local_port, _ = connected()
+        for _ in range(2):
+            slowest = max(slowest, connected(local_port)[1])
     detail(f"slowest connect from a port used before: {slowest * 1000:.0f} ms")
 
 
