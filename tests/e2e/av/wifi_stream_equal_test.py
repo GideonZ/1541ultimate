@@ -23,7 +23,7 @@ import stream_compare as sc  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception, suite_fail,  # noqa: E402
-                    suite_ok, suite_skip, teardown_step)
+                    suite_ok, suite_skip)
 
 SUITE = "wifi_stream_equal_test"
 
@@ -98,6 +98,7 @@ def main() -> int:
     api = UltimateApi(args.host, args.password or None, args.timeout)
     address = ws.receiver_address(api, args.receiver)
     original = None
+    failure = skipped = ""
     try:
         ws.require_wifi(api, address)
         original = ws.current_standard(api)
@@ -107,17 +108,14 @@ def main() -> int:
             pictures(api, address, standard)
             sound(api, address, standard)
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
     finally:
-        teardown_step("silence the SID", lambda: api.machine.reset(force=True))
+        ws.restore_step("silence the SID", lambda: api.machine.reset(force=True))
         if original is not None and original != ws.current_standard(api):
-            teardown_step("restore the video standard", lambda: ws.set_standard(api, original))
-    suite_ok(SUITE)
-    return 0
+            ws.restore_step("restore the video standard", lambda: ws.set_standard(api, original))
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

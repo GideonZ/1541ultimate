@@ -216,11 +216,46 @@ def case_partial_frames() -> None:
         expect(passed == fine, f"{partial} partial frames with {missing} packets missing: passed {passed}")
 
 
+def case_system_mode() -> None:
+    for mode in ("PAL", "NTSC", "PAL-60", "NTSC-50/L"):
+        api = SimpleNamespace(configs=SimpleNamespace(current=lambda *_, mode=mode: mode))
+        got = menu.ws.current_standard(api)
+        expect(got == mode, f"System Mode {mode!r} is read as {got!r}")
+
+
+def case_failed_stop() -> None:
+    """A stop that the device refuses, or that gets no answer, fails the suite, and the others still run."""
+    api = SimpleNamespace(target=SimpleNamespace(video_group="239.0.1.64"))
+    for answer in ((500, "broken"), OSError("reset")):
+        calls: list = []
+
+        def call(_api, stream, command, calls=calls, answer=answer, **_params):
+            calls.append((stream, command))
+            if not command.startswith("stop"):
+                return 200, ""
+            if isinstance(answer, OSError):
+                raise answer
+            return answer
+
+        verdict: list = []
+        report = (lambda *_: verdict.append("ok"), lambda _suite, why: verdict.append(why), lambda *_: None)
+        with patched(menu.ws, call_stream=call), contextlib.redirect_stdout(io.StringIO()):
+            with menu.ws.Run(api, "127.0.0.1") as run:
+                run.audio()
+                run.video()
+            code = menu.ws.close_suite("suite", report)
+        expect(sorted(calls)[1::2] == [("audio", "stop_wifi"), ("video", "stop_wifi")], f"calls {calls}")
+        expect(code == 1 and verdict == ["not restored: stop Wi-Fi audio, stop Wi-Fi video"],
+               f"a failed stop: exit code {code}, {verdict}")
+
+
 CASES = (
     ("stream-routing chooses the Ethernet entries by their labels", case_routing_menu),
     ("the menu suite presses one key in the destination box and none to stop", case_menu_keys),
     ("the menu suite leaves flash and RAM as each was", case_menu_settings),
     ("a frame with lines missing needs a lost packet as its reason", case_partial_frames),
+    ("the System Mode is read as it is", case_system_mode),
+    ("a failed stop fails the suite and stops nothing less", case_failed_stop),
 )
 
 

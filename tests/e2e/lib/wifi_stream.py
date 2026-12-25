@@ -34,7 +34,7 @@ import screenshot_decode as shot
 import stream_receiver as sr
 import uci as uci_lib
 from api import UltimateApi
-from report import Failure, detail, format_exception
+from report import Failure, teardown_step
 
 AV_DIRECTORY = Path(__file__).resolve().parent.parent / "av"
 FIXTURE_SOURCE = AV_DIRECTORY / "wifi_fixture.asm"
@@ -79,6 +79,49 @@ LADDER_FRAMES_PER_NOTE = 10
 
 class Unsupported(Exception):
     """The device cannot do what the suite asks; the suite reports a skip."""
+
+
+def expect(condition: object, message: str) -> None:
+    if not condition:
+        raise Failure(message)
+
+
+# --------------------------------------------------------- stops and restores --
+
+
+_NOT_RESTORED: list[str] = []
+
+
+def restore_step(label: str, action: Callable[[], object]) -> bool:
+    """`teardown_step` whose failure fails the suite, through `not_restored`."""
+    done = teardown_step(label, action)
+    if not done:
+        _NOT_RESTORED.append(label)
+    return done
+
+
+def not_restored() -> list[str]:
+    """The stops and restores that failed since the last call."""
+    failed = list(_NOT_RESTORED)
+    _NOT_RESTORED.clear()
+    return failed
+
+
+def close_suite(suite: str, report: tuple, failure: str = "", skipped: str = "") -> int:
+    """The closing line of a suite and its exit code. `report` is (suite_ok, suite_fail, suite_skip).
+    A stop or restore that failed fails the suite, whatever the checks said."""
+    suite_ok, suite_fail, suite_skip = report
+    failed = not_restored()
+    if failed:
+        failure = "; ".join(filter(None, (failure, "not restored: " + ", ".join(failed))))
+    if failure:
+        suite_fail(suite, failure)
+        return 1
+    if skipped:
+        suite_skip(suite, skipped)
+    else:
+        suite_ok(suite)
+    return 0
 
 
 # --------------------------------------------------------------- addressing --
@@ -198,10 +241,8 @@ class Run:
 
     def close(self) -> None:
         for stream, wifi in sorted(self._started):  # audio first
-            try:
-                stop_stream(self.api, stream, wifi)
-            except Failure as exc:
-                detail(f"stopping {stream}: {format_exception(exc)}")
+            restore_step(f"stop {'Wi-Fi' if wifi else 'wired'} {stream}",
+                         lambda s=stream, w=wifi: stop_stream(self.api, s, w))
         self._started.clear()
         for udp in self._sockets:
             udp.stop()
@@ -252,10 +293,7 @@ def require_wifi(api: UltimateApi, address: str) -> None:
             raise Failure("start_wifi was accepted and no packet arrived: is the Wi-Fi link "
                           "up and the receiver address reachable from the device?") from None
         finally:
-            try:
-                stop_stream(api, "audio")
-            except Failure as exc:
-                detail(f"stopping the probe stream: {format_exception(exc)}")
+            restore_step("stop the probe stream", lambda: stop_stream(api, "audio"))
     stats = sink.snapshot()
     if stats.malformed or stats.unknown_format:
         raise Failure(f"the Wi-Fi probe stream sent {stats.malformed} malformed packets and "
@@ -267,15 +305,11 @@ def require_wifi(api: UltimateApi, address: str) -> None:
 
 
 def current_standard(api: UltimateApi) -> str | None:
-    """"PAL" or "NTSC", or None where the device has no System Mode item."""
+    """The System Mode as the device has it, such as "PAL" or "NTSC-50"; None where it cannot be read."""
     try:
-        value = api.configs.current(*SYSTEM_MODE)
+        return str(api.configs.current(*SYSTEM_MODE))
     except Failure:
         return None
-    for name in ("NTSC", "PAL"):
-        if str(value).upper().startswith(name):
-            return name
-    return None
 
 
 def set_standard(api: UltimateApi, name: str) -> None:

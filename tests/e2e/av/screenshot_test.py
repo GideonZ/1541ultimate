@@ -41,9 +41,10 @@ import screenshot_decode as shot  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import uci as uci_lib  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception, suite_fail,  # noqa: E402
-                    suite_ok, suite_skip, teardown_step)
+                    suite_ok, suite_skip)
 
 SUITE = "screenshot_test"
 
@@ -55,11 +56,6 @@ REQUESTS_PER_CLIENT = 8
 MAX_FRAME_GAP_S = 1.0
 SETTLE_SECONDS = 1.0
 
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 fetch = ws.fetch_screenshot
@@ -314,8 +310,8 @@ def case_palette(api: UltimateApi, address: str, standard: str) -> None:
                    f"{stats.palette_packets} palette packets without palette=1")
     finally:
         if original is not None:
-            teardown_step("restore the palette", lambda: ws.uci_palette(uci, ws.CTRL_SET_PALETTE, original))
-        teardown_step("restore the command interface",
+            ws.restore_step("restore the palette", lambda: ws.uci_palette(uci, ws.CTRL_SET_PALETTE, original))
+        ws.restore_step("restore the command interface",
                       lambda: api.configs.set(ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE, command_interface))
 
 
@@ -337,6 +333,7 @@ def main() -> int:
     api = UltimateApi(args.host, args.password or None, args.timeout)
     address = ws.receiver_address(api, args.receiver)
     original = ws.current_standard(api)
+    failure = skipped = ""
     try:
         fetch(api, raw=True)
         if args.case in ("streams", "palette"):
@@ -352,16 +349,13 @@ def main() -> int:
             else:
                 case_palette(api, address, standard)
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
     finally:
         if original is not None and original != ws.current_standard(api):
-            teardown_step("restore the video standard", lambda: ws.set_standard(api, original))
-    suite_ok(SUITE)
-    return 0
+            ws.restore_step("restore the video standard", lambda: ws.set_standard(api, original))
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

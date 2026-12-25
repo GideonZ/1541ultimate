@@ -36,6 +36,7 @@ import wifi_stream as ws
 from api import UltimateApi
 from report import (Failure, check, check_skip, check_start, detail, format_exception,
                     teardown_step)
+from wifi_stream import expect
 
 ETHERNET, WIFI = "ethernet", "wifi"
 VIDEO, AUDIO, DEBUG = "video", "audio", "debug"
@@ -110,11 +111,6 @@ class Receiver(sr.UdpReceiver):
             self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
                                   socket.inet_aton(group) + socket.inet_aton("0.0.0.0"))
         self.stamp_arrivals()
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 # ------------------------------------------------------------------- picture --
@@ -1056,7 +1052,6 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
     `settings` are (category, item) pairs that the cases change, read before and put back after.
     `uci`: the cases use the command interface, which is switched on for the run.
     `report` is (suite_ok, suite_fail, suite_skip), passed in so that each suite file names its closing lines."""
-    suite_ok, suite_fail, suite_skip = report
     args = parser.parse_args(argv)
     level = current_level()
     started = time.monotonic()
@@ -1065,6 +1060,7 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
     failure, reasons = "", []
     original: dict = {}
     failed_restores: list[str] = []
+    ws.not_restored()       # only what fails in this run
     try:
         wifi, shots, reasons = probe(bench)
         switch = (ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)
@@ -1091,23 +1087,18 @@ def main(suite: str, parser, cases, budgets: dict[str, float], report: tuple, me
             if not teardown_step(f"restore {item}", lambda c=category, i=item, v=value: restore(bench, c, i, v)):
                 failed_restores.append(f"restore {category} / {item} (was {value!r})")
         if original:
-            teardown_step("close the menu", api.machine.close_menu_from_anywhere)
-            teardown_step("reset the C64", bench.reset)
+            ws.restore_step("close the menu", api.machine.close_menu_from_anywhere)
+            ws.restore_step("reset the C64", bench.reset)
         bench.close_sinks()
     seconds = time.monotonic() - started
     budget = budgets[level.name]
     detail(f"duration {seconds:.0f}s at level {level.name}, budget {budget:.0f}s"
            + (" (over budget)" if seconds > budget else ""))
+    failed_restores += ws.not_restored()       # those of saved_settings and of the teardown
     if failed_restores:
         failure = "; ".join(filter(None, (failure, "not restored: " + ", ".join(failed_restores))))
-    if failure:
-        suite_fail(suite, failure)
-        return 1
-    if reasons:
-        suite_skip(suite, "; ".join(reasons) + "; the other parts passed")
-        return 0
-    suite_ok(suite)
-    return 0
+    skipped = "; ".join(reasons) + "; the other parts passed" if reasons else ""
+    return ws.close_suite(suite, report, failure, skipped)
 
 
 def restore(bench: Bench, category: str, item: str, value: str) -> None:

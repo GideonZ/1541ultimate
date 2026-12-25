@@ -56,9 +56,10 @@ import stream_receiver as sr  # noqa: E402
 import uci as uci_lib  # noqa: E402
 import wifi_load as wl  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception, progress,  # noqa: E402
-                    progress_done, suite_fail, suite_ok, suite_skip, teardown_step)
+                    progress_done, suite_fail, suite_ok, suite_skip)
 
 SUITE = "wifi_stream_soak_test"
 
@@ -75,11 +76,6 @@ SILENCE_SECONDS = 1.0
 EDGE_PACKETS = 4
 # At the loss of the link, about one packet in 3000, 60 cycles have fewer than one loss at an edge.
 MAX_EDGE_CYCLES = 2
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 def screenshots(api: UltimateApi, video, lines: int) -> list[str]:
@@ -356,9 +352,13 @@ def main() -> int:
     original = ws.current_standard(api)
     command_interface = None
     palette = None
+    failure = skipped = ""
     try:
         ws.require_wifi(api, address)
         standards = ws.standards(api, args.standard)
+        sound_standard = original if original in standards else standards[0]
+        if sound_standard != original:
+            ws.set_standard(api, sound_standard)
         summary["version"] = api.version()
         command_interface = api.configs.current(ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE)
         api.configs.set(ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE, "Enabled")
@@ -368,8 +368,7 @@ def main() -> int:
         started = time.monotonic()
         for sound in ws.LONG_RUN_SOUND:
             detail(f"steady part with {sound}")
-            summary["phases"].append(steady(api, args, address, ws.current_standard(api), steady_seconds,
-                                            sound=sound))
+            summary["phases"].append(steady(api, args, address, sound_standard, steady_seconds, sound=sound))
         modes_seconds = time.monotonic() - started
         while True:
             standard = standards[iteration % len(standards)]
@@ -397,26 +396,22 @@ def main() -> int:
         judge(summary, args)
         summary["passed"] = True
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        summary["passed"] = False
-        summary["failure"] = format_exception(exc)
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
+        summary["passed"], summary["failure"] = False, failure
     finally:
-        wl.write_summary(path, summary)
-        detail(f"summary written to {path}")
         if palette is not None:
-            teardown_step("restore the palette", lambda: ws.uci_palette(
+            ws.restore_step("restore the palette", lambda: ws.uci_palette(
                 uci_lib.Uci(api.machine), ws.CTRL_SET_PALETTE, palette))
         if command_interface is not None:
-            teardown_step("restore the command interface", lambda: api.configs.set(
+            ws.restore_step("restore the command interface", lambda: api.configs.set(
                 ws.CONFIG_CATEGORY, ws.CONFIG_COMMAND_INTERFACE, command_interface))
         if original is not None and original != ws.current_standard(api):
-            teardown_step("restore the video standard", lambda: ws.set_standard(api, original))
-    suite_ok(SUITE)
-    return 0
+            ws.restore_step("restore the video standard", lambda: ws.set_standard(api, original))
+        wl.write_summary(path, summary)
+        detail(f"summary written to {path}")
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

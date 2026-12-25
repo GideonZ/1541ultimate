@@ -23,9 +23,10 @@ import cli  # noqa: E402
 
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, check_skip, check_start, format_exception,  # noqa: E402
-                    suite_fail, suite_ok, suite_skip, teardown_step)
+                    suite_fail, suite_ok, suite_skip)
 from ui_backend import MODE_OVERLAY, make_browser  # noqa: E402
 
 SUITE = "wifi_stream_menu_test"
@@ -38,11 +39,6 @@ MODES = {"Auto": "auto", "Stereo": "stereo", "Mono": "mono"}
 RATES = {"48 kHz": 48000, "24 kHz": 24000}
 MULTICAST_ERROR = "A WiFi stream needs a single host"
 SETTLE_SECONDS = 1.0
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 @contextlib.contextmanager
@@ -99,11 +95,11 @@ def preserved_settings(api: UltimateApi):
     finally:
         # Setting a value marks the store as changed, so the save writes it.
         for item, value in flash.items():
-            teardown_step(f"restore {item} in flash", lambda i=item, v=value: api.configs.set(STORE, i, v))
+            ws.restore_step(f"restore {item} in flash", lambda i=item, v=value: api.configs.set(STORE, i, v))
         if flash:
-            teardown_step("save the settings", lambda: api.configs.save_to_flash(STORE))
+            ws.restore_step("save the settings", lambda: api.configs.save_to_flash(STORE))
         for item, value in memory.items():
-            teardown_step(f"restore {item}", lambda i=item, v=value: api.configs.set(STORE, i, v))
+            ws.restore_step(f"restore {item}", lambda i=item, v=value: api.configs.set(STORE, i, v))
 
 
 def listed(api: UltimateApi, stream: str) -> dict | None:
@@ -166,6 +162,7 @@ def main() -> int:
     args = parser.parse_args()
     api = UltimateApi(args.host, args.password or None, args.timeout)
     address = ws.receiver_address(api, args.receiver)
+    failure = skipped = ""
     try:
         ws.require_wifi(api, address)
         with preserved_settings(api):
@@ -173,15 +170,12 @@ def main() -> int:
                 run_cases(api, address)
             finally:
                 for stream in ("audio", "video"):
-                    teardown_step(f"stop {stream}", lambda s=stream: ws.stop_stream(api, s))
+                    ws.restore_step(f"stop {stream}", lambda s=stream: ws.stop_stream(api, s))
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        suite_fail(SUITE, format_exception(exc))
-        return 1
-    suite_ok(SUITE)
-    return 0
+        failure = format_exception(exc)
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

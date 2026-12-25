@@ -46,9 +46,10 @@ sys.path.insert(0, bootstrap.directory("soak", "network"))
 import assembler  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
-                    format_exception, suite_fail, suite_ok, suite_skip, teardown_step)
+                    format_exception, suite_fail, suite_ok, suite_skip)
 from stream_monitor import StreamKind, StreamPacketTracker  # noqa: E402
 
 SUITE = "wifi_stream_test"
@@ -93,11 +94,6 @@ class Context:
     @property
     def lines(self) -> int:
         return ws.lines_of(self.standard)
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 # ------------------------------------------------------------------ checks --
@@ -463,7 +459,7 @@ def case_wired(ctx: Context, wifi_skip: str) -> None:
                 expect(code == 200, f"debug:start answered HTTP {code}: {text[:120]}")
                 collect(1.5)
             finally:
-                teardown_step("stop debug", lambda: ws.stop_stream(ctx.api, "debug", wifi=False))
+                ws.restore_step("stop debug", lambda: ws.stop_stream(ctx.api, "debug", wifi=False))
                 udp.stop()
             snap = tracker.snapshot()
             expect(snap.packets_received > 0 and not (snap.size_errors or snap.header_errors
@@ -480,7 +476,7 @@ def refused(ctx: Context, stream: str, command: str, address: str, message: str 
     code, text = ws.call_stream(ctx.api, stream, command, ip=address, **params)
     detail(f"{stream}:{command} {params} -> HTTP {code} {' '.join(text.split())[:80]}")
     if code == 200:
-        teardown_step(f"stop {stream}", lambda: ws.stop_stream(ctx.api, stream, command == "start_wifi"))
+        ws.restore_step(f"stop {stream}", lambda: ws.stop_stream(ctx.api, stream, command == "start_wifi"))
     expect(code == 400, f"{stream}:{command} {params} answered HTTP {code}, expected 400")
     expect(message in text, f"{stream}:{command} {params}: {' '.join(text.split())[:120]!r} "
                             f"does not say {message!r}")
@@ -647,6 +643,7 @@ def main() -> int:
             return 0
         detail(f"no Wi-Fi streaming: {exc}")
     original = ws.current_standard(api)
+    failure = skipped = ""
     try:
         for standard in ws.standards(api, args.standard):
             if standard != ws.current_standard(api):
@@ -662,16 +659,13 @@ def main() -> int:
                 {"audio": case_audio, "video": case_video, "av": case_av, "rate": case_rate,
                  "concurrent": case_concurrent}[args.case](ctx)
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
     finally:
         if original is not None and original != ws.current_standard(api):
-            teardown_step("restore the video standard", lambda: ws.set_standard(api, original))
-    suite_ok(SUITE)
-    return 0
+            ws.restore_step("restore the video standard", lambda: ws.set_standard(api, original))
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

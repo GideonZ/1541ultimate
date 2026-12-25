@@ -35,8 +35,7 @@ import targets  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
-                    format_exception, suite_fail, suite_ok, suite_skip,
-                    teardown_step)
+                    format_exception, suite_fail, suite_ok, suite_skip)
 from stream_routing_test import control, receiver  # noqa: E402
 from stream_wired_link_test import standard_groups  # noqa: E402
 
@@ -193,8 +192,8 @@ def bus_modes(bench: Bench) -> None:
             api.configs.set("Data Streams", "Debug Stream Mode", values[0])
             bench.expect(bench.entry("debug", "ethernet", ip, bus_mode=values[-1]))
     finally:
-        teardown_step("stop debug", lambda: api.streams.stop("debug"))
-        teardown_step("restore debug mode",
+        ws.restore_step("stop debug", lambda: api.streams.stop("debug"))
+        ws.restore_step("restore debug mode",
                       lambda: api.configs.set("Data Streams", "Debug Stream Mode", original))
 
 
@@ -287,16 +286,12 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         failure = format_exception(exc)
     finally:
-        teardown_step("stop every stream", bench.stop_all)
+        ws.restore_step("stop every stream", bench.stop_all)
         for entry in before:
-            teardown_step(f"restart {entry['stream']}", lambda entry=entry:
+            ws.restore_step(f"restart {entry['stream']}", lambda entry=entry:
                           api.streams.start(entry["stream"], ip=entry["ip"]))
 
-    if failure:
-        suite_fail(SUITE, failure)
-        return 1
-    suite_ok(SUITE)
-    return 0
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure)
 
 
 if __name__ == "__main__":

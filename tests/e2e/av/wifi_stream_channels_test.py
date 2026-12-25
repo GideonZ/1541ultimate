@@ -27,9 +27,10 @@ import cli  # noqa: E402
 
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception, suite_fail,  # noqa: E402
-                    suite_ok, suite_skip, teardown_step)
+                    suite_ok, suite_skip)
 
 SUITE = "wifi_stream_channels_test"
 
@@ -50,11 +51,6 @@ LOUD = 1000             # the largest sample of a packet that counts as loud
 LOUD_SHARE = 0.9        # of the packets, so that a silent stream cannot pass
 QUIET_MONO_SHARE = 0.99
 SECONDS = 3.0
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 def play_tone(api: UltimateApi) -> None:
@@ -124,11 +120,11 @@ def main() -> int:
     api = UltimateApi(args.host, args.password or None, args.timeout)
     address = ws.receiver_address(api, args.receiver)
     original: dict = {}
+    failure = skipped = ""
     try:
         ws.require_wifi(api, address)
         if MIXER not in api.configs.category_names():
-            suite_skip(SUITE, "the device has no audio mixer")
-            return 0
+            raise ws.Unsupported("the device has no audio mixer")
         for category, item in {**CENTRED, **QUIET_SOCKETS}:
             original[category, item] = api.configs.current(category, item)
         ws.show_basic_screen(api)
@@ -140,17 +136,14 @@ def main() -> int:
 
         cases(api, address, apply)
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
     finally:
         for (category, item), value in original.items():
-            teardown_step(f"restore {item}", lambda c=category, i=item, v=value: api.configs.set(c, i, v))
-        teardown_step("silence the SID", lambda: api.machine.reset(force=True))
-    suite_ok(SUITE)
-    return 0
+            ws.restore_step(f"restore {item}", lambda c=category, i=item, v=value: api.configs.set(c, i, v))
+        ws.restore_step("silence the SID", lambda: api.machine.reset(force=True))
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":

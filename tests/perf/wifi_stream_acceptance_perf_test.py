@@ -49,9 +49,10 @@ import cli  # noqa: E402
 
 import wifi_load as wl  # noqa: E402
 import wifi_stream as ws  # noqa: E402
+from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, detail, format_exception, progress,  # noqa: E402
-                    progress_done, suite_fail, suite_ok, suite_skip, teardown_step)
+                    progress_done, suite_fail, suite_ok, suite_skip)
 
 SUITE = "wifi_stream_acceptance_perf_test"
 
@@ -63,11 +64,6 @@ FLAT_WINDOW_SHARE = 0.98
 FLOOR_FPS = 5.0
 FLOOR_MARGIN = 0.9
 MODE_PHASES = {f"{sound['channel_mode']} {sound['sample_rate'] // 1000} kHz": sound for sound in ws.LONG_RUN_SOUND}
-
-
-def expect(condition: object, message: str) -> None:
-    if not condition:
-        raise Failure(message)
 
 
 def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
@@ -247,10 +243,13 @@ def main() -> int:
     original = ws.current_standard(api)
     path = wl.summary_path("wifi-stream-acceptance", args.summary)
     summary: dict = {"minutes": args.minutes, "noise_minutes": args.noise_minutes}
+    failure = skipped = ""
     try:
         ws.require_wifi(api, address)
-        if args.standard != "current" and args.standard != original:
-            ws.set_standard(api, args.standard)
+        # The figures exist for PAL and NTSC: another System Mode runs as PAL.
+        wanted = args.standard if args.standard != "current" else original if original in ws.VIC_HZ else "PAL"
+        if original is not None and wanted != original:
+            ws.set_standard(api, wanted)
         standard = ws.current_standard(api)
         expect(standard is not None, "the device has no System Mode setting to read the standard from")
         summary["standard"] = standard
@@ -266,20 +265,16 @@ def main() -> int:
         judge(summary, args)
         summary["passed"] = True
     except ws.Unsupported as exc:
-        suite_skip(SUITE, str(exc))
-        return 0
+        skipped = str(exc)
     except (Failure, OSError) as exc:
-        summary["passed"] = False
-        summary["failure"] = format_exception(exc)
-        suite_fail(SUITE, format_exception(exc))
-        return 1
+        failure = format_exception(exc)
+        summary["passed"], summary["failure"] = False, failure
     finally:
+        if original is not None and original != ws.current_standard(api):
+            ws.restore_step("restore the video standard", lambda: ws.set_standard(api, original))
         wl.write_summary(path, summary)
         detail(f"summary written to {path}")
-        if original is not None and original != ws.current_standard(api):
-            teardown_step("restore the video standard", lambda: ws.set_standard(api, original))
-    suite_ok(SUITE)
-    return 0
+    return ws.close_suite(SUITE, (suite_ok, suite_fail, suite_skip), failure, skipped)
 
 
 if __name__ == "__main__":
