@@ -68,6 +68,13 @@ class DecodeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.feed(bad)
 
+    def test_packet_numbers(self):
+        for numbers, lost in (((39990, 39991, 0, 1, 2), 0), ((10, 14), 3), ((65535, 0, 1), 0), ((5, 7, 6, 8), 1)):
+            stats = Stats()
+            for number in numbers:
+                stats.note(struct.pack("<H", number))
+            self.assertEqual(stats.lost, lost, numbers)
+
     def test_coded_pictures_are_reassembled(self):
         code = bytes(range(256)) * 14
         packets = se.picture_packets(code, 7)

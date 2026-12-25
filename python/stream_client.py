@@ -23,6 +23,8 @@ PALETTE = bytes.fromhex("000000 efefef 8d2f34 6ad4cd 9835a4 4cb442 2c29b1 efef5d
 
 # A packet this many numbers behind is a late duplicate; a larger step back is a restarted stream.
 REORDER = 8
+# A larger step forward is a restarted stream: Wi-Fi video begins at packet 0 after a PAL/NTSC change.
+RESTART = 1000
 
 # Over Wi-Fi a block of 8 ms has this many pairs at 48 kHz, half of it at 24 kHz. A packet with SOUND_FULL
 # complete bytes ends after an even number of pairs, and the block goes on in a second packet.
@@ -211,7 +213,7 @@ class Stats:
         number = int.from_bytes(data[:2], "little")
         step = 1 if self.last is None else (number - self.last) % 65536
         if step and 65536 - step > REORDER:
-            if step < 32768:
+            if step <= RESTART:
                 self.lost += step - 1
             self.last = number
         self.octets += len(data)
