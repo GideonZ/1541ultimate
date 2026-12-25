@@ -27,6 +27,14 @@
 --
 --              A failure clears the current word. The next window that passes
 --              is only used as a test, just like after reset.
+--
+--              With g_raw_access, software can also read the raw bits, in order
+--              to measure the quality of the noise source. Use this only for
+--              tests. Writing raw_select_i starts the capture of the mixed bit
+--              (0) or of a single ring (1 = shortest). raw_o then gives:
+--              bit 31:     30 new samples available; cleared by raw_read_i
+--              bit 30:     samples were lost just before these ones
+--              bits 29..0: samples of 30 consecutive clocks, the first in bit 0
 --------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -35,14 +43,20 @@ use ieee.numeric_std.all;
 entity trng is
 generic (
     g_rings         : positive := 6;
-    g_window_bits   : positive := 12  -- 2**n raw bits for 16 random bits. At least 9.
+    g_window_bits   : positive := 12; -- 2**n raw bits for 16 random bits. At least 9.
+    g_raw_access    : boolean := false -- needs g_rings <= 7
 );
 port (
     clock       : in  std_logic;
     reset       : in  std_logic;
     raw_i       : in  std_logic_vector(g_rings-1 downto 0);
     read_i      : in  std_logic;
-    seed_o      : out std_logic_vector(31 downto 0)
+    seed_o      : out std_logic_vector(31 downto 0);
+
+    raw_write_i : in  std_logic := '0';
+    raw_select_i: in  std_logic_vector(2 downto 0) := "000";
+    raw_read_i  : in  std_logic := '0';
+    raw_o       : out std_logic_vector(31 downto 0)
 );
 end entity;
 
@@ -191,4 +205,55 @@ begin
             seed_o(15 downto 0)  <= word;
         end if;
     end process;
+
+    r_raw: if g_raw_access generate
+        signal source   : unsigned(2 downto 0) := (others => '0');
+        signal shift    : std_logic_vector(29 downto 0) := (others => '0');
+        signal hold     : std_logic_vector(29 downto 0) := (others => '0');
+        signal bit_cnt  : natural range 0 to 29 := 0;
+        signal valid    : std_logic := '0';
+        signal overrun  : std_logic := '0';
+    begin
+        process(clock)
+            variable sample     : std_logic;
+            variable shift_next : std_logic_vector(29 downto 0);
+        begin
+            if rising_edge(clock) then
+                sample := mixed;
+                for i in 0 to g_rings-1 loop
+                    if source = i+1 then
+                        sample := raw_d(i);
+                    end if;
+                end loop;
+                shift_next := sample & shift(29 downto 1);
+                shift <= shift_next;
+
+                if raw_read_i = '1' then
+                    valid   <= '0';
+                    overrun <= '0';
+                end if;
+
+                if bit_cnt = 29 then
+                    bit_cnt <= 0;
+                    hold    <= shift_next;
+                    valid   <= '1';
+                    overrun <= valid and not raw_read_i;
+                else
+                    bit_cnt <= bit_cnt + 1;
+                end if;
+
+                if raw_write_i = '1' then
+                    source  <= unsigned(raw_select_i);
+                    bit_cnt <= 0;
+                    valid   <= '0';
+                    overrun <= '0';
+                end if;
+            end if;
+        end process;
+        raw_o <= valid & overrun & hold;
+    end generate;
+
+    r_no_raw: if not g_raw_access generate
+        raw_o <= (others => '0');
+    end generate;
 end architecture;

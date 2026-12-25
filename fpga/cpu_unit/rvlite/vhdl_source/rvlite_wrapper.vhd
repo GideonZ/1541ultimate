@@ -19,6 +19,7 @@ generic (
     g_mult          : boolean := true;
     g_forwarding    : boolean := false; -- operand forwarding in the core
     g_trng          : boolean := false; -- true random number generator; 'seed' CSR (Zkr)
+    g_trng_raw      : boolean := false; -- raw samples of the TRNG in CSR 0x7C0, for tests only
     g_gprf_ram      : string := "auto";
     g_start_addr    : std_logic_vector(31 downto 0) := X"80000000";
     g_bootrom       : boolean := true;
@@ -92,6 +93,7 @@ begin
         g_mult       => g_mult,
         g_forwarding => g_forwarding,
         g_trng       => g_trng,
+        g_trng_raw   => g_trng_raw,
         g_gprf_ram   => g_gprf_ram,
         g_start_addr => g_start_addr )
     port map (
