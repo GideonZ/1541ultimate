@@ -2,8 +2,8 @@
 """E2E: Wi-Fi carries the pictures and the sound of the wired stream.
 
 Both interfaces stream at the same time and what arrived is compared afterwards: every Wi-Fi picture
-has to equal the wired picture of the same frame, at least 90% of them have to be compared, and every Wi-Fi sample has to follow from the wired
-samples of the same moment, in each channel mode at each sample rate.
+has to equal the wired picture of the same frame, at least 90% of them have to be compared, and every Wi-Fi
+sample has to follow from the wired samples of the same moment, in each channel mode at each sample rate.
 
     ./run-tests --suite wifi-stream-equal u64
 """
@@ -11,6 +11,7 @@ samples of the same moment, in each channel mode at each sample rate.
 import argparse
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 # The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
@@ -53,6 +54,16 @@ def both(run: ws.Run, api: UltimateApi, stream: str, seconds: float, **options) 
     return wired, wifi
 
 
+def judge(result: sc.Comparison, limit: Callable[[object, str], None]) -> None:
+    """A wrong picture or sample fails at once. Too few to compare can be the radio, and is measured again."""
+    try:
+        result.check()
+    except Failure as exc:
+        if result.wrong:
+            raise
+        limit(False, str(exc))
+
+
 def pictures(api: UltimateApi, address: str, standard: str) -> None:
     fixtures = (
         ("colour bars", lambda: ws.load_fixture(api, ws.MODE_BARS)),
@@ -61,25 +72,31 @@ def pictures(api: UltimateApi, address: str, standard: str) -> None:
         ("BASIC start screen", lambda: ws.show_basic_screen(api)),
     )
     for label, show in fixtures:
-        with check(f"{standard}: every picture over Wi-Fi equals the wired one, {label}"), \
-                ws.Run(api, address) as run:
-            show()
-            result = sc.compare_video(*both(run, api, "video", VIDEO_SECONDS))
-            result.check()
-            detail(f"{result}, all equal, frame numbers {result.offset} apart")
+        def measure(limit, show=show) -> None:
+            with ws.Run(api, address) as run:
+                show()
+                result = sc.compare_video(*both(run, api, "video", VIDEO_SECONDS))
+                judge(result, limit)
+                detail(f"{result}, none wrong, frame numbers {result.offset} apart")
+
+        with check(f"{standard}: every picture over Wi-Fi equals the wired one, {label}"):
+            ws.repeat_once(measure)
 
 
 def sound(api: UltimateApi, address: str, standard: str) -> None:
     ws.show_basic_screen(api)
     ws.play_noise(api.machine.writemem)
     for label, options in ws.sound_options():
-        with check(f"{standard}: the samples follow from the wired ones, {label}"), \
-                ws.Run(api, address) as run:
-            wired, wifi = both(run, api, "audio", AUDIO_SECONDS, **options)
-            result = sc.compare_audio(wired, wifi, options.get("channel_mode", "auto"),
-                                      options.get("sample_rate", 48000))
-            result.check()
-            detail(f"{result}, {result.offset} pairs apart")
+        def measure(limit, options=options) -> None:
+            with ws.Run(api, address) as run:
+                wired, wifi = both(run, api, "audio", AUDIO_SECONDS, **options)
+                result = sc.compare_audio(wired, wifi, options.get("channel_mode", "auto"),
+                                          options.get("sample_rate", 48000))
+                judge(result, limit)
+                detail(f"{result}, {result.offset} pairs apart")
+
+        with check(f"{standard}: the samples follow from the wired ones, {label}"):
+            ws.repeat_once(measure)
 
 
 def main() -> int:
