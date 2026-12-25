@@ -210,6 +210,9 @@ architecture rtl of u2p_riscv_lattice is
     signal ctrl_clock   : std_logic;
     signal ctrl_reset   : std_logic;
     signal sys_clock    : std_logic;
+    -- Keep the net name, because the constraints in the .lpf file refer to it
+    attribute syn_keep : boolean;
+    attribute syn_keep of sys_clock : signal is true;
     signal sys_reset    : std_logic := '1';
     signal clock_24     : std_logic;
     signal audio_clock  : std_logic;
@@ -402,6 +405,7 @@ begin
         g_dcache         => true,
         g_forwarding     => true,
         g_field_engine   => true,
+        g_trng           => true,
         g_fe_word        => 16,
         g_fe_stride_bits => 5
     )
