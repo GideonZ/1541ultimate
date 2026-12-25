@@ -48,7 +48,6 @@ PIXELS_PER_LINE = 384
 BYTES_PER_LINE = PIXELS_PER_LINE // 2
 VIDEO_HEADER_BYTES = 12
 ENCODING_RAW = 0
-ENCODING_PALETTE = 1
 ENCODING_CONTEXT = 2
 PICTURE_PAYLOAD = 1440          # code bytes of a full Wi-Fi video packet
 PAL_LINES = 272
@@ -68,7 +67,6 @@ SOUND_FULL = 1424               # a packet with this many complete bytes ends af
 SOUND_PACKET_LIMIT = 1440
 BLOCKS_AHEAD = 250              # a step of up to this many blocks is the next block or a gap
 BLOCKS_BEHIND = 16              # a packet of up to this many blocks back is late
-SOUND_STRAIGHT_0 = 0x01
 SOUND_STRAIGHT_1 = 0x02
 SOUND_MONO = 0x04
 SOUND_HALF_RATE = 0x08
@@ -874,12 +872,6 @@ class AudioStats:
     def packet_loss(self) -> float:
         total = self.sequence.received + self.sequence.missing
         return self.sequence.missing / total if total else 0.0
-
-    @property
-    def packet_rate(self) -> float:
-        if self.datagrams < 2 or self.last_time == self.first_time:
-            return 0.0
-        return (self.datagrams - 1) / (self.last_time - self.first_time)
 
     @property
     def block_rate(self) -> float:
