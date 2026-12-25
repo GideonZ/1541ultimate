@@ -9,7 +9,7 @@
 // A client may use its port again for a new connection while the device still holds the old one in TIME-WAIT,
 // which lasts 120 s. lwIP answers that SYN with an acknowledgement of the old connection, so the client repeats
 // it and waits until the old one is gone. RFC 1122, 4.2.2.13, lets a SYN with a higher sequence number open the
-// new connection: this drops the old one, and the listener then sees the SYN.
+// new connection. Only the sequence number of the client's SYN is checked; the old connection is then dropped.
 // Called for each IPv4 packet before lwIP takes it (LWIP_HOOK_IP4_INPUT), in the tcpip task.
 static inline void tcp_release_time_wait(const struct pbuf *p)
 {

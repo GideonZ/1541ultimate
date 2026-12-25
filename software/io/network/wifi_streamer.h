@@ -90,9 +90,6 @@ public:
     wstr_result_t stop_video();
     wstr_result_t start_audio(const uint8_t header[WSTR_TEMPLATE_SIZE], wstr_channels_t channels, bool half_rate);
     wstr_result_t stop_audio();
-    bool video_on();
-    bool audio_on();
-
     // Grabs one complete frame and hands it to the consumer while the lock is held, so the
     // buffer is not written while it is read. The frame has `lines` lines of WSTR_LINE_BYTES.
     typedef void (*frame_consumer_t)(void *context, const uint8_t *frame, int lines);

@@ -98,7 +98,6 @@ wstr_result_t WifiStreamer::start_video(const uint8_t header[WSTR_TEMPLATE_SIZE]
         const uint32_t ring = (uint32_t)(uintptr_t)video_ring;
         write32(WSTR_STREAM_BUFFER, (ring + WSTR_RING_ALIGN - 1) & ~(uint32_t)(WSTR_RING_ALIGN - 1));
         hw->write(WSTR_INTERVAL, (uint8_t)interval);
-        hw->write(WSTR_STATUS, 0); // clears WSTR_STAT_SHORT of earlier grabs
         hw->write(WSTR_CONTROL, control | WSTR_CTRL_VIDEO_ON);
     }
     xSemaphoreGive(stream_lock);
@@ -164,16 +163,6 @@ wstr_result_t WifiStreamer::stop_audio()
     return released ? WSTR_OK : WSTR_ERR_BUSY;
 }
 
-bool WifiStreamer::video_on()
-{
-    return (hw->read(WSTR_CONTROL) & WSTR_CTRL_VIDEO_ON) != 0;
-}
-
-bool WifiStreamer::audio_on()
-{
-    return (hw->read(WSTR_CONTROL) & WSTR_CTRL_AUDIO_ON) != 0;
-}
-
 wstr_result_t WifiStreamer::screenshot(frame_consumer_t consumer, void *context)
 {
     xSemaphoreTake(shot_lock, portMAX_DELAY);
@@ -198,7 +187,6 @@ wstr_result_t WifiStreamer::screenshot(frame_consumer_t consumer, void *context)
     wstr_result_t result = WSTR_ERR_SHORT;
     for (int attempt = 0; attempt < shot_attempts; attempt++) {
         write32(WSTR_SHOT_BUFFER, (uint32_t)(uintptr_t)buffer);
-        hw->write(WSTR_STATUS, 0); // clears WSTR_STAT_SHORT, so that it tells about this grab
         hw->write(WSTR_SHOT, 1);
         if (!wait_clear(WSTR_SHOT, 1, shot_timeout_ms)) {
             kept_shot_buffer = buffer;

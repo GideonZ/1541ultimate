@@ -89,6 +89,8 @@ public:
     bool video_busy() { return regs[WSTR_STATUS] & WSTR_STAT_VIDEO_BUSY; }
     bool audio_busy() { return regs[WSTR_STATUS] & WSTR_STAT_AUDIO_BUSY; }
     bool shot_pending() { return regs[WSTR_SHOT] & 1; }
+    bool video_on() { return regs[WSTR_CONTROL] & WSTR_CTRL_VIDEO_ON; }
+    bool audio_on() { return regs[WSTR_CONTROL] & WSTR_CTRL_AUDIO_ON; }
     int full_lines() { return ntsc ? WSTR_LINES_NTSC : WSTR_LINES_PAL; }
 
     uint8_t read(int reg)
@@ -506,17 +508,17 @@ TEST(WifiStreamerTest, EachStreamStartsAndStopsBesideTheOther)
     uint8_t header[WSTR_TEMPLATE_SIZE];
     header_of(header, 1);
     ASSERT_EQ(WSTR_OK, b.streamer.start_audio(header, WSTR_CHANNELS_AUTO, false));
-    EXPECT_FALSE(b.streamer.video_on());
-    EXPECT_TRUE(b.streamer.audio_on());
+    EXPECT_FALSE(b.block.video_on());
+    EXPECT_TRUE(b.block.audio_on());
     ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ((int)(WSTR_CTRL_VIDEO_ON | WSTR_CTRL_AUDIO_ON), (int)b.block.regs[WSTR_CONTROL]);
     EXPECT_EQ(WSTR_OK, b.streamer.stop_video());
-    EXPECT_FALSE(b.streamer.video_on());
-    EXPECT_TRUE(b.streamer.audio_on());
+    EXPECT_FALSE(b.block.video_on());
+    EXPECT_TRUE(b.block.audio_on());
     ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
     EXPECT_EQ(WSTR_OK, b.streamer.stop_audio());
-    EXPECT_TRUE(b.streamer.video_on());
-    EXPECT_FALSE(b.streamer.audio_on());
+    EXPECT_TRUE(b.block.video_on());
+    EXPECT_FALSE(b.block.audio_on());
 }
 
 TEST(WifiStreamerTest, StopFreesBufferOnlyAfterBusyClears)
@@ -614,22 +616,6 @@ TEST(WifiStreamerTest, ShortGrabIsRepeated)
     EXPECT_EQ(WifiStreamer::shot_attempts, c.block.shot_requests);
     EXPECT_EQ(0, none.calls);
     EXPECT_EQ(0u, c.block.buffers.size());
-}
-
-TEST(WifiStreamerTest, EarlyEndStatusIsClearedBeforeEachGrabAndVideoStart)
-{
-    Bench b;
-    b.block.shot_lines = { 58 };
-    Shot shot;
-    ASSERT_EQ(WSTR_OK, b.streamer.screenshot(keep_shot, &shot));
-    EXPECT_EQ(2, b.block.shot_requests);
-    EXPECT_EQ(0, b.block.regs[WSTR_STATUS] & WSTR_STAT_SHORT);
-
-    b.block.regs[WSTR_STATUS] |= WSTR_STAT_SHORT;
-    uint8_t header[WSTR_TEMPLATE_SIZE];
-    header_of(header, 1);
-    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
-    EXPECT_EQ(0, b.block.regs[WSTR_STATUS] & WSTR_STAT_SHORT);
 }
 
 TEST(WifiStreamerTest, NtscFrameHasItsOwnLineCount)

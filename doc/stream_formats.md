@@ -279,8 +279,8 @@ One value is read as follows.
 **Where a packet ends.** A block of 8 ms can take more bytes than fit in one packet. So a packet ends after the last
 pair of the block, and also after an even number of pairs when it has at least 1,424 complete bytes, header included,
 that is when at least 11,392 bits are used. The block then goes on in a second packet, which starts like every packet.
-A receiver applies the same rule, so the packet has no field for the number of pairs. Byte 3 of the second packet is half the number of pairs
-of the first. A block is never divided in mono or at 24 kHz.
+A receiver applies the same rule, so the packet has no field for the number of pairs. Byte 3 of the second
+packet is half the number of pairs of the first. A block is never divided in mono or at 24 kHz.
 
 ### Decoder of a sound packet
 
@@ -337,8 +337,8 @@ A receiver compares the block number of a packet with the newest one it has seen
 | 65520 to 65535 | late, at most 16 blocks behind. Drop it. |
 | anything else | of a stream that has started again, or that was away for longer. Fill nothing, and go on from this block. |
 
-For a gap, the block number and byte 3, with the end of the packet before, say exactly which pairs are missing. A receiver never shortens the gap, so sound and picture
-stay together. It should fill the gap like this:
+For a gap, the block number and byte 3, with the end of the packet before, say exactly which pairs are missing. A
+receiver never shortens the gap, so sound and picture stay together. It should fill the gap like this:
 
 1. Take the last 20 ms before the gap, left plus right. Find the distance from 2 to 80 ms at which the sound before it
    is most similar, that is with the largest normalised correlation.
