@@ -86,6 +86,8 @@ HEAP = "heap"
 # Every check is bounded well below a second, because this runs before each of
 # seventeen suites and a slow sweep would be paid seventeen times.
 SOCKET_TIMEOUT_SECONDS = 2.0
+# The control port serves one client at a time. Another one on a bad Wi-Fi link was measured to hold it for 2.2 s.
+DMA_ANSWER_SECONDS = 6.0
 REST_TIMEOUT_SECONDS = 5.0
 PING_TIMEOUT_SECONDS = 2
 # The jiffy clock advances every 20ms at 50Hz; the raster line moves every
@@ -320,7 +322,7 @@ def _ftp(host: str, port: int, password: str = "") -> str:
 def _dma_identify(host: str, port: int) -> str:
     started = time.monotonic()
     with socket.create_connection((host, port), timeout=SOCKET_TIMEOUT_SECONDS) as sock:
-        sock.settimeout(SOCKET_TIMEOUT_SECONDS)
+        sock.settimeout(DMA_ANSWER_SECONDS)
         sock.sendall(struct.pack("<HH", DMA_CMD_IDENTIFY, 0))
         length = sock.recv(1)
         if not length or not length[0]:
