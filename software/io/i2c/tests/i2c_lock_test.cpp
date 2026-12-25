@@ -4,6 +4,7 @@
 // in configASSERT.
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include <string>
 #include "host_test/host_test.h"
 #include "i2c_drv.h"
@@ -30,6 +31,7 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t)
 // ------------------------------------------------------------------ the bus
 volatile uint8_t test_scl, test_sda, test_boardrev;
 static int transfers, channel_changes;
+static int nak; // what the device answers to every byte sent
 
 class RecordingI2C : public I2C_Driver
 {
@@ -38,7 +40,7 @@ public:
     void i2c_start() { transfers++; }
     void i2c_restart() { }
     void i2c_stop() { }
-    int i2c_send_byte(const uint8_t) { return 0; }
+    int i2c_send_byte(const uint8_t) { return nak; }
     uint8_t i2c_receive_byte(int) { return 0; }
 };
 
@@ -48,6 +50,7 @@ static void start_with(Owner o)
     i2c = &bus;
     owner = o;
     foreign_gives = transfers = channel_changes = 0;
+    nak = 0;
 }
 
 #define EXPECT_BUS_LEFT_ALONE() do { \
@@ -79,7 +82,8 @@ static void calc_pll(float, float, uint8_t *bytes) { memset(bytes, 0, 16); }
 struct HdmiReg {
     bool ddc;
     void operator=(int v) { if (v == U64_HDMI_DDC_ENABLE) ddc = true; if (v == U64_HDMI_DDC_DISABLE) ddc = false; }
-    operator int() const { return U64_HDMI_HPD_CURRENT; } // a monitor is attached
+    bool unplugged;
+    operator int() const { return unplugged ? 0 : U64_HDMI_HPD_CURRENT; }
 };
 static HdmiReg U64_HDMI_REG;
 
@@ -180,10 +184,58 @@ TEST(I2cLock, read_edid_busy)
 {
     start_with(OTHER_TASK);
     U64Config config;
+    config.edid_size = 128; // from an earlier read
     EXPECT_FALSE(config.read_edid());
-    EXPECT_EQ(config.edid_size, 0);
+    EXPECT_EQ(config.edid_size, 128); // nothing was read, so what was known still holds
     EXPECT_BUS_LEFT_ALONE();
     EXPECT_FALSE(U64_HDMI_REG.ddc);
+}
+TEST(I2cLock, read_edid_no_monitor_forgets_the_edid)
+{
+    start_with(FREE);
+    U64Config config;
+    config.edid_size = 128;
+    U64_HDMI_REG.unplugged = true;
+    EXPECT_FALSE(config.read_edid());
+    U64_HDMI_REG.unplugged = false;
+    EXPECT_EQ(config.edid_size, 0);
+}
+TEST(I2cLock, read_edid_failed_read_forgets_the_edid)
+{
+    start_with(FREE);
+    U64Config config;
+    config.edid_size = 128;
+    nak = 1;
+    EXPECT_FALSE(config.read_edid());
+    EXPECT_EQ(config.edid_size, 0);
+    EXPECT_EQ((int)owner, (int)FREE);
+}
+
+// The timeout message names the holder, also after others have failed to get the lock.
+TEST(I2cLock, timeout_message_names_the_holder)
+{
+    start_with(FREE);
+    EXPECT_TRUE(i2c->i2c_lock("the holder"));
+    EXPECT_FALSE(i2c->i2c_lock("first waiter"));
+
+    FILE *capture = tmpfile();
+    fflush(stdout);
+    int saved = dup(1);
+    dup2(fileno(capture), 1);
+    bool got = i2c->i2c_lock("second waiter");
+    fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+
+    char text[256] = "";
+    rewind(capture);
+    size_t n = fread(text, 1, sizeof(text) - 1, capture);
+    text[n] = 0;
+    fclose(capture);
+    i2c->i2c_unlock();
+
+    EXPECT_FALSE(got);
+    EXPECT_TRUE(strstr(text, "Requester: second waiter, Current Lock: the holder") != NULL);
 }
 
 TEST(I2cLock, save_edid_free)
