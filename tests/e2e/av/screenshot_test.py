@@ -166,13 +166,15 @@ def burst(api: UltimateApi) -> tuple[list[Client], float, float]:
 
 
 def stream_kept_running(ctx_label: str, video: sr.VideoReceiver, audio: sr.AudioReceiver,
-                        started: float, ended: float, max_loss: float) -> None:
+                        started: float, ended: float, max_loss: float, limit) -> None:
     frames = video.frame_times_between(started, ended)
-    expect(len(frames) >= 2, f"{ctx_label}: {len(frames)} frames completed during the screenshots")
+    if len(frames) < 2:
+        limit(False, f"{ctx_label}: {len(frames)} frames completed during the screenshots")
+        return
     gaps = [b - a for a, b in pairwise(frames)]
-    expect(max(gaps) <= MAX_FRAME_GAP_S, f"{ctx_label}: the stream stood still for {max(gaps):.2f}s")
+    limit(max(gaps) <= MAX_FRAME_GAP_S, f"{ctx_label}: the stream stood still for {max(gaps):.2f}s")
     stats = audio.snapshot()
-    expect(stats.packet_loss <= max_loss and stats.max_interarrival_s <= 0.25,
+    limit(stats.packet_loss <= max_loss and stats.max_interarrival_s <= 0.25,
            f"{ctx_label}: audio lost {stats.sequence.missing} packets {stats.sequence.gaps[:20]} at "
            f"{sr.rate_text(stats)}, video lost {video.snapshot().sequence.missing} at "
            f"{sr.rate_text(video.snapshot())}, longest wait "
@@ -185,41 +187,48 @@ def stream_kept_running(ctx_label: str, video: sr.VideoReceiver, audio: sr.Audio
 def case_streams(api: UltimateApi, address: str, standard: str, max_loss: float) -> None:
     lines = ws.lines_of(standard)
     ws.load_fixture(api, ws.MODE_BARS)
-    with check(f"{standard}: {CLIENTS} clients take screenshots during Wi-Fi audio and video"), \
-            ws.Run(api, address) as run:
-        video = run.video()
-        audio = run.audio()
-        ws.wait_until(lambda: video.snapshot().frames_complete >= 3, 5.0, "Wi-Fi frames")
-        clients, started, ended = burst(api)
-        reference = video.frames()[-1]
-        expect_picture(lines, reference.indices, reference.height, "the streamed frame")
-        for client in clients:
-            for raw, _, body in client.results:
-                expect(decode(body, raw, lines) == reference.indices,
-                       f"{client.name}: a {'raw' if raw else 'PNG'} screenshot differs from the "
-                       f"streamed frame of a static picture")
-        latencies = [seconds for client in clients for _, seconds, _ in client.results]
-        detail(f"{len(latencies)} screenshots, {statistics.median(latencies) * 1000:.0f} ms median, "
-               f"{max(latencies) * 1000:.0f} ms longest, {ended - started:.1f}s in all")
-        stream_kept_running("bars", video, audio, started, ended, max_loss)
+    def bars(limit) -> None:
+        with ws.Run(api, address) as run:
+            video = run.video()
+            audio = run.audio()
+            ws.wait_until(lambda: video.snapshot().frames_complete >= 3, 5.0, "Wi-Fi frames")
+            clients, started, ended = burst(api)
+            reference = video.frames()[-1]
+            expect_picture(lines, reference.indices, reference.height, "the streamed frame")
+            for client in clients:
+                for raw, _, body in client.results:
+                    expect(decode(body, raw, lines) == reference.indices,
+                           f"{client.name}: a {'raw' if raw else 'PNG'} screenshot differs from the "
+                           f"streamed frame of a static picture")
+            latencies = [seconds for client in clients for _, seconds, _ in client.results]
+            detail(f"{len(latencies)} screenshots, {statistics.median(latencies) * 1000:.0f} ms median, "
+                   f"{max(latencies) * 1000:.0f} ms longest, {ended - started:.1f}s in all")
+            stream_kept_running("bars", video, audio, started, ended, max_loss, limit)
+
+    with check(f"{standard}: {CLIENTS} clients take screenshots during Wi-Fi audio and video"):
+        ws.repeat_once(bars)
+
+    def flip(limit) -> None:
+        with ws.Run(api, address) as run:
+            log = ws.FrameLog()
+            video = run.video()
+            video.on_frame = log
+            audio = run.audio()
+            ws.wait_until(lambda: video.snapshot().frames_complete >= 3, 5.0, "Wi-Fi frames")
+            clients, started, ended = burst(api)
+            flips = [_flip_or_none(frame) for frame in log.decoded()]
+            seen = set()
+            for client in clients:
+                for raw, _, body in client.results:
+                    seen.add(ws.flip_colour(decode(body, raw, lines)))
+            expect(None not in flips, "a streamed frame was torn")
+            expect(seen <= set(ws.FLIP_COLOURS), f"screenshot colours {seen}")
+            detail(f"screenshot colours seen {sorted(seen)}, {len(flips)} streamed frames all one colour")
+            stream_kept_running("flip", video, audio, started, ended, max_loss, limit)
+
     ws.load_fixture(api, ws.MODE_FLIP)
-    with check(f"{standard}: screenshots of a picture that changes every frame are never torn"), \
-            ws.Run(api, address) as run:
-        log = ws.FrameLog()
-        video = run.video()
-        video.on_frame = log
-        audio = run.audio()
-        ws.wait_until(lambda: video.snapshot().frames_complete >= 3, 5.0, "Wi-Fi frames")
-        clients, started, ended = burst(api)
-        flips = [_flip_or_none(frame) for frame in log.decoded()]
-        seen = set()
-        for client in clients:
-            for raw, _, body in client.results:
-                seen.add(ws.flip_colour(decode(body, raw, lines)))
-        expect(None not in flips, "a streamed frame was torn")
-        expect(seen <= set(ws.FLIP_COLOURS), f"screenshot colours {seen}")
-        detail(f"screenshot colours seen {sorted(seen)}, {len(flips)} streamed frames all one colour")
-        stream_kept_running("flip", video, audio, started, ended, max_loss)
+    with check(f"{standard}: screenshots of a picture that changes every frame are never torn"):
+        ws.repeat_once(flip)
 
 
 def _flip_or_none(frame: sr.Frame) -> int | None:

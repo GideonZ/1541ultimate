@@ -142,19 +142,19 @@ def flip_round(rig: sb.Rig, clients: int, each: int, totals: dict) -> None:
         rig.bench.sleep(0.05)
 
 
-def stream_rates(rig: sb.Rig, start: float, end: float) -> dict[str, float]:
+def stream_rates(rig: sb.Rig, start: float, end: float, limit) -> dict[str, float]:
     """The picture rate of each video stream between two moments; raise when a stream stood still."""
     rates = {}
     for running in rig.model.values():
         times = [t for t, d in rig.sink_of(running).since(start)
                  if t <= end and not sb.sr.is_palette_datagram(d) and (running.stream != sb.VIDEO or d[5] >> 7)]
-        limit = MAX_FRAME_GAP_S if running.stream == sb.VIDEO else MAX_SOUND_GAP_S
+        longest = MAX_FRAME_GAP_S if running.stream == sb.VIDEO else MAX_SOUND_GAP_S
         name = sb.NAMES[running.key]
         gap = max((b - a for a, b in pairwise([start, *times, end])), default=end - start)
-        sb.expect(gap <= limit, f"{name} stood still for {gap:.2f}s")
+        limit(gap <= longest, f"{name} stood still for {gap:.2f}s")
         if running.stream == sb.VIDEO and end - start >= 1.0:
             rates[name] = len(times) / (end - start)
-            sb.expect(rates[name] >= MIN_FPS, f"{name}: {rates[name]:.1f} pictures a second during the load")
+            limit(rates[name] >= MIN_FPS, f"{name}: {rates[name]:.1f} pictures a second during the load")
     return rates
 
 
@@ -166,20 +166,29 @@ def load(rig: sb.Rig, keys: tuple, clients: tuple, each: int, flip: bool, totals
     rig.check(mark, touched=keys, shot=False)
     baseline: dict[str, float] = {}
     if keys and not totals["rates before"] and any(stream == sb.VIDEO for stream, _ in keys):
-        mark = rig.mark()
-        rig.bench.sleep(1.0)        # the picture rate without a load, once a run
-        baseline = stream_rates(rig, mark, rig.bench.now())
+        def without_load(limit) -> None:
+            mark = rig.mark()
+            rig.bench.sleep(1.0)        # the picture rate without a load, once a run
+            baseline.update(stream_rates(rig, mark, rig.bench.now(), limit))
+
+        ws.repeat_once(without_load)
         totals["rates before"] = len(baseline)
     figures = []
     for count in clients:
-        start = rig.bench.now()
-        # One client takes twice as many, so that an answer that is refused now and then is seen.
-        results = bars_round(rig, count, each * 2 if count == 1 else each, totals)
-        end = rig.bench.now()
-        times = [seconds for _, seconds, *_ in results]
-        figures.append({"clients": count, "requests": len(results), "per_second": round(len(results) / (end - start), 2),
+        row: dict = {}
+
+        def round_of(limit, count=count, row=row) -> None:
+            start = rig.bench.now()
+            # One client takes twice as many, so that an answer that is refused now and then is seen.
+            results = bars_round(rig, count, each * 2 if count == 1 else each, totals)
+            end = rig.bench.now()
+            times = [seconds for _, seconds, *_ in results]
+            row.update({"clients": count, "requests": len(results), "per_second": round(len(results) / (end - start), 2),
                         "median_s": round(statistics.median(times), 3), "p99_s": round(wl.percentile(times, 0.99), 3),
-                        "fps_before": baseline, "fps_during": stream_rates(rig, start, end)})
+                        "fps_before": baseline, "fps_during": stream_rates(rig, start, end, limit)})
+
+        ws.repeat_once(round_of)
+        figures.append(row)
         asked = rig.bench.now()
         rig.bench.version_answers()
         sb.expect(rig.bench.now() - asked <= REST_AFTER_S, "REST is slow right after the load")

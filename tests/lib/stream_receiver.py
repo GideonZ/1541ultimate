@@ -539,6 +539,11 @@ class VideoStats:
     first_complete_frame: int | None = None   # frame number, unwrapped
     last_complete_frame: int | None = None
     max_frame_gap_s: float = 0.0   # longest time between two complete frames
+    # Sums over the complete frames of arrival time, frame number, time squared and time times number.
+    sum_time: float = 0.0
+    sum_frame: float = 0.0
+    sum_time_time: float = 0.0
+    sum_time_frame: float = 0.0
     palette_packets: int = 0
     palette_generations: list[int] = field(default_factory=list)
     encodings: Counter = field(default_factory=Counter)
@@ -556,13 +561,13 @@ class VideoStats:
 
     @property
     def vic_rate(self) -> float:
-        """VIC frames a second that went by, from the frame numbers and the arrival
-        times: 50 or 60 whatever number of frames the stream carried."""
-        if (self.frames_complete < 2 or self.last_complete_time == self.first_complete_time
-                or self.first_complete_frame is None):
+        """VIC frames a second that the frame numbers count: 50 or 60 whatever number of frames the stream
+        carried. It is the slope of number over arrival time through all complete frames, so that a few
+        packets the radio held back hardly move it."""
+        spread = self.frames_complete * self.sum_time_time - self.sum_time ** 2
+        if self.frames_complete < 2 or spread <= 0:
             return 0.0
-        return ((self.last_complete_frame - self.first_complete_frame)
-                / (self.last_complete_time - self.first_complete_time))
+        return (self.frames_complete * self.sum_time_frame - self.sum_time * self.sum_frame) / spread
 
     @property
     def vic_share(self) -> float:
@@ -768,6 +773,12 @@ class VideoReceiver:
             stats.first_complete_frame = frame.index
         stats.last_complete_time = now
         stats.last_complete_frame = frame.index
+        time_s = now - stats.first_complete_time
+        number = frame.index - stats.first_complete_frame
+        stats.sum_time += time_s
+        stats.sum_frame += number
+        stats.sum_time_time += time_s * time_s
+        stats.sum_time_frame += time_s * number
         if self._last_complete_at is not None:
             gap = now - self._last_complete_at
             stats.max_frame_gap_s = max(stats.max_frame_gap_s, gap)

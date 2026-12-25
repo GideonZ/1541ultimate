@@ -32,6 +32,7 @@ import screenshot_hammer_test as hammer  # noqa: E402
 import stream_bench as sb  # noqa: E402
 import stream_menu_rest_test as menu  # noqa: E402
 import stream_start_options_test as options  # noqa: E402
+import wifi_stream as ws  # noqa: E402
 from report import suite_fail, suite_ok, suite_skip  # noqa: E402
 
 SUITE = "stream_core_test"
@@ -61,9 +62,12 @@ def screenshots(rig: sb.Rig, level: sb.Level) -> None:
     mark = rig.mark()
     for key in keys if rig.wifi else ():
         rig.start(*key)
-    start = rig.mark()
-    hammer.bars_round(rig, 4, 3, totals)
-    hammer.stream_rates(rig, start, rig.bench.now())
+    def load(limit) -> None:
+        start = rig.mark()
+        hammer.bars_round(rig, 4, 3, totals)
+        hammer.stream_rates(rig, start, rig.bench.now(), limit)
+
+    ws.repeat_once(load)
     rig.check(mark, keys if rig.wifi else (), shot=False)
     rig.stop_all()
 

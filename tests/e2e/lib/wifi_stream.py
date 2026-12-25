@@ -34,7 +34,7 @@ import screenshot_decode as shot
 import stream_receiver as sr
 import uci as uci_lib
 from api import UltimateApi
-from report import Failure, teardown_step
+from report import Failure, detail, teardown_step
 
 AV_DIRECTORY = Path(__file__).resolve().parent.parent / "av"
 FIXTURE_SOURCE = AV_DIRECTORY / "wifi_fixture.asm"
@@ -84,6 +84,20 @@ class Unsupported(Exception):
 def expect(condition: object, message: str) -> None:
     if not condition:
         raise Failure(message)
+
+
+def repeat_once(measure: Callable[[Callable[[object, str], None]], None]) -> None:
+    """`measure(limit)` takes a measurement and judges it. A limit that a pause of the radio can break goes
+    through `limit`, a wrong sample or picture raises at once. When a limit fails, the measurement is taken
+    once more, and the check fails when a limit fails again."""
+    for last in (False, True):
+        broken: list[str] = []
+        measure(lambda condition, message, broken=broken: None if condition else broken.append(message))
+        if not broken:
+            return
+        if last:
+            raise Failure("; ".join(broken))
+        detail(f"measured once more after: {'; '.join(broken)}")
 
 
 # --------------------------------------------------------- stops and restores --

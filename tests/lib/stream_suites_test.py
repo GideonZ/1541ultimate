@@ -249,6 +249,66 @@ def case_failed_stop() -> None:
                f"a failed stop: exit code {code}, {verdict}")
 
 
+def case_repeat_once() -> None:
+    """A limit is judged twice; a wrong sample or picture at once."""
+    for results, passes in (((True,), True), ((False, True), True), ((False, False), False)):
+        left = iter(results)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                menu.ws.repeat_once(lambda limit, left=left: limit(next(left), "a pause"))
+        except Failure:
+            expect(not passes, f"limits {results} failed")
+        else:
+            expect(passes and next(left, None) is None, f"limits {results}: passed, or not measured enough")
+    taken: list = []
+
+    def wrong(_limit) -> None:
+        taken.append(1)
+        raise Failure("a wrong sample")
+
+    with contextlib.suppress(Failure):
+        menu.ws.repeat_once(wrong)
+    expect(len(taken) == 1, f"a wrong sample was measured {len(taken)} times")
+
+
+def video_stats(frames: int, missing: int = 0, uncounted: int = 0) -> sr.VideoStats:
+    """A flat picture, one packet a frame. `uncounted`: every so many frames the device leaves one out
+    and does not count it."""
+    receiver = sr.VideoReceiver()
+    at = 0
+    for number in range(frames):
+        at += 2 if uncounted and number % uncounted == 0 else 1
+        receiver._complete(sr.Frame(number, at / 50, index=number, height=272), at / 50)
+    stats = receiver.snapshot()
+    stats.sequence.received, stats.sequence.missing = frames - missing, missing
+    stats.unexplained_missing = missing
+    return stats
+
+
+def case_small_faults() -> None:
+    context = streams.Context(None, "192.0.2.1", 0.005, 0.25, "PAL")
+    for uncounted, fine in ((0, True), (50, False)):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                streams.every_vic_frame(video_stats(250, uncounted=uncounted), "flip")
+        except Failure:
+            expect(not fine, "a picture of every frame fails")
+        else:
+            expect(fine, "one frame in 50 left out uncounted passes")
+    streams.RUN_LOSS.clear()
+    with contextlib.redirect_stdout(io.StringIO()):
+        for _ in range(3):      # each check is within the floor
+            streams.loss_within_limits(context, video_stats(250, missing=2), "flip")
+    try:
+        streams.loss_over_the_run(context.max_loss)
+    except Failure:
+        pass
+    else:
+        raise Failure("one packet in 125 passes over three checks")
+    finally:
+        streams.RUN_LOSS.clear()
+
+
 CASES = (
     ("stream-routing chooses the Ethernet entries by their labels", case_routing_menu),
     ("the menu suite presses one key in the destination box and none to stop", case_menu_keys),
@@ -256,6 +316,8 @@ CASES = (
     ("a frame with lines missing needs a lost packet as its reason", case_partial_frames),
     ("the System Mode is read as it is", case_system_mode),
     ("a failed stop fails the suite and stops nothing less", case_failed_stop),
+    ("a limit a radio pause can break is judged twice, a wrong sample once", case_repeat_once),
+    ("a frame left out uncounted and a small steady loss are found", case_small_faults),
 )
 
 
