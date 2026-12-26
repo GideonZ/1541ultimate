@@ -24,6 +24,10 @@ Coverage includes all three JSON callers and the binary download/cache path:
 - A complete retry returns the exact bytes; a subsequent cache hit needs no new
   HTTP request. Complete empty and chunked downloads remain usable.
 
+A server that accepts and stays silent, stalls mid-body, or does not answer the
+connect must be given up on after `HTTP_REQUEST_TIMEOUT_MS` (two seconds in this
+build); a slow reply that keeps moving must still be accepted.
+
 The browser reload case compiles the production Assembly64 wrapper and calls
 child invalidation through the browser's base type. A fixture supplies disk
 children and verifies that opening the refreshed listing reads the current
