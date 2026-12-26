@@ -626,6 +626,18 @@
         <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/trng.vhd" type="VHDL" type_short="VHDL">
             <Options/>
         </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/core_debug.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/debug_module.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/io/jtag/vhdl_source/jtag_dtm.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
+        <Source name="../../../fpga/io/jtag/vhdl_source/jtag_tap_lattice.vhd" type="VHDL" type_short="VHDL">
+            <Options/>
+        </Source>
         <Source name="../../../fpga/cpu_unit/rvlite/vhdl_source/rvlite_wrapper.vhd" type="VHDL" type_short="VHDL">
             <Options/>
         </Source>

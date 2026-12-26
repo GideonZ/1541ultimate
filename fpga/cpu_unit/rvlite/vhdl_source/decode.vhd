@@ -8,7 +8,8 @@ use work.core_pkg.all;
 entity decode is
 generic (
     g_mult      : boolean := true;
-    g_trng      : boolean := false
+    g_trng      : boolean := false;
+    g_fence_i   : boolean := false
 );
 port
 (
@@ -20,6 +21,7 @@ port
     irq_i       : in  std_logic := '0';
     rdy_i       : in  std_logic;
     rdy_o       : out std_logic;
+    busy        : out std_logic; -- holds an instruction, possibly waiting for a hazard
     reset       : in  std_logic;
     clock       : in  std_logic
 );
@@ -40,7 +42,8 @@ begin
     i_decode_comb: entity work.decode_comb
     generic map (
         g_mult          => g_mult,
-        g_trng          => g_trng
+        g_trng          => g_trng,
+        g_fence_i       => g_fence_i
     )
     port map (
         interrupt       => irq_i,
@@ -95,5 +98,6 @@ begin
     -- -> decoded_o.valid = 1 is equal to decoded_r.valid and not hazard
     rdy_o_i <= not decoded_r.valid or (rdy_i and decoded_r.valid and not hazard);
     rdy_o   <= rdy_o_i;
+    busy    <= decoded_r.valid;
 
 end architecture;

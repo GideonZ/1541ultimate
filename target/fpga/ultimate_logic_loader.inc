@@ -171,6 +171,8 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/field_engine.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/trng_rings.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/trng.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/core_debug.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/debug_module.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/fetch.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode_comb.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode.vhd \

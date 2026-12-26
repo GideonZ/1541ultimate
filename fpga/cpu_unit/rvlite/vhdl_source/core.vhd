@@ -21,6 +21,8 @@ generic (
     g_forwarding: boolean := false;
     g_trng      : boolean := false; -- 'seed' CSR (Zkr)
     g_trng_raw  : boolean := false; -- raw samples of the TRNG in CSR 0x7C0, for tests only
+    g_debug     : boolean := false; -- debug mode, triggers and FENCE.I; see core_debug
+    g_triggers  : positive := 2;    -- number of hardware breakpoints / watchpoints
     g_start_addr: std_logic_vector(31 downto 0) := X"00000000";
     g_version   : std_logic_vector(31 downto 0) := X"475A0001"
 );
@@ -28,6 +30,9 @@ port (
     clock       : in  std_logic;
     reset       : in  std_logic;
     irq         : in  std_logic;
+    dbg_i       : in  t_debug_req := c_debug_req_init;
+    dbg_o       : out t_debug_resp;
+    fence_i     : out std_logic; -- pulse: clear the instruction cache
     imem_req    : out t_imem_req;
     imem_resp   : in  t_imem_resp;
     dmem_req    : out t_dmem_req;
@@ -55,10 +60,28 @@ architecture structural of core is
     signal hazard_rs1wb : std_logic;
     signal hazard_rs2wb : std_logic;
     signal hazard       : std_logic;
+    signal hazard_data  : std_logic;
     signal reg_rd_d     : std_logic_vector(4 downto 0);
     signal reg_write_d  : std_logic;
     signal gprf_exec    : t_gprf_resp;
     signal wb_fwd       : std_logic_vector(31 downto 0);
+
+    signal dec_i        : t_fetch_out;
+    signal dec_busy     : std_logic;
+    signal dec_irq      : std_logic;
+    signal fetch_ready  : std_logic;
+    signal dmem_req_i   : t_dmem_req;
+    signal csr_req_i    : t_csr_req;
+    signal csr_resp_i   : t_csr_resp;
+    signal dbg_mode     : std_logic;
+    signal dbg_no_irq   : std_logic;
+    signal dbg_no_trap  : std_logic;
+    signal dbg_no_jump  : std_logic;
+    signal dbg_take     : std_logic;
+    signal dbg_hold     : std_logic;
+    signal dbg_dpc      : std_logic_vector(31 downto 0);
+    signal dbg_rdata    : std_logic_vector(31 downto 0);
+    signal dbg_wdata    : std_logic_vector(31 downto 0);
 begin
     fetch_i.branch <= exec_o.do_jump;
     fetch_i.branch_target <= exec_o.target_pc;
@@ -114,7 +137,83 @@ begin
                              gprf_resp.dat_b_o;
     end generate;
 
-    hazard       <= hazard_rs1ex or hazard_rs2ex or hazard_rs1wb or hazard_rs2wb;
+    hazard_data  <= hazard_rs1ex or hazard_rs2ex or hazard_rs1wb or hazard_rs2wb;
+    hazard       <= hazard_data or dbg_hold;
+
+    r_debug: if g_debug generate
+        i_debug: entity work.core_debug
+        generic map (
+            g_triggers  => g_triggers
+        )
+        port map (
+            clock       => clock,
+            reset       => reset,
+            dbg_i       => dbg_i,
+            dbg_o       => dbg_o,
+            fetch_i     => fetch_o,
+            dec_ready   => dec_ready,
+            dec_busy    => dec_busy,
+            hazard      => hazard_data,
+            flush       => exec_o.do_jump,
+            exec_i      => decode_o,
+            mem_address => dmem_req_i.adr_o,
+            exec_ready  => wb_ready,
+            wb_busy     => exec_o.valid,
+            debug_mode  => dbg_mode,
+            no_irq      => dbg_no_irq,
+            no_trap     => dbg_no_trap,
+            no_jump     => dbg_no_jump,
+            take_o      => dbg_take,
+            hold_o      => dbg_hold,
+            dpc_o       => dbg_dpc,
+            csr_i       => csr_req,
+            csr_wdata   => dbg_wdata,
+            csr_rdata   => dbg_rdata
+        );
+
+        -- In debug mode, the fetch unit stands still, and instructions come from the debug module.
+        fetch_ready <= dec_ready and not dbg_mode;
+        dec_irq     <= csr_resp.irq and not dbg_no_irq;
+
+        process(fetch_o, dbg_i, dbg_mode)
+        begin
+            dec_i <= fetch_o;
+            if dbg_mode = '1' then
+                dec_i.instruction <= dbg_i.instruction;
+                dec_i.inst_valid  <= dbg_i.inst_valid;
+            end if;
+        end process;
+
+        process(csr_req, dbg_no_trap)
+        begin
+            csr_req_i <= csr_req;
+            if dbg_no_trap = '1' then
+                csr_req_i.trap.trap <= '0';
+                csr_req_i.trap.mret <= '0';
+            end if;
+        end process;
+
+        process(csr_resp, dbg_mode, dbg_dpc)
+        begin
+            csr_resp_i <= csr_resp;
+            if dbg_mode = '1' then
+                csr_resp_i.mepc <= dbg_dpc; -- MRET leaves debug mode
+            end if;
+        end process;
+    end generate;
+
+    r_no_debug: if not g_debug generate
+        fetch_ready <= dec_ready;
+        dec_irq     <= csr_resp.irq;
+        dec_i       <= fetch_o;
+        csr_req_i   <= csr_req;
+        csr_resp_i  <= csr_resp;
+        dbg_no_jump <= '0';
+        dbg_take    <= '0';
+        dbg_hold    <= '0';
+        dbg_rdata   <= (others => '0');
+        dbg_o       <= (data => (others => '0'), others => '0');
+    end generate;
 
     i_fetch: entity work.fetch
     generic map (
@@ -127,25 +226,27 @@ begin
         fetch_o => fetch_o,
         imem_o  => imem_req,
         imem_i  => imem_resp,
-        rdy_i   => dec_ready
+        rdy_i   => fetch_ready
     );
 
     i_decode: entity work.decode
     generic map (
         g_mult   => g_mult,
-        g_trng   => g_trng
+        g_trng   => g_trng,
+        g_fence_i => g_debug
     )
     port map (
         clock    => clock,
         reset    => reset,
-        decode_i => fetch_o,
+        decode_i => dec_i,
         decode_o => decode_o,
         gprf_o   => gprf_req,
-        irq_i    => csr_resp.irq,
+        irq_i    => dec_irq,
         flush    => exec_o.do_jump,
         hazard   => hazard,
         rdy_i    => ex_ready,
-        rdy_o    => dec_ready
+        rdy_o    => dec_ready,
+        busy     => dec_busy
     );
 
     i_gprf: entity work.gprf
@@ -169,13 +270,17 @@ begin
         exec_i    => decode_o,
         exec_o    => exec_o,
         gprf_i    => gprf_exec,
-        csr_resp  => csr_resp,
+        csr_resp  => csr_resp_i,
         csr_req   => csr_req,
-        dmem_o    => dmem_req,
+        dbg_take  => dbg_take,
+        dbg_no_jump => dbg_no_jump,
+        fence_i   => fence_i,
+        dmem_o    => dmem_req_i,
         flush     => exec_o.do_jump,
         rdy_i     => wb_ready,
         rdy_o     => ex_ready
       );
+    dmem_req <= dmem_req_i;
 
 
     i_csr: entity work.csr
@@ -190,8 +295,10 @@ begin
         reset => reset,
         ena_i => wb_ready,
         int_i => irq,
-        csr_i => csr_req,
-        csr_o => csr_resp
+        csr_i => csr_req_i,
+        csr_o => csr_resp,
+        dbg_rdata_i => dbg_rdata,
+        dbg_wdata_o => dbg_wdata
     );
 
     i_wb: entity work.writeback

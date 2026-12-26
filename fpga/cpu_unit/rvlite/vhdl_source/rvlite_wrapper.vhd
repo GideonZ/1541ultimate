@@ -35,6 +35,8 @@ generic (
     g_field_engine  : boolean := false; -- field_engine on the data port at 0x2xxxxxxx
     g_fe_word       : positive := 32;   -- field_engine: word width, 16 or 32
     g_fe_stride_bits: natural := 4;     -- field_engine: 2**n words per register
+    g_debug         : boolean := false; -- debug module on the dmi port, connect it to jtag_dtm
+    g_triggers      : positive := 2;    -- debug: number of hardware breakpoints / watchpoints
     g_tag_i         : std_logic_vector(7 downto 0) := X"20";
     g_tag_d         : std_logic_vector(7 downto 0) := X"21" );
 port (
@@ -53,7 +55,11 @@ port (
     -- memory controller request port, after arbitration: writes by other masters
     -- invalidate the D-cache (needed when DMA writes cacheable memory)
     snoop_req       : in    t_mem_req_32  := c_mem_req_32_init;
-    snoop_resp      : in    t_mem_resp_32 := c_mem_resp_32_init );
+    snoop_resp      : in    t_mem_resp_32 := c_mem_resp_32_init;
+
+    -- debug module interface. The debug module survives 'reset', and it can reset the CPU.
+    dmi_req         : in    t_dmi_req := c_dmi_req_init;
+    dmi_resp        : out   t_dmi_resp );
 
 end entity;
 
@@ -87,7 +93,36 @@ architecture arch of rvlite_wrapper is
     signal ibram_resp  : t_bram_resp;
     signal dbram_req   : t_bram_req;
     signal dbram_resp  : t_bram_resp;
+
+    signal cpu_reset   : std_logic; -- 'reset', or reset by the debug module
+    signal ndm_reset   : std_logic;
+    signal dbg_req     : t_debug_req;
+    signal dbg_resp    : t_debug_resp;
+    signal fence_i     : std_logic;
 begin
+    assert g_line_icache or not (g_debug and g_icache)
+        report "rvlite_wrapper: g_debug needs the line_icache, because icache cannot be flushed" severity failure;
+
+    cpu_reset <= reset or ndm_reset;
+
+    r_debug: if g_debug generate
+        i_dm: entity work.debug_module
+        port map (
+            clock      => clock,
+            dmi_req    => dmi_req,
+            dmi_resp   => dmi_resp,
+            hart_reset => cpu_reset,
+            ndmreset   => ndm_reset,
+            dbg_req    => dbg_req,
+            dbg_resp   => dbg_resp );
+    end generate;
+
+    r_no_debug: if not g_debug generate
+        ndm_reset <= '0';
+        dbg_req   <= c_debug_req_init;
+        dmi_resp  <= (ack => '0', data => (others => '0'));
+    end generate;
+
     i_core: entity work.core
     generic map (
         g_mult       => g_mult,
@@ -95,11 +130,16 @@ begin
         g_trng       => g_trng,
         g_trng_raw   => g_trng_raw,
         g_gprf_ram   => g_gprf_ram,
+        g_debug      => g_debug,
+        g_triggers   => g_triggers,
         g_start_addr => g_start_addr )
     port map (
         clock     => clock,
-        reset     => reset,
+        reset     => cpu_reset,
         irq       => irq_i,
+        dbg_i     => dbg_req,
+        dbg_o     => dbg_resp,
+        fence_i   => fence_i,
         imem_req  => cimem_o,
         imem_resp => cimem_i,
         dmem_req  => cdmem_o,
@@ -130,7 +170,7 @@ begin
                 if cdmem_o.ena_o = '1' and fe_resp.ena_i = '1' and mdmem_i.ena_i = '1' then
                     fe_last <= fe_sel;
                 end if;
-                if reset = '1' then
+                if cpu_reset = '1' then
                     fe_last <= '0';
                 end if;
             end if;
@@ -142,7 +182,7 @@ begin
             g_stride_bits => g_fe_stride_bits )
         port map (
             clock         => clock,
-            reset         => reset,
+            reset         => cpu_reset,
             req           => fe_req,
             resp          => fe_resp );
     end generate;
@@ -162,7 +202,7 @@ begin
             g_tag        => g_tag_d )
         port map (
             clock        => clock,
-            reset        => reset,
+            reset        => cpu_reset,
             cpu_req      => mdmem_o,
             cpu_resp     => mdmem_i,
             bc_req       => dmem_o,
@@ -177,7 +217,7 @@ begin
             g_own_tag    => g_tag_d )
         port map (
             clock        => clock,
-            reset        => reset,
+            reset        => cpu_reset,
             req          => snoop_req,
             resp         => snoop_resp,
             inv_valid    => inv_valid,
@@ -200,7 +240,8 @@ begin
             g_bootaddr   => g_start_addr(31 downto 16) )
         port map (
             clock        => clock,
-            reset        => reset,
+            reset        => cpu_reset,
+            flush        => fence_i,
             cpu_req      => cimem_o,
             cpu_resp     => cimem_i,
             mem_req      => imem_req,
@@ -214,7 +255,7 @@ begin
         i_cache: entity work.icache
         port map (
             clock  => clock,
-            reset  => reset,
+            reset  => cpu_reset,
     
             disable => '0',
             
@@ -245,7 +286,7 @@ begin
             g_support_io => false )
         port map (
             clock        => clock,
-            reset        => reset,
+            reset        => cpu_reset,
             dmem_req     => imem_o,
             dmem_resp    => imem_i,
             mem_req      => imem_req,
@@ -265,7 +306,7 @@ begin
         g_support_io => true )
     port map (
         clock        => clock,
-        reset        => reset,
+        reset        => cpu_reset,
         dmem_req     => dmem_o,
         dmem_resp    => dmem_i,
         mem_req      => dmem_req,
@@ -282,7 +323,7 @@ begin
         g_ports      => 3 )
     port map (
         clock        => clock,
-        reset        => reset,
+        reset        => cpu_reset,
         reqs(0)      => dmem_req,
         reqs(1)      => dfill_req,
         reqs(2)      => imem_req,
@@ -296,7 +337,7 @@ begin
         i_bootrom: entity work.bootrom
         port map (
             clock    => clock,
-            reset    => reset,
+            reset    => cpu_reset,
             ireq     => ibram_req,
             iresp    => ibram_resp,
             dreq     => dbram_req,

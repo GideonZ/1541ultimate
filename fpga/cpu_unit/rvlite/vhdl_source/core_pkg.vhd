@@ -70,6 +70,7 @@ package core_pkg is
         flow_ctrl           : t_flow_ctrl;
         flow_target         : t_flow_target;
         cause               : std_logic_vector(4 downto 0);
+        fence_i             : std_logic;
 
         imm_value           : std_logic_vector(31 downto 0);
     end record;
@@ -98,6 +99,7 @@ package core_pkg is
         flow_ctrl           => FL_NEXT,
         flow_target         => TRGT_MEM,
         cause               => "00000",
+        fence_i             => '0',
         imm_value           => X"00000000"
     );
 
@@ -199,6 +201,61 @@ package core_pkg is
         dat_i : std_logic_vector(31 downto 0);
         ena_i : std_logic;
     end record;
+
+    ----------------------------------------------------------------------------------------------
+    -- Types used for debugging (see debug_module and core_debug)
+    ----------------------------------------------------------------------------------------------
+
+    -- Debug Module Interface, in the clock domain of the CPU. 'request' and 'ack' are pulses.
+    type t_dmi_req is record
+        request     : std_logic;
+        write       : std_logic;
+        address     : std_logic_vector(6 downto 0);
+        data        : std_logic_vector(31 downto 0);
+    end record;
+
+    type t_dmi_resp is record
+        ack         : std_logic;
+        data        : std_logic_vector(31 downto 0);
+    end record;
+
+    constant c_dmi_req_init : t_dmi_req := (
+        request     => '0',
+        write       => '0',
+        address     => (others => '0'),
+        data        => (others => '0')
+    );
+
+    -- From the debug module to the core
+    type t_debug_req is record
+        halt        : std_logic; -- level: enter debug mode before the next instruction
+        reset_halt  : std_logic; -- level: enter debug mode before the first instruction after reset
+        inst_valid  : std_logic; -- execute this instruction; only in debug mode
+        instruction : std_logic_vector(31 downto 0);
+        resume      : std_logic; -- the instruction is an MRET, that leaves debug mode
+        data        : std_logic_vector(31 downto 0); -- 'data0', read by the core through a CSR
+    end record;
+
+    constant c_debug_req_init : t_debug_req := (
+        halt        => '0',
+        reset_halt  => '0',
+        inst_valid  => '0',
+        instruction => (others => '0'),
+        resume      => '0',
+        data        => (others => '0')
+    );
+
+    -- From the core to the debug module
+    type t_debug_resp is record
+        halted      : std_logic; -- in debug mode
+        inst_ready  : std_logic; -- instruction is accepted
+        busy        : std_logic; -- instructions are in the pipeline
+        exception   : std_logic; -- the last instruction caused an exception
+        data_write  : std_logic; -- write 'data0'
+        data        : std_logic_vector(31 downto 0);
+    end record;
+
+    constant c_csr_data0    : std_logic_vector(11 downto 0) := X"7B4"; -- 'data0' of the debug module
 
     ----------------------------------------------------------------------------------------------
     -- FUNCTIONS USED IN RV-LITE

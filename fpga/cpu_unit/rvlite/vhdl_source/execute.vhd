@@ -35,6 +35,9 @@ port
     dmem_o      : out t_dmem_req;
     csr_req     : out t_csr_req;
     csr_resp    : in  t_csr_resp;
+    dbg_take    : in  std_logic := '0'; -- enter debug mode, instead of executing this instruction
+    dbg_no_jump : in  std_logic := '0'; -- in debug mode, no jumps
+    fence_i     : out std_logic;
     rdy_o       : out std_logic;
     rdy_i       : in  std_logic
 );
@@ -50,6 +53,7 @@ architecture arch of execute is
     signal target_pc    : std_logic_vector(31 downto 0);
     signal do_jump      : std_logic;
     signal inst_valid   : std_logic;
+    signal debug_entry  : std_logic;
 begin
     with exec_i.alu_src_b select alu_data_2 <=
         gprf_i.dat_b_o   when ALU_SRC_REGB,
@@ -91,8 +95,12 @@ begin
         csr_resp.mtvec when TRGT_TRAP,
         X"00000000"    when others;
 
-    inst_valid <= exec_i.valid and not flush;
-    
+    inst_valid  <= exec_i.valid and not flush and not dbg_take;
+    -- Flushes the pipeline, like a jump. The fetch unit is stopped in debug mode, so the target does not matter.
+    debug_entry <= exec_i.valid and not flush and dbg_take;
+
+    fence_i     <= exec_i.fence_i and inst_valid and rdy_i;
+
     -- Port to CSR
     csr_req.address <= exec_i.imm_value(11 downto 0);
     csr_req.wdata   <= gprf_i.dat_a_o when exec_i.csr_sel = CSR_REG else sign_extend(exec_i.reg_rs1, exec_i.reg_rs1(4), 32);
@@ -112,7 +120,7 @@ begin
     dmem_o.ena_o <= (exec_i.mem_write or exec_i.mem_read) and inst_valid; 
 
     -- Work done here
-    exec_c.do_jump           <= do_jump and inst_valid;
+    exec_c.do_jump           <= ((do_jump and inst_valid) or debug_entry) and not dbg_no_jump;
     exec_c.target_pc         <= target_pc;
     -- Pass throughs
     exec_c.program_counter   <= exec_i.program_counter;

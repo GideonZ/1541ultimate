@@ -25,6 +25,7 @@ entity decode_comb is
 generic (
     g_mult          : boolean := true;
     g_trng          : boolean := false;
+    g_fence_i       : boolean := false;
     g_trap_illegal  : boolean := true
 );
 port (
@@ -61,6 +62,7 @@ begin
             decoded.mem_write   <= '0';
             decoded.flow_ctrl   <= FL_JUMP;
             decoded.flow_target <= TRGT_TRAP;
+            decoded.fence_i     <= '0';
             decoded.cause       <= "00010";
         end procedure;
 
@@ -72,6 +74,7 @@ begin
             decoded.mem_write   <= '0';
             decoded.flow_ctrl   <= FL_JUMP;
             decoded.flow_target <= TRGT_TRAP;
+            decoded.fence_i     <= '0';
             decoded.cause       <= "11011";
         end procedure;
 
@@ -111,7 +114,12 @@ begin
             -- mem address is always rs1 + imm
 
         when  3 => -- FENCE
-            null;
+            -- FENCE.I jumps to the next instruction, to fetch it again. See also the immediate below.
+            if g_fence_i and inst_func3 = "001" then
+                decoded.fence_i     <= '1';
+                decoded.flow_ctrl   <= FL_JUMP;
+                decoded.flow_target <= TRGT_REL;
+            end if;
 
         when  4 => -- ALU_IMM
             inst_type <= Itype;
@@ -287,6 +295,9 @@ begin
 
         decoded.instruction_type <= inst_type;
         decoded.imm_value        <= imm_value;
+        if g_fence_i and opcode_idx = 3 then
+            decoded.imm_value    <= X"00000004";
+        end if;
     end process;
 
     p_imm: process(inst_type, instruction)

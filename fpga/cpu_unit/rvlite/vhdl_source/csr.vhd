@@ -17,6 +17,8 @@ port
     int_i       : in  std_logic;
     csr_i       : in  t_csr_req;
     csr_o       : out t_csr_resp;
+    dbg_rdata_i : in  std_logic_vector(31 downto 0) := X"00000000"; -- CSRs in core_debug
+    dbg_wdata_o : out std_logic_vector(31 downto 0);
     ena_i       : in  std_logic;
     reset       : in  std_logic;
     clock       : in  std_logic
@@ -79,7 +81,7 @@ begin
         --          when c_mtval,    -- mtval
         mip         when c_mip,      -- mip
         trng_raw    when c_trng_raw, -- raw samples of the TRNG (custom; reading has a side effect)
-        X"00000000" when others;
+        dbg_rdata_i when others;
 
     with csr_i.oper select wdata <=
         csr_i.wdata when CSR_WRITE,
@@ -87,6 +89,7 @@ begin
         rdata and not csr_i.wdata when CSR_CLR,
         rdata when others;
 
+    dbg_wdata_o <= wdata;
     csr_o.rdata <= rdata;
     csr_o.mtvec <= mtvec;
     csr_o.mepc  <= mepc;

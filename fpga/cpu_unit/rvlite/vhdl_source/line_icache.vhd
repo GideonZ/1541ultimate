@@ -49,6 +49,10 @@ port (
 
     disable     : in  std_logic := '0';
 
+    -- Pulse: clear all tags. The reply to a request that was accepted before is undefined;
+    -- the CPU drops it, because FENCE.I is also a jump.
+    flush       : in  std_logic := '0';
+
     cpu_req     : in  t_imem_req;
     cpu_resp    : out t_imem_resp;
 
@@ -80,6 +84,7 @@ architecture arch of line_icache is
 
     type t_state is (sweep, idle, fill, boot);
     signal state        : t_state;
+    signal st_done      : t_state;   -- state after an access to memory or the boot ROM
     signal outsel_reg   : std_logic; -- 1: output from r_data, 0: from data RAM
 
     signal r_adr        : std_logic_vector(31 downto 0); -- last accepted request
@@ -90,6 +95,7 @@ architecture arch of line_icache is
     signal r_rcnt       : unsigned(c_beats_bits-1 downto 0); -- next beat to request
     signal r_dcnt       : unsigned(c_beats_bits-1 downto 0); -- next beat to receive
     signal r_sweep      : unsigned(c_index_bits-1 downto 0);
+    signal r_flush      : std_logic; -- flush when the fill completes
 
     signal crit_beat    : unsigned(c_beats_bits-1 downto 0);
     signal cacheable    : std_logic;
@@ -223,6 +229,8 @@ begin
     bram_req.address <= unsigned(r_adr(bram_req.address'range));
     bram_req.data    <= (others => '0');
 
+    st_done <= sweep when flush = '1' or r_flush = '1' else idle; -- r_sweep is zero after a sweep
+
     process(clock)
     begin
         if rising_edge(clock) then
@@ -269,7 +277,7 @@ begin
                         r_data <= rword;
                     end if;
                     if r_fill = '0' or r_dcnt = c_last_beat then
-                        state      <= idle;
+                        state      <= st_done;
                         r_pend     <= '0';
                         outsel_reg <= '1';
                     end if;
@@ -278,13 +286,28 @@ begin
 
             when boot =>
                 r_data     <= bram_resp.data;
-                state      <= idle;
+                state      <= st_done;
                 r_pend     <= '0';
                 outsel_reg <= '1';
 
             end case;
 
+            -- A flush starts at once, or directly after the current access to memory or the boot
+            -- ROM: no request may be accepted in between, because its lookup would see old tags.
+            if flush = '1' then
+                if state = idle or state = sweep then
+                    state   <= sweep;
+                    r_sweep <= (others => '0');
+                    r_req   <= '0';
+                else
+                    r_flush <= '1';
+                end if;
+            elsif state = sweep then
+                r_flush <= '0';
+            end if;
+
             if reset = '1' then
+                r_flush    <= '0';
                 state      <= sweep;
                 r_sweep    <= (others => '0');
                 r_pend     <= '0';

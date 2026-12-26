@@ -10,6 +10,9 @@ library ieee;
     use ieee.numeric_std.all;
     use work.io_bus_pkg.all;
     use work.mem_bus_pkg.all;
+    use work.core_pkg.t_dmi_req;
+    use work.core_pkg.c_dmi_req_init;
+    use work.core_pkg.t_dmi_resp;
     use work.my_math_pkg.all;
     use work.audio_type_pkg.all;
         
@@ -20,7 +23,8 @@ entity u2p_riscv_lattice is
 generic (
     g_sampler        : boolean := true;
     g_sid            : boolean := true;
-    g_dual_drive     : boolean := true );
+    g_dual_drive     : boolean := true;
+    g_debug          : boolean := false ); -- JTAG debug port; leaves the FPGA 98% full, see doc/rvlite_debug.md
 port (
     -- (Optional) Oscillator
     CLOCK_50         : in    std_logic := '0';
@@ -214,6 +218,8 @@ architecture rtl of u2p_riscv_lattice is
     attribute syn_keep : boolean;
     attribute syn_keep of sys_clock : signal is true;
     signal sys_reset    : std_logic := '1';
+    signal dmi_req      : t_dmi_req := c_dmi_req_init;
+    signal dmi_resp     : t_dmi_resp;
     signal clock_24     : std_logic;
     signal audio_clock  : std_logic;
     signal audio_reset  : std_logic;
@@ -406,6 +412,7 @@ begin
         g_forwarding     => true,
         g_field_engine   => true,
         g_trng           => true,
+        g_debug          => g_debug,
         g_fe_word        => 16,
         g_fe_stride_bits => 5
     )
@@ -419,8 +426,19 @@ begin
         mem_req     => cpu_mem_req,
         mem_resp    => cpu_mem_resp,
         snoop_req   => mem_req,
-        snoop_resp  => mem_resp
+        snoop_resp  => mem_resp,
+        dmi_req     => dmi_req,
+        dmi_resp    => dmi_resp
     );
+
+    r_debug: if g_debug generate
+        i_jtag_debug: entity work.jtag_tap_lattice
+        port map (
+            clock       => sys_clock,
+            dmi_req     => dmi_req,
+            dmi_resp    => dmi_resp
+        );
+    end generate;
 
     i_u2p_io_split: entity work.io_bus_splitter
     generic map (
