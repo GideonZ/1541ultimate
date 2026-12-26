@@ -17,6 +17,9 @@ struct pbuf;
 /* LWIP_HOOK_IP4_INPUT, see lwipopts.h. Implemented in io/network/network_interface.cc. */
 int ultimate_ip4_input(struct pbuf *p, struct netif *inp);
 
+/* LWIP_HOOK_TCP_ISN, see lwipopts.h. Implemented in io/network/network_interface.cc. */
+u32_t ultimate_tcp_isn(void);
+
 #ifdef __cplusplus
 }
 #endif

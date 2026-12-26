@@ -465,7 +465,7 @@ fw-tcp-opts:
 	@test $$(wc -l < $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h) -eq $(words $(TCP_OPTS)) || { echo "tcp-backlog: one of $(TCP_OPTS) is missing from lwipopts.h"; exit 1; }
 	@grep -q '^#define TCP_LISTEN_BACKLOG[[:space:]]*1' $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h || { echo "tcp-backlog: lwipopts.h does not turn TCP_LISTEN_BACKLOG on"; exit 1; }
 	cp $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h $(OUTPUT_DIR)/tcp-nohook/fw_tcp_opts.h
-	tr -d '\r' < $(FW_CONFIG)/lwipopts.h | grep -E '^#define LWIP_HOOK_(FILENAME|IP4_INPUT)' >> $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h
+	tr -d '\r' < $(FW_CONFIG)/lwipopts.h | grep -E '^#define LWIP_HOOK_(FILENAME|IP4_INPUT|TCP_ISN)' >> $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h
 	sed 's/^#define TCP_LISTEN_BACKLOG.*/#define TCP_LISTEN_BACKLOG 0/' $(OUTPUT_DIR)/tcp-on/fw_tcp_opts.h > $(OUTPUT_DIR)/tcp-off/fw_tcp_opts.h
 
 tcp-backlog: fw-tcp-opts

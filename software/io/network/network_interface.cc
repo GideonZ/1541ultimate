@@ -561,6 +561,11 @@ extern "C" int ultimate_ip4_input(struct pbuf *p, struct netif *inp)
     return 0; // lwIP handles the packet
 }
 
+extern "C" u32_t ultimate_tcp_isn(void)
+{
+    return tcp_first_sequence();
+}
+
 bool NetworkInterface :: bindSocket(int socket)
 {
     struct ifreq request;

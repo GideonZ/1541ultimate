@@ -369,6 +369,7 @@
  * See io/network/tcp_port_reuse.h.
  */
 #define LWIP_HOOK_IP4_INPUT(p, inp)     ultimate_ip4_input(p, inp)
+#define LWIP_HOOK_TCP_ISN(local_ip, local_port, remote_ip, remote_port) ultimate_tcp_isn()
 
 /**
  * IP_OPTIONS_ALLOWED: Defines the behavior for IP options.
