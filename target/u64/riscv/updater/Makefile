@@ -12,7 +12,12 @@ include ../../../common/environment.mk
 
 FPGA_PATH ?= ../../../../external
 
-PRJ      =  update
+PRJ      ?= update
+
+# What this updater writes: the FPGA image and the application that belongs to it.
+# The updaters that change the processor (../reverter) set these to those of the other one.
+FPGA_SOF ?= u64_riscv.sof
+APP_PATH ?= ../ultimate
 FINAL    =  $(RESULT)/$(PRJ).app $(RESULT)/$(PRJ).elf
 
 SRCS_C   =	itu.c \
@@ -104,7 +109,7 @@ VPATH +=	$(PATH_SW)/wifi/raw_u64/build/bootloader
 VPATH +=	$(PATH_SW)/wifi/raw_u64/build/partition_table
 VPATH +=	$(PATH_SW)/wifi/raw_u64/build
 VPATH +=    $(FPGA_PATH)
-VPATH +=    ../ultimate/result
+VPATH +=    $(APP_PATH)/result
 
 SRCS_ASM = update_binaries_u64.s
 
@@ -124,16 +129,16 @@ SRCS_NANO = nano_minimal.nan
 
 PATH_INC =  $(addprefix -I, $(VPATH))
 OPTIONS  = -march=$(MARCH) -mabi=$(MABI) -ffunction-sections -fdata-sections -nostartfiles -mno-div
-OPTIONS += -gdwarf-2 -Os -DRISCV -DU64=1 -DOS -DSAFEMODE=1 -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=66666667 -Wno-write-strings -DRECOVERYAPP=1
+OPTIONS += -gdwarf-2 -Os -DRISCV -DU64=1 -DOS -DSAFEMODE=1 -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=66666667 -Wno-write-strings -DRECOVERYAPP=1 $(UPDATE_DEFINES)
 COPTIONS = $(OPTIONS) -std=gnu99
 CPPOPT   = $(OPTIONS) -std=gnu++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fpermissive
-LINK 	 = linker.x
+LINK 	 = ../updater/linker.x
 LFLAGS   = --gc-sections
 LINKMETHOD = ld
 
 include ../../../common/rules.mk
 
-$(OUTPUT)/u64.pof: u64_riscv.sof u64.cof
+$(OUTPUT)/u64.pof: $(FPGA_SOF) u64.cof
 	quartus_cpf -c u64.cof
 	
 u64.swp: $(OUTPUT)/u64.pof
@@ -143,14 +148,14 @@ u64.chk: u64.swp
 	@echo Calculating checksum of $< binary to $(@F)..
 	@$(CHECKSUM) $(OUTPUT)/$(<F) $(OUTPUT)/$(@F)
 
-ultimate.chk: ../ultimate/result/ultimate.app
+ultimate.chk: $(APP_PATH)/result/ultimate.app
 	@echo Calculating checksum of $< binary to $(@F)..
 	@$(CHECKSUM) $< $(OUTPUT)/$(@F)
 
-update_binaries_u64.o: u64.swp ../ultimate/result/ultimate.app
+update_binaries_u64.o: u64.swp $(APP_PATH)/result/ultimate.app
 
-../ultimate/result/ultimate.app::
-	+$(MAKE) -C ../ultimate
+$(APP_PATH)/result/ultimate.app::
+	+$(MAKE) -C $(APP_PATH)
 
 update_u64.o: update_u64.cc $(INCLUDES) $(CHK_BIN) ultimate.chk u64.chk
 	@echo "Compiling $(notdir $<)"

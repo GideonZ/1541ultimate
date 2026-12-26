@@ -12,6 +12,17 @@
 #include "usb_base.h"
 #include "rpc_dispatch.h"
 
+#if UPDATE_TO_RISCV // runs on the Nios II
+#define UPDATE_TITLE    "** Ultimate 64: Nios II to RiscV **"
+#define UPDATE_QUESTION "Change from Nios II to RiscV?"
+#elif REVERT_TO_NIOS // runs on the RiscV
+#define UPDATE_TITLE    "** Ultimate 64: RiscV to Nios II **"
+#define UPDATE_QUESTION "Change from RiscV back to Nios II?"
+#else
+#define UPDATE_TITLE    "** Ultimate 64 Updater **"
+#define UPDATE_QUESTION "About to update. Continue?"
+#endif
+
 extern uint32_t _u64_rbf_start;
 extern uint32_t _u64_rbf_end;
 
@@ -96,7 +107,7 @@ void update_esp32(void)
 
 void do_update(void)
 {
-    setup("\033\025** Ultimate 64 Updater **\n\033\037");
+    setup("\033\025" UPDATE_TITLE "\n\033\037");
     usb2.initHardware();
 
     Flash *flash2 = get_flash();
@@ -129,7 +140,7 @@ void do_update(void)
 
     check_flash_disk();
 
-    if(user_interface->popup("About to update. Continue?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+    if(user_interface->popup(UPDATE_QUESTION, BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
 
         clear_field();
         create_dir(ROMS_DIRECTORY);
@@ -158,8 +169,11 @@ void do_update(void)
         write_api_files(_rest_api_openapi_u64_yaml_start, _rest_api_openapi_u64_yaml_end);
 
         flash2->protect_disable();
-        flash_buffer_at(flash2, screen, 0x000000, false, &_u64_rbf_start, &_u64_rbf_end,   "V1.0", "Runtime FPGA");
-        flash_buffer_at(flash2, screen, 0x290000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+        // The machine does not start with only one of these two, so do not turn it off when one fails.
+        while (!flash_buffer_at(flash2, screen, 0x000000, false, &_u64_rbf_start, &_u64_rbf_end,   "V1.0", "Runtime FPGA") ||
+               !flash_buffer_at(flash2, screen, 0x290000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application")) {
+            user_interface->popup("Flashing failed! Press OK to retry.", BUTTON_OK);
+        }
 
         write_protect(flash2, 4096);
 

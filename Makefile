@@ -400,6 +400,22 @@ u64_riscv_clean:
 	@$(MAKE) -C target/u64/riscv/ultimate clean
 	@$(MAKE) -C target/u64/riscv/updater clean
 
+# Updaters that change the processor of the Ultimate 64: from the Nios II to the RiscV core, and back
+u64_convert: esp32_raw_u64
+	@$(MAKE) u64_convert_no_esp
+
+u64_convert_no_esp::
+	@$(MAKE) u64_no_esp
+	@$(MAKE) u64_riscv_no_esp
+	@$(MAKE) -C target/u64/nios2/update_to_riscv
+	@cp target/u64/nios2/update_to_riscv/result/update.app ./update_to_riscv.u64
+	@$(MAKE) -C target/u64/riscv/reverter
+	@cp target/u64/riscv/reverter/result/revert.app ./revert_to_nios.u64
+
+u64_convert_clean:
+	@$(MAKE) -C target/u64/nios2/update_to_riscv clean
+	@$(MAKE) -C target/u64/riscv/reverter clean
+
 u64ii: app_space_test openapi_check esp32_u64ctrl
 	@mkdir -p u64ii
 	@$(MAKE) -C tools
