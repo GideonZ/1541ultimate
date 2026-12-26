@@ -120,7 +120,9 @@ int U64TestKeyboard()
 {
     TEST_START("Keyboard test");
     int res, errors = 0;
-    i2c->i2c_lock("keyboard");
+    if (!i2c->i2c_lock("keyboard")) {
+        TEST_RESULT(1);
+    }
     i2c->set_channel(1);
 
     // Column is A  (drive), Row is B  (read)
@@ -415,7 +417,9 @@ static void config_socket(int socketnr, uint8_t ctrlbyte)
     lastctrl &= ~mask;
     lastctrl |= ctrlbyte << (4 * socketnr);
 
-    i2c->i2c_lock("sid socket");
+    if (!i2c->i2c_lock("sid socket")) {
+        return;
+    }
     i2c->set_channel(1);
     i2c->i2c_write_byte(0x40, 0x01, lastctrl);
     i2c->i2c_write_byte(0x40, 0x03, 0x00); // all pins output

@@ -49,10 +49,10 @@ public:
         BaseType_t gotLock = xSemaphoreTake(mutex, 5000);
         if (gotLock) {
             enable_scan(false, true);
+            locker = caller;
         } else {
             printf("========= i2c_lock: failed to get lock. Requester: %s, Current Lock: %s\n", caller, locker);
         }      
-        locker = caller;
         return gotLock == pdTRUE;
     }
 

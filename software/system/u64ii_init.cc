@@ -153,7 +153,9 @@ extern "C" void SetVideoPll(t_video_mode mode, int ppm)
 
     uint8_t bytes[16];
     calc_pll(24.0f, m, bytes);
-    i2c->i2c_lock("SetVideoPll");
+    if (!i2c->i2c_lock("SetVideoPll")) {
+        return;
+    }
     i2c->set_channel(hw_version == 0x15 ? I2C_CHANNEL_HDMI : I2C_CHANNEL_1V8);
     i2c->i2c_write_block(PLL1, 0x14, bytes+4, 8);
     i2c->i2c_unlock();
@@ -162,7 +164,9 @@ extern "C" void SetVideoPll(t_video_mode mode, int ppm)
 void SetExternalPLL(const uint8_t *blob)
 {
     uint8_t hw_version = (U2PIO_BOARDREV >> 3);
-    i2c->i2c_lock("SetHdmiExtPll");
+    if (!i2c->i2c_lock("SetHdmiExtPll")) {
+        return;
+    }
     i2c->set_channel(hw_version == 0x15 ? I2C_CHANNEL_1V8 : I2C_CHANNEL_HDMI);
     i2c->i2c_write_byte(PLL1, 0x81, 0x18); // LVCMOS input, powerdown
     i2c->i2c_write_block(PLL1, 0x14, blob, 8);

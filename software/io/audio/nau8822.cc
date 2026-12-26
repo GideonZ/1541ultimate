@@ -46,7 +46,9 @@ void nau8822_init(int channel)
 
 void nau8822_set_input_level(uint16_t val)
 {
-    i2c->i2c_lock("NAU8822");
+    if (!i2c->i2c_lock("NAU8822")) {
+        return;
+    }
     i2c->set_channel(I2C_CHANNEL_1V8);
     i2c->i2c_write_nau(NAU8822_I2C_ADDRESS, 0x2F, val);
     i2c->i2c_write_nau(NAU8822_I2C_ADDRESS, 0x30, val);
