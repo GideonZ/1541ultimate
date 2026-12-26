@@ -298,6 +298,22 @@ SUITES: Sequence[Suite] = (
     # drive back to the model and power state it had.
     Suite("e2e", "g71-mfm-format-refused", "tests/e2e/drive/g71_mfm_format_refused_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # Has an emulated 1541 write a track of $FF and five $5A, one sync mark and
+    # no sector, onto a blank D64, as a program measuring the drive's speed
+    # does, and then a track of one sync mark with a header that lies across
+    # the end of the track's buffer. Decoding either back into sectors used to
+    # loop for ever under the drive's lock (#1217), so the drive has to give up
+    # the disk and take another afterwards. On a firmware that still loops, the
+    # drive stays locked until a cold boot, and the suites behind this one fail
+    # for that. Takes a drive without a disk and is skipped when both hold one.
+    # Mounts its images read/write in /Temp, discards its changes and deletes
+    # them, and puts the drive back as it was.
+    Suite("e2e", "d64-single-sync-track", "tests/e2e/drive/d64_single_sync_track_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # No device: the suite above takes a drive without a disk, is skipped when
+    # there is none, and gives up no disk but the one it mounted.
+    Suite("e2e", "d64-single-sync-track-disk", "tests/lib/d64_single_sync_track_disk_test.py",
+          "", profile=profiles.QUICK),
     # Calls every endpoint the firmware registers, and fails when one is
     # neither probed nor excluded with a reason. The lockup that prompted it
     # shipped because no suite called that route at all, so the gate matters
