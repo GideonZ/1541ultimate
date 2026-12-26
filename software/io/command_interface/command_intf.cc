@@ -113,7 +113,7 @@ extern "C" BaseType_t command_interface_irq(void)
 	uint8_t new_flags = status_byte & ~CMD_IF_IRQMASK;
 	CMD_IF_IRQMASK_SET = new_flags;
 
-	BaseType_t retval;
+	BaseType_t retval = pdFALSE;
     if (xQueueSendFromISR(cmd_if.queue, &new_flags, &retval) != pdTRUE) {
         cmd_if.queue_overflows++; // no printing from an interrupt handler
         cmd_if.dropped_flags |= new_flags; // still masked; the server unmasks them
