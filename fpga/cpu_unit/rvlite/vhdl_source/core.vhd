@@ -212,7 +212,7 @@ begin
         dbg_take    <= '0';
         dbg_hold    <= '0';
         dbg_rdata   <= (others => '0');
-        dbg_o       <= (data => (others => '0'), others => '0');
+        dbg_o       <= c_debug_resp_init;
     end generate;
 
     i_fetch: entity work.fetch

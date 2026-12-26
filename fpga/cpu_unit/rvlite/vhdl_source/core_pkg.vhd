@@ -255,6 +255,15 @@ package core_pkg is
         data        : std_logic_vector(31 downto 0);
     end record;
 
+    constant c_debug_resp_init : t_debug_resp := (
+        halted      => '0',
+        inst_ready  => '0',
+        busy        => '0',
+        exception   => '0',
+        data_write  => '0',
+        data        => (others => '0')
+    );
+
     constant c_csr_data0    : std_logic_vector(11 downto 0) := X"7B4"; -- 'data0' of the debug module
 
     ----------------------------------------------------------------------------------------------

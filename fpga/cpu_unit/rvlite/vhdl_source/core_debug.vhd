@@ -113,7 +113,7 @@ architecture arch of core_debug is
     signal dcsr_cause   : std_logic_vector(2 downto 0) := "000";
     signal dpc          : std_logic_vector(31 downto 0) := (others => '0');
 
-    signal triggers     : t_triggers(0 to g_triggers-1) := (others => (address => X"00000000", others => '0'));
+    signal triggers     : t_triggers(0 to g_triggers-1) := (others => ('0', '0', '0', '0', X"00000000"));
     signal tselect      : integer range 0 to g_triggers-1 := 0;
     signal tdata1       : std_logic_vector(31 downto 0);
     signal tdata2       : std_logic_vector(31 downto 0);
