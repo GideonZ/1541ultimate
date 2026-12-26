@@ -21,6 +21,7 @@
 #define CFG_IEC_PATH     0x53
 #define CFG_IEC_LOG      0x55
 #define CFG_IEC_PARTITIONS 0x56
+#define CFG_IEC_IDE64    0x57
 
 // "IEC Drive" (SI-107): UCI Only takes the drive off the bus and keeps its UCI target;
 // Disabled turns off both. The order of the values keeps a stored setting's meaning.
@@ -38,6 +39,7 @@ static struct t_cfg_definition iec_config[] = {
     { CFG_IEC_BUS_ID,    CFG_TYPE_VALUE,  "Soft Drive Bus ID", "%d", NULL,   8, 30, 11 },
     { CFG_IEC_PARTITIONS, CFG_TYPE_STRING, "Partition config file", "%s", NULL, 0, 255, (long int)"" },
     { CFG_IEC_LOG,       CFG_TYPE_ENUM,   "Log Every Operation", "%s", en_dis, 0, 1, 0 },
+    { CFG_IEC_IDE64,     CFG_TYPE_ENUM,   "IDE64 Mode",        "%s", en_dis, 0, 1, 0 },
     { 0xFF, CFG_TYPE_END, "", "", NULL, 0, 0, 0 }
 };
 
@@ -160,6 +162,8 @@ IecDrive :: IecDrive() : SubSystem(SUBSYSID_IEC)
     enable = false;
     uci_enable = false;
     vfs = NULL; // registering the settings makes them take effect before this is built
+    fast_request = IEC_FAST_NONE;
+    fast_channel = 0;
     partition_config_loaded = false;
 
     register_store(0x49454300, "SoftIEC Drive Settings", iec_config);
@@ -488,6 +492,7 @@ void IecDrive :: reset(void)
     last_error_track = 0;
     last_error_sector = 0;
     current_channel = 0;
+    fast_request = IEC_FAST_NONE;
 }
 
 t_channel_retval IecDrive :: prefetch_data(uint8_t& data)
@@ -543,6 +548,29 @@ void IecDrive :: talk(void)
 {
     IecDriveLock guard(this);
     channels[current_channel]->talk();
+}
+
+// IDE64 mode (doc/softiec_ide64_mode.md): the drive answers IDEDOS as a 1581 does, so
+// IDEDOS uses its own speeder with it.
+bool IecDrive :: ide64_mode(void)
+{
+    return cfg->get_value(CFG_IEC_IDE64) > 0;
+}
+
+// The speeder's M-E was accepted: the IEC task starts the transfer after the UNLISTEN.
+void IecDrive :: request_fast_transfer(int kind, int channel)
+{
+    fast_request = kind;
+    fast_channel = channel;
+}
+
+int IecDrive :: take_fast_transfer(int &channel)
+{
+    IecDriveLock guard(this);
+    int kind = fast_request;
+    channel = fast_channel;
+    fast_request = IEC_FAST_NONE;
+    return kind;
 }
 
 // Whether every command, open and close is logged, and not only the failures (iec_log.h).

@@ -640,6 +640,8 @@ def deterministic_bytes(length):
     return bytes((i * 37 + 11) & 0xFF for i in range(length))
 
 
+BIG_DIR_FILES = 500
+
 FIXTURES = {}  # name -> bytes (files only), populated by build_fixtures
 
 
@@ -674,6 +676,13 @@ def build_fixtures(root):
     for i in range(30):
         with open(os.path.join(many, f"F{i:02d}.TXT"), "wb") as fh:
             fh.write(f"entry {i}\n".encode())
+
+    # A listing of about 35 KB, more than any one buffer in the firmware (#1230).
+    big = os.path.join(root, "BIG")
+    os.makedirs(big, exist_ok=True)
+    for i in range(BIG_DIR_FILES):
+        with open(os.path.join(big, f"B{i:03d}.TXT"), "wb") as fh:
+            fh.write(b"x")
 
     # Read-only area for permission-denied negative tests.
     rd = os.path.join(root, "RDONLY")
@@ -883,6 +892,20 @@ class DeviceFtpInspector:
         ftp = self._open()
         try:
             ftp.storbinary(f"STOR {path}", io.BytesIO(data))
+        finally:
+            try:
+                ftp.quit()
+            except Exception:
+                ftp.close()
+
+    def names(self, path):
+        """The entries of a folder on the device, in the device's order."""
+        ftp = self._open()
+        try:
+            ftp.cwd(path)
+            lines = []
+            ftp.retrlines("LIST", lines.append)
+            return [line.split(None, 8)[8] for line in lines]
         finally:
             try:
                 ftp.quit()
@@ -1264,6 +1287,19 @@ def stage_core(ctx):
         check_warn(f"MANY listing not populated (LIST seen={bool(listc)})")
         ctx.record("core", "scroll dir", "WARN", "LIST", "MANY(30)",
                    "listing empty/slow")
+
+    # -- a folder whose listing is long (#1230) ---------------------------
+    check_start(f"list BIG ({BIG_DIR_FILES} entries) through the device: none missing")
+    names = ctx.inspector.names(f"/ftp/{alias}/BIG")
+    ctx.ensure_alive("listing BIG")
+    expected = {f"B{i:03d}.TXT" for i in range(BIG_DIR_FILES)}
+    complete = len(names) == BIG_DIR_FILES and set(names) == expected
+    assert_or_warn(ctx.assertions_enabled, complete,
+                   f"BIG lists {len(names)} of {BIG_DIR_FILES} entries, "
+                   f"last {names[-1] if names else None}")
+    (check_ok if complete else check_warn)(f"{len(names)} entries")
+    ctx.record("core", "long listing", "OK" if complete else "WARN", "LIST",
+               f"BIG({BIG_DIR_FILES})")
 
     # -- reads of various sizes (force a clean cache miss for each) -------
     check_start("clear device FTP cache for deterministic first-open RETRs")

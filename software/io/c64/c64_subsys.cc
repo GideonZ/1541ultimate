@@ -250,6 +250,7 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
         case C64_DMA_BUFFER:
         case C64_DMA_RAW_WRITE:
         case C64_DMA_RAW_READ:
+        case C64_DMA_RAW_READ_STOPPED:
         case C64_STOP_COMMAND:
             if (!c64->lock_ownership(C64::OWNERSHIP_WAIT)) {
                 return SSRET_INTERNAL_ERROR;
@@ -558,7 +559,9 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             }
             break;
         case C64_DMA_RAW_READ:
-            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1) < 0) {
+        case C64_DMA_RAW_READ_STOPPED:
+            if (dma_load_raw_buffer((uint16_t)cmd->mode, (uint8_t *)cmd->buffer, cmd->bufferSize, 1,
+                    cmd->functionID == C64_DMA_RAW_READ_STOPPED) < 0) {
                 result = SSRET_INTERNAL_ERROR;
             }
             break;
@@ -678,7 +681,27 @@ int C64_Subsys :: dma_load_raw(File *f)
 	return bytes;
 }
 
-int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw)
+#if U64
+// A read of a running C64 does not stop the 6510 (#1120). The memory window serves each byte by
+// stealing one cycle from it, and nothing longer, as long as the accesses are spaced out. Measured
+// with a CIA timer loop on the C64 on a C64 Ultimate and an Ultimate 64 Elite (the cost per byte on
+// the C64 Ultimate only):
+// - one stolen cycle per byte;
+// - with a pause of wait_10us(1) or wait_10us(2) between the bytes (10 to 15 us and 20 to 25 us:
+//   wait_10us(n) waits 2n+1 counts of 5 us) no halt of 4 cycles or more; with no pause the steals
+//   run together into halts of more than 230 cycles (the meter does not measure longer ones);
+// - an IEC LOAD under polling hung once in 4 trials with the shorter pause and never with the longer.
+// So the pause is essential, and it is the longer one. A 4 KB read takes about 150 ms with it
+// (about 35 us per byte, so 64 KB take about 2.3 s).
+// The bytes are not one snapshot: the machine runs all the time.
+#define READ_BYTE_GAP_10US    2
+// One tick of sleep every READ_BYTES_PER_YIELD bytes, so that tasks of lower priority still run
+// during a 64 KB read: a task of priority 0 gets about one tick per 2048 bytes (about 72 ms).
+#define READ_BYTES_PER_YIELD  2048
+
+#endif
+
+int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int length, int rw, bool stop_cpu)
 {
     // Must not release the host while frozen, or it would tear down the freeze
     // monitor; the frozen path instead routes through dma_transfer_frozen,
@@ -699,6 +722,31 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
         }
         c64->release_ownership();
     }
+#if U64
+    // Where the memory window reaches the C64's memory by direct DMA (U64, U64-II, C64U), a read of
+    // a running machine needs no stop. A machine that is frozen or was stopped by someone else, a
+    // read that asks for the stop, and every write, take the copy below. The ITU timer that
+    // wait_10us uses is shared with other tasks: the scheduler is suspended around each pause and
+    // the timer is put back afterwards.
+    if (rw && !stop_cpu && !c64->isFrozen && !c64->is_stopped()) {
+        volatile uint8_t *src = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
+        for (int i = 0; i < length; i++) {
+            buffer[i] = src[i];
+            if (i + 1 < length) {
+                vTaskSuspendAll();
+                uint8_t timer = ioRead8(ITU_TIMER);
+                wait_10us(READ_BYTE_GAP_10US);
+                ioWrite8(ITU_TIMER, timer);
+                xTaskResumeAll();
+                if ((i + 1) % READ_BYTES_PER_YIELD == 0) {
+                    vTaskDelay(1);
+                }
+            }
+        }
+        c64->unlock_ownership();
+        return length;
+    }
+#endif
     if(!c64->is_stopped()) {
         c64->stop(false);
         i_stopped_it = true;

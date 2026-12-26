@@ -67,6 +67,8 @@ software/io/usb/tests/usbHidParserFaultsTest
 software/io/usb/tests/usbHidSelectionTest
 software/io/usb/tests/usbKeyboardQueueTest
 software/io/usb/tests/vt100EscapeTest
+software/io/usb/tests/telnetFilterTest
+software/io/usb/tests/telnetFilterTestUnsigned
 software/Debug
 software/Lean
 software/PathTest

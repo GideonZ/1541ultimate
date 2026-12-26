@@ -248,6 +248,9 @@ SUITES: Sequence[Suite] = (
     # suite ignore the profile entirely.
     Suite("e2e", "readmem-writemem", "tests/e2e/api/readmem_writemem_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
+    # readmem mode=stop stops the 6510 and the default does not, with the same bytes from both.
+    Suite("e2e", "readmem-mode", "tests/e2e/api/readmem_mode_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
     # writemem then readmem in every machine state, across each region split of
     # the frozen transfer and a seeded run of random windows; leaves RAM as found.
     Suite("e2e", "dma-round-trip", "tests/e2e/api/dma_round_trip_test.py",
@@ -364,6 +367,9 @@ SUITES: Sequence[Suite] = (
     # not in the registered arguments.
     Suite("e2e", "printer-stall", "tests/e2e/io/printer/printer_stall_test.py",
           "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
+    # The print loop of c64bridge while the host reads C64 memory every 30 ms (#1120), 200 reads.
+    Suite("e2e", "printer-polled", "tests/e2e/io/printer/printer_polled_test.py",
+          "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
     # usb-mouse drives the mouse over REST and needs no hardware; it runs the
     # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from two in
     # smoke to every one in deep, where it also sweeps PAL and NTSC and takes
@@ -411,6 +417,16 @@ SUITES: Sequence[Suite] = (
     # and files over every pause, bit pace and ending, sent by the C64's own code rather
     # than the KERNAL, whose pause is always long enough.
     Suite("e2e", "iec-listen-timing", "tests/e2e/io/iec/listen_timing_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # The look at the bus IDEDOS (IDE64) takes before it opens a file: ATN with a CLK
+    # pulse of 12 cycles, then a wait for DATA. A drive that misses the pulse holds DATA
+    # and every device on the bus is reported as not present.
+    Suite("e2e", "iec-atn-pulse", "tests/e2e/io/iec/atn_pulse_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+    # IDEDOS's own LOAD and SAVE code against IDE64 Mode, sent by a C64 program with the
+    # bus timing of a real IDE64 and a watchdog: byte for byte, a SAVE to a name that
+    # exists, and what comes after a transfer that hung or was stopped.
+    Suite("e2e", "iec-ide64-speeder", "tests/e2e/io/iec/ide64_speeder_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
     # Loading an .IPR file through the browser replaces the Software IEC partition list
     # rather than adding to it (#934), read back from the drive list.
@@ -724,6 +740,47 @@ SUITES: Sequence[Suite] = (
     # REU with the CPU in turbo, which no other suite here comes close to.
     Suite("e2e", "doom-release", "tests/e2e/io/c64/doom_release_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
+    # Manual: fetches the programs from VICE's repository on its first run and
+    # uses a file only when it matches its checksum in vice_testbench_sha256.txt,
+    # changes machine settings, which it puts back, and takes about an hour and
+    # a half. The C64 Emulator Test Suite by Wolfgang Lorenz checks the 6510,
+    # its port and timing, and the CIAs; each program reports at $D7FF, which
+    # an Ultimate 64 serves over REST. On a cartridge in a real C64 the suite
+    # reads the border colour and the screen instead, and takes longer.
+    # Programs known to fail on the Ultimate 64 are listed in
+    # vice_testbench_known.txt next to the suite.
+    Suite("e2e", "vice-lorenz", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block lorenz", manual=True),
+    # The other programs of VICE's list for the Ultimate 64 that report at
+    # $D7FF, one suite per part of VICE's collection. The suite sets the machine
+    # up as each entry of the list asks: a RAM expansion, the kind of SID, PAL
+    # or NTSC, a disk image in drive 8.
+    Suite("e2e", "vice-general", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block general", manual=True),
+    Suite("e2e", "vice-cpu", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block cpu", manual=True),
+    Suite("e2e", "vice-cia", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block cia", manual=True),
+    Suite("e2e", "vice-interrupts", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block interrupts", manual=True),
+    Suite("e2e", "vice-vicii", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block vicii", manual=True),
+    Suite("e2e", "vice-sid", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block sid", manual=True),
+    Suite("e2e", "vice-drive", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block drive", manual=True),
+    Suite("e2e", "vice-memory", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block memory", manual=True),
+    # The Hangman Suite: the five tests of FPGA-Fixx0r V1.0, one program each,
+    # assembled from hangman_suite.asm next to the suite. Same runner and same
+    # list of known failures as the blocks of VICE's testbench; nothing to fetch.
+    Suite("e2e", "hangman-suite", "tests/e2e/io/c64/vice_testbench_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --block hangman", manual=True),
+    # No device: with --sid sockets the suites above leave out the known
+    # failures of the machine's own SID and keep the others, so a chip that
+    # passes is a pass and one that fails is a failure.
+    Suite("e2e", "vice-testbench-known", "tests/lib/vice_testbench_known_test.py",
+          "", profile=profiles.QUICK),
     # Manual: switches the machine off and wakes it with a packet, so it needs
     # the device on Wi-Fi and the harness in its broadcast domain. Actuators
     # and packet target may also come from U64_POWER_*_CMD and U64_WOL_*.

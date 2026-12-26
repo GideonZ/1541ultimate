@@ -203,6 +203,17 @@ REST_MOUSE_INPUT = _fix(
     "machine:input accepts mouse events and reports the mouse's state",
     (C64U,))
 
+# What the Paddle Override check of tests/e2e/api/input_test.py asserts (#1215).
+# Before the fix the setting was read from a store that does not hold it, and
+# the override was always on. Not measured on a C64 Ultimate: listed because its
+# releases predate the fix. Served by the input machine. Delete once the C64
+# Ultimate carries it.
+PADDLE_OVERRIDE_SWITCHES = _fix(
+    "paddle-override-switches",
+    "with Paddle Override disabled, the POT registers of a SID in a socket are "
+    "read from that chip rather than from the machine's own paddle values",
+    (C64U,))
+
 # The strict JSON reading of GideonZ/1541ultimate#1193, which the "almost
 # valid" and "1.0 or 1e0" checks of tests/e2e/api/input_test.py and the
 # malformed-body case of tests/e2e/api/rest_api_coverage_test.py assert. The
