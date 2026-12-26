@@ -39,6 +39,7 @@ static struct Gateware {
     bool in_irq;
     int irq_entries;            // times the ISR was entered
     int case_irq_entries;       // the same, since the case began; bounded
+    void (*on_validate)(void);  // the C64, acting right after the next VALIDATE
 } gw;
 
 #define IRQ_ENTRY_LIMIT 100
@@ -117,6 +118,11 @@ void uci_model_write(int reg, uint8_t value)
             }
             gw.state = 2 | ((value & 0x20) ? 1 : 0);
             gw.response_read = 0;
+            if (gw.on_validate) {
+                void (*act)(void) = gw.on_validate;
+                gw.on_validate = NULL;
+                act();
+            }
         }
         if (value & 0x80) { gw.state = 0; gw.response_read = 0; }
         break;
@@ -148,6 +154,15 @@ static void c64_push(const uint8_t *command, int length)
 static void c64_abort(void)
 {
     gw.handshake_in |= 4;
+    gw_irq();
+}
+
+static void c64_accept(void)
+{
+    if (gw.state & 2) { // slot_req.data(1)='1' and state(1)='1'
+        gw.handshake_in = (gw.handshake_in & ~2) | ((gw.state & 1) ? 2 : 0);
+        gw.state &= ~2;
+    }
     gw_irq();
 }
 
@@ -183,6 +198,8 @@ static void fill_queue(uint8_t item)
 
 static Message c_reply_now  = { 3, true, (uint8_t *)"NOW" };
 static Message c_reply_late = { 4, true, (uint8_t *)"LATE" };
+static Message c_reply_part = { 4, false, (uint8_t *)"PART" };
+static Message c_reply_end  = { 3, true, (uint8_t *)"END" };
 
 class FakeTarget : public CommandTarget
 {
@@ -191,6 +208,7 @@ public:
     bool finish_at_once;
     uint32_t ticket;
     int parses, aborts, resets, replies;
+    int parts, more_requests; // blocks of a reply that come before its last one
     UBaseType_t parse_priority, abort_priority, reset_priority, reply_priority;
     int state_at_abort, state_at_reset;
 
@@ -199,6 +217,7 @@ public:
         defer_next = finish_at_once = false;
         ticket = 0;
         parses = aborts = resets = replies = 0;
+        parts = more_requests = 0;
         parse_priority = abort_priority = reset_priority = reply_priority = 99;
         state_at_abort = state_at_reset = -1;
     }
@@ -206,7 +225,7 @@ public:
     {
         parses++;
         parse_priority = uxTaskPriorityGet(NULL);
-        *reply = &c_reply_now;
+        *reply = parts ? &c_reply_part : &c_reply_now;
         *status = &c_status_ok;
         if (defer_next) {
             ticket = command_defer();
@@ -220,6 +239,12 @@ public:
         replies++;
         reply_priority = uxTaskPriorityGet(NULL);
         *reply = &c_reply_late;
+        *status = &c_status_ok;
+    }
+    void get_more_data(Message **reply, Message **status)
+    {
+        more_requests++;
+        *reply = (--parts > 0) ? &c_reply_part : &c_reply_end;
         *status = &c_status_ok;
     }
     bool is_quick(Message *command) { return command->message[1] == 0x01; }
@@ -654,6 +679,28 @@ static void test_abort_at_unmask(void)
     CHECK(response_is("NOW"));
 }
 
+// The server can be preempted right after it has validated a block, and the C64 can read
+// that block and accept it before the server goes on. That accept must not be lost.
+static void test_accept_at_validate(void)
+{
+    begin("next block accepted as soon as it is validated");
+    fake.parts = 2;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    run_server();
+    CHECK(response_is("PART") && gw.state == 3);
+    c64_accept();
+    gw.on_validate = c64_accept; // the second block, at once
+    run_server();
+    CHECK(fake.more_requests == 2);
+    CHECK(response_is("END"));
+    CHECK(gw.state == 2);        // not left BUSY with no accept pending
+    CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
+    c64_accept();
+    run_server();
+    CHECK(gw.state == 0);
+    expect_next_command_works();
+}
+
 int main(int argc, char **argv)
 {
     const char *only = (argc > 1) ? argv[1] : NULL;
@@ -684,6 +731,7 @@ int main(int argc, char **argv)
         { "drop-order",   test_dropped_behind_reset },
         { "drop-two",     test_two_flags_dropped },
         { "drop-race",    test_abort_at_unmask },
+        { "accept-race",  test_accept_at_validate },
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!only || !strcmp(only, cases[i].name)) {
