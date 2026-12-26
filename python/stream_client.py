@@ -105,6 +105,13 @@ class Audio:
         if not wifi:
             if len(data) != 770:
                 raise ValueError("Invalid audio packet")
+            # After a change of interface, Wi-Fi sound of this length can still arrive. As samples it is loud noise.
+            try:
+                sound_packet(data)
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Wi-Fi sound on an Ethernet stream")
             self.mono = False
             return audio_record(48000, False, 0, data[2:])
         if len(data) < 4:
@@ -274,10 +281,27 @@ class Client:
                 self.started.remove((kind, interface))
             except (OSError, http.client.HTTPException) as exc:
                 print("Stop failed:", exc)
+    def check_free(self, interface):
+        """The device has one receiver for each stream and interface, and a start would replace it."""
+        try:
+            running = json.loads(api(self.args, "streams"))["streams"]
+        except HTTPError as exc:
+            if exc.code in (404, 501):
+                return          # older firmware has no list
+            raise
+        for sock, kind in self.sockets.items():
+            own = "{}:{}".format(self.ip, sock.getsockname()[1])
+            for item in running:
+                # A video start over Ethernet also ends the debug stream.
+                if item["interface"] == interface and item["ip"] != own and (
+                        item["stream"] == kind or (item["stream"], kind, interface) == ("debug", "video", "ethernet")):
+                    raise ValueError("The {} stream over {} goes to {}. Stop it there first, or use the other "
+                                     "interface.".format(item["stream"], interface, item["ip"]))
     def switch(self, interface):
         with self.lock:
             if self.closed:
                 raise ValueError("Viewer is shutting down")
+            self.check_free(interface)
             self.stop()
             if self.started:
                 raise ValueError("Could not stop current streams")
@@ -314,11 +338,12 @@ class Client:
                     data, (sender, _) = sock.recvfrom(65535)
                     kind = self.sockets[sock]
                     # The device sends from the address of the interface, which can differ from `host`,
-                    # so a stream belongs to the first host that sent it.
-                    if self.senders.setdefault(kind, sender) != sender:
+                    # so a stream belongs to the first host that sent a valid packet.
+                    if self.senders.get(kind, sender) != sender:
                         continue
                     if kind == "video":
                         name, frame = self.video.feed(data)
+                        self.senders[kind] = sender
                         if name == "palette":
                             continue
                         if frame is not None:
@@ -326,6 +351,7 @@ class Client:
                             self.frames += 1
                     else:
                         item = self.sound.feed(data, self.interface == "wifi")
+                        self.senders[kind] = sender
                         if item is not None:
                             self.audio.append(item)
                     self.stats[kind].note(data)

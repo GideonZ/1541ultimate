@@ -4,6 +4,10 @@ The packets of the video and audio streams of the Ultimate 64, the Elite II and 
 starts and stops them, with `start` and `stop` over Ethernet and with `start_wifi` and `stop_wifi` over WiFi.
 `GET /v1/streams` lists the running streams with their formats.
 
+Each stream has one receiver over Ethernet and one over WiFi, both at the same time. A start replaces the receiver of
+that stream on that interface, and a video start over Ethernet also ends the debug stream. An application therefore
+reads the list first, uses the interface that is free, and does not replace another receiver unless the user agrees.
+
 Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first.
 
 Video packets, and audio packets over Ethernet, start with a packet number that counts up by one and wraps after 65535.
@@ -228,6 +232,12 @@ A packet has 770 bytes, 4 ms of sound.
 | --- | --- |
 | 0-1 | Packet number |
 | 2-769 | 192 pairs of samples, left before right. A sample has 16 bits with sign. |
+
+**Never play what is not recognised.** Coded sound that is played as samples is noise at full level and can damage
+hearing. After a change of interface, packets of the other one can still arrive at the same port, and a WiFi packet can
+also have 770 bytes. On Ethernet, a receiver drops a packet that has another length or that decodes completely as a
+packet of the next section. On WiFi, it drops a packet that does not decode to exactly its last byte. It plays silence
+or the sound of "Lost sound" instead.
 
 ## Audio over WiFi
 

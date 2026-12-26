@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import math
+import random
 from pathlib import Path
 import shutil
 import socket
@@ -114,6 +115,19 @@ class DecodeTests(unittest.TestCase):
                 sound_packet(bad)
         with self.assertRaises(ValueError):
             Audio().feed(bytes(769), False)
+
+    def test_wifi_sound_is_never_played_as_ethernet_sound(self):
+        for seed in (599, 735, 839):        # quiet noise whose packet has the length of an Ethernet packet
+            rnd = random.Random(seed)
+            data, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
+            self.assertEqual(len(data), 770)
+            with self.assertRaises(ValueError):
+                Audio().feed(data, False)
+        rnd = random.Random(1)
+        for level in (0, 1, 15, 300, 32767):
+            for _ in range(200):
+                pcm = struct.pack("<384h", *(rnd.randint(-level, level) for _ in range(384)))
+                self.assertEqual(Audio().feed(bytes(2) + pcm, False)[9:], pcm)
 
     def test_a_lost_packet_of_one_picture_is_not_made_up_from_the_next(self):
         first, second = (se.picture_packets(bytes([value]) * 4000, frame, 3 * frame) for frame, value in
@@ -581,6 +595,54 @@ class LocalTests(unittest.TestCase):
             "/v1/streams/audio:start_wifi": {"channel_mode": "mono", "sample_rate": "24000"}})
         self.assertEqual({path for path, _ in calls if ":stop" in path},
                          {"/v1/streams/video:stop_wifi", "/v1/streams/audio:stop_wifi"})
+
+    def test_a_stream_of_another_receiver_is_left_alone(self):
+        for stream, link, wanted, free in (("video", "ethernet", "ethernet", False), ("debug", "ethernet", "ethernet", False),
+                                           ("video", "wifi", "wifi", False), ("video", "ethernet", "wifi", True),
+                                           ("video", "wifi", "ethernet", True), ("audio", "wifi", "wifi", True)):
+            calls = []
+
+            class REST(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"errors": [], "streams": [
+                        {"stream": stream, "interface": link, "ip": "192.0.2.9:11000"}]}).encode())
+
+                def do_PUT(self):
+                    calls.append(self.path)
+                    self.send_response(200)
+                    self.end_headers()
+
+            with self.subTest(stream=stream, link=link, wanted=wanted), \
+                    ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
+                threading.Thread(target=rest.serve_forever, daemon=True).start()
+                self.addCleanup(rest.shutdown)
+                client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
+                                                interface=wanted, no_audio=True, video_port=0, audio_port=0,
+                                                frame_interval=None))
+                for sock in client.sockets:
+                    self.addCleanup(sock.close)
+                if free:
+                    client.switch(wanted)
+                    self.assertEqual(len(calls), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "192.0.2.9:11000"):
+                        client.switch(wanted)
+                    self.assertEqual(calls, [])
+
+    def test_an_invalid_packet_does_not_choose_the_sender(self):
+        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="ethernet",
+                                        no_audio=False, video_port=0, audio_port=0))
+        for sock in client.sockets:
+            self.addCleanup(sock.close)
+        port = next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()
+        for source, data in (("127.0.0.2", bytes(900)), ("127.0.0.1", bytes(770))):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.bind((source, 0))
+                sender.sendto(data, port)
+            client.receive()
+        self.assertEqual(len(client.audio), 1)
 
     def test_a_second_sender_is_ignored(self):
         client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="ethernet",
