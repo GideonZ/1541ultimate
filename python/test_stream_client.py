@@ -571,6 +571,31 @@ class PageTests(unittest.TestCase):
         self.assertTrue(got[0])
         self.assertLessEqual(got[1], 100.1)
 
+    def test_a_gap_that_was_skipped_is_not_played_in_a_later_one(self):
+        got = page(PLAYED_JS + """
+        let at = 0;
+        function block(value, missing) {
+          const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer);
+          view.setUint32(0, 48000, true); view.setUint32(5, missing, true);
+          for (let i = 0; i < 384; i++, at++) for (const c of [9, 11])
+            view.setInt16(c + 4 * i, Math.round(value * Math.sin(2 * Math.PI * at / 480)), true);
+          return record;
+        }
+        for (let b = 0; b < 20; b++) { audio.currentTime = 1 + b * 0.008; play(block(28000, 0)); }
+        audio.currentTime += 1;             // the page stood still, so the gap before this block is over
+        play(block(0, 1152));
+        play(block(0, 384));
+        console.log(JSON.stringify(Math.max(...buffers[buffers.length - 1][0].map(Math.abs))));""")
+        self.assertEqual(got, 0)
+
+    def test_a_switch_drops_the_pictures_that_wait(self):
+        got = page("""
+        for (const n of [1, 2, 3, 4]) handle(67, new Uint8Array([16, 1, n]));
+        worker.onmessage({data: {lines: 272, colours: new Uint8Array(384 * 272)}});
+        handle(88, new Uint8Array(0));
+        console.log(JSON.stringify([frames.length, waiting.length]));""")
+        self.assertEqual(got, [0, 0])
+
     def test_a_new_stream_stops_the_sound_of_the_old_one(self):
         got = page(PLAYED_JS + """
         const stopped = [];
@@ -629,6 +654,19 @@ class PageTests(unittest.TestCase):
             self.assertGreater(max(map(abs, gap[:400])), 6000)
             if missing > 1920:
                 self.assertEqual(set(gap[2 * 1920:]), {0})
+
+
+def free_ports():
+    """A port that is free, and with it the nine that lie 10 to 90 above."""
+    while True:
+        port = random.randrange(20000, 32000)
+        with contextlib.ExitStack() as stack:
+            try:
+                for n in range(10):
+                    stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)).bind(("127.0.0.1", port + 10 * n))
+            except OSError:
+                continue
+        return port
 
 
 def allowed(host, port, site=None):
@@ -763,23 +801,43 @@ class LocalTests(unittest.TestCase):
         wifi, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
         device = self.device()
         device.source = {"ethernet": "127.0.0.3", "wifi": "127.0.0.3"}
-        for port in (0, 20000 + 100 * rnd.randrange(300) + 1):
+        for port in (0, free_ports()):
             client = self.client(device, "wifi", audio_port=port)
             used = [next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()]
-            for link in ("wifi", "ethernet", "ethernet", "wifi", "ethernet"):
+            for link in ("wifi", "ethernet", "ethernet", "wifi", "ethernet") + ("wifi", "ethernet") * 3:
                 client.switch(link)
                 now = next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()
                 if now != used[-1]:
                     used.append(now)
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
                     sender.bind(("127.0.0.3", 0))
-                    for address in used[:-1]:
+                    for address in used[-9:-1]:
                         sender.sendto(wifi, address)
                 client.receive()
                 self.assertEqual(len(client.audio), 0)
             if port:
-                self.assertEqual([address[1] for address in used], [port + 10 * n for n in range(5)])
+                self.assertEqual([address[1] for address in used], [port + 10 * (n % 10) for n in range(11)])
             client.stop()
+
+    def test_a_port_that_the_other_interface_still_sends_to_is_not_used(self):
+        # A viewer that was killed has left its Wi-Fi stream running to the port of the first start.
+        device, port = self.device(), free_ports()
+        client = self.client(device, audio_port=port)
+        device.running["audio", "wifi"] = "127.0.0.1:%d" % port
+        client.switch("ethernet")
+        self.assertEqual(device.running["audio", "ethernet"], "127.0.0.1:%d" % (port + 10))
+        self.assertEqual(device.running["audio", "wifi"], "127.0.0.1:%d" % port)
+
+    def test_a_port_that_is_taken_is_not_tried_again(self):
+        device, port = self.device(), free_ports()
+        client = self.client(device, audio_port=port)
+        client.switch("ethernet")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind(("127.0.0.1", port + 10))
+            with self.assertRaises(OSError):
+                client.switch("wifi")
+            client.switch("wifi")
+        self.assertEqual(device.running["audio", "wifi"], "127.0.0.1:%d" % (port + 20))
 
     def test_a_port_that_is_taken_leaves_the_running_stream_alone(self):
         device = self.device()
@@ -795,9 +853,11 @@ class LocalTests(unittest.TestCase):
         client = self.client(device, no_audio=True)
         client.switch("ethernet")
         device.after_stop = {("video", "wifi"): "192.0.2.9:11000"}
+        client.audio.append(b"old")
         with self.assertRaisesRegex(ValueError, "192.0.2.9"):
             client.switch("wifi")
         self.assertEqual(device.running, {("video", "wifi"): "192.0.2.9:11000"})
+        self.assertEqual((len(client.audio), client.senders), (0, {}))
 
     def test_a_changed_sender_address_is_named(self):
         device = self.device()

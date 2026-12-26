@@ -277,7 +277,8 @@ class Client:
     def bind(self):
         """Sockets for the next start. Its ports differ from those of the nine starts before, so that nothing of them is
         taken for the new stream: both interfaces of the device can have the same address."""
-        sockets = {}
+        sockets, turn = {}, self.turn
+        self.turn = (turn + 1) % 10
         try:
             for kind in ("video", "audio"):
                 if kind == "audio" and self.args.no_audio:
@@ -286,13 +287,23 @@ class Client:
                 sockets[sock] = kind
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
                 port = getattr(self.args, kind + "_port")
-                sock.bind((self.ip, port and port + 10 * self.turn))
+                sock.bind((self.ip, port and port + 10 * turn))
                 sock.setblocking(False)
         except BaseException:
             for sock in sockets:
                 sock.close()
             raise
-        self.turn = (self.turn + 1) % 10
+        return sockets
+    def new_sockets(self, running, interface):
+        """Sockets for the next start that no stream of the other interface is sent to."""
+        sockets = self.bind() if self.streams > 1 else self.sockets
+        for _ in range(10):
+            own = {"{}:{}".format(self.ip, sock.getsockname()[1]) for sock in sockets}
+            if not any(item["ip"] in own and item["interface"] != interface for item in running or ()):
+                break
+            for sock in sockets:
+                sock.close()
+            sockets = self.bind()
         return sockets
     def reset(self, interface):
         self.interface, self.video = interface, Video()
@@ -364,12 +375,13 @@ class Client:
                 self.check_free(running, interface)
             elif interface == "wifi":
                 raise ValueError("This firmware has no Wi-Fi streams")
-            sockets = self.bind() if self.streams > 1 else self.sockets
+            sockets = self.new_sockets(running, interface)
             stopping = bool(self.started)
             try:
                 self.stop()
                 if self.started:
                     raise ValueError("Could not stop current streams")
+                self.reset(self.interface)      # nothing of the old stream is played from here on
                 if stopping and running is not None:
                     self.check_free(self.running(), interface)      # stopping can take a second
             except BaseException:
@@ -686,7 +698,8 @@ function draw(f){const lines=f.lines;
  for(let i=0,j=0;i<384*rows;i++){let c=f.colours[i]*3;
  im.data[j++]=palette[c];im.data[j++]=palette[c+1];im.data[j++]=palette[c+2];im.data[j++]=255;}
  ctx.putImageData(im,0,0);}
-function newStream(){for(const s of playing)s.stop();playing.clear();history=new Int16Array(0);next=0;}
+function newStream(){for(const s of playing)s.stop();playing.clear();history=new Int16Array(0);next=0;
+ frames.length=waiting.length=0;}
 function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=next?v.getUint32(5,true):0;   // nothing is missing before the first sound
  if(rate!==playedRate){history=new Int16Array(0);playedRate=rate;}
  let pcm=new Int16Array((d.length-9)/2);for(let i=0;i<pcm.length;i++)pcm[i]=v.getInt16(9+2*i,true);
@@ -695,7 +708,9 @@ function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,tr
  let when=pcm.length?playTime(next,audio.currentTime,missing/rate,pcm.length/2/rate):null;if(!when)return;
  let filled=fillGap(history,missing,pcm,rate);
  let all=new Int16Array(filled.gap.length+filled.next.length);all.set(filled.gap);all.set(filled.next,filled.gap.length);
- let kept=new Int16Array(history.length+all.length);kept.set(history);kept.set(all,history.length);
+ if(when.skip)history=new Int16Array(0);
+ let heard=all.subarray(2*Math.round(when.skip*rate)),kept=new Int16Array(history.length+heard.length);
+ kept.set(history);kept.set(heard,history.length);
  history=kept.slice(Math.max(0,kept.length-rate/5));
  // The output stays stereo; a mono block has the same samples on both sides.
  let b=audio.createBuffer(2,all.length/2,rate);
