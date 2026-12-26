@@ -112,12 +112,13 @@ SECTIONS
   /* Call frame information for the hand-written assembly helpers in libgcc,
      which carry theirs in .eh_frame rather than in .debug_frame. Without
      KEEP, --gc-sections drops the section and a debugger cannot unwind a
-     stop taken inside one of those helpers. */
-  .eh_frame :
+     stop taken inside one of those helpers. INFO: for the .elf only, the
+     firmware itself does not use it. */
+  .eh_frame 0 (INFO) :
   {
     KEEP (*(.eh_frame))
     . = ALIGN(4);
-  } > memory
+  }
 
 
   /* initialized read/write data, accessed in RAM, placed in ROM, copied during boot */

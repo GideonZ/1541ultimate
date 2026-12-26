@@ -165,7 +165,7 @@ u2_rv: app_space_test openapi_check
 	@$(MAKE) -C tools
 	@$(MAKE) -C target/u2/riscv/boot1
 	@$(MAKE) -C target/u2/riscv/boot2
-	@$(MAKE) -C target/libs/riscv/lwip
+	@$(MAKE) -C target/libs/riscv/lwip SMALL=1
 	@$(MAKE) -C target/u2/riscv/ultimate
 	@$(APP_SPACE) measure u2
 	@$(MAKE) -C target/fpga/rv700dd
@@ -175,7 +175,7 @@ u2_rv: app_space_test openapi_check
 
 u2_rv_swonly: app_space_test openapi_check
 	@$(MAKE) -C tools
-	@$(MAKE) -C target/libs/riscv/lwip
+	@$(MAKE) -C target/libs/riscv/lwip SMALL=1
 	@$(MAKE) -C target/u2/riscv/ultimate
 	@$(APP_SPACE) measure u2
 	@$(MAKE) -C target/u2/riscv/updater

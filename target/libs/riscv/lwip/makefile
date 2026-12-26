@@ -8,10 +8,15 @@ MABI  ?= ilp32
 
 include ../../../common/environment.mk
 
-# Outputs
-RESULT    = $(shell pwd)/result
-OUTPUT    = ./output
-OUTPUT_FP = $(shell pwd)/output
+# Outputs. SMALL=1 is the library of the U2, whose flash is nearly full: register saves
+# in shared helpers and short assertions, 29 KB less and a little slower.
+ifeq ($(SMALL),1)
+VARIANT   = small/
+SMALLOPTS = -msave-restore -DLWIP_SHORT_ASSERT
+endif
+RESULT    = $(shell pwd)/$(VARIANT)result
+OUTPUT    = ./$(VARIANT)output
+OUTPUT_FP = $(shell pwd)/$(VARIANT)output
 
 PRJ      =  liblwip
 #PATH_SW  =  ../../../software
@@ -96,7 +101,7 @@ SRCS_CC	 =
 SRCS_ASM =  
 
 PATH_INC =  $(addprefix -I, $(VPATH))
-OPTIONS  = -march=$(MARCH) -mabi=$(MABI) -gdwarf-2 -Os -ffunction-sections -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000
+OPTIONS  = -march=$(MARCH) -mabi=$(MABI) -gdwarf-2 -Os $(SMALLOPTS) -ffunction-sections -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000
 COPTIONS = $(OPTIONS) -std=c99 
 CPPOPT   = $(OPTIONS) -fno-exceptions -fno-rtti
 LINK 	 = 
