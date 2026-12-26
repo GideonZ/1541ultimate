@@ -11,6 +11,7 @@
 #include "lwip/apps/mdns.h"
 #include "filemanager.h"
 #include "route_select.h"
+#include "tcp_port_reuse.h"
 #include "lwip_hooks.h"
 
 extern "C" {
@@ -545,6 +546,18 @@ static int netif_is_wireless(const struct netif *n)
 extern "C" struct netif *ultimate_ip4_route_src(const ip4_addr_t *src, const ip4_addr_t *dest)
 {
     return route_select(src, dest, netif_is_wireless);
+}
+
+extern "C" int ultimate_ip4_input(struct pbuf *p, struct netif *inp)
+{
+    (void)inp;
+    tcp_release_time_wait(p);
+    return 0; // lwIP handles the packet
+}
+
+extern "C" u32_t ultimate_tcp_isn(void)
+{
+    return tcp_first_sequence();
 }
 
 bool NetworkInterface :: bindSocket(int socket)

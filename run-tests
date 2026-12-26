@@ -514,6 +514,9 @@ SUITES: Sequence[Suite] = (
     # not stop them again until reboot. Ident is the smallest protocol probe.
     Suite("e2e", "ident-service-switch", "tests/e2e/network/ident_service_switch_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # A client may use its port again while the device still holds the old connection; the new one must not wait. 2 s.
+    Suite("e2e", "tcp-port-reuse", "tests/e2e/network/tcp_port_reuse_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # The device's own FTP server: a name it reports in a listing has to be a
     # name it accepts back for SIZE and DELE.
     # In smoke because nothing else there touches a filesystem. The rest of

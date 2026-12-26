@@ -149,6 +149,13 @@ IDENT_SWITCHES_LIVE = _fix(
     "firmware restart",
     (U2,))
 
+# What tests/e2e/network/tcp_port_reuse_test.py asserts. Not measured on a C64
+# Ultimate: listed because its releases predate the fix. Delete once it has it.
+TCP_PORT_REUSE = _fix(
+    "tcp-port-reuse",
+    "a new connection from a client port that was used a moment ago comes up at once",
+    (C64U,))
+
 # Measured with the argument sweep of tests/e2e/monitor/monitor_test.py, which
 # types a command argument character by character and reads the field back
 # with nothing re-sent, and an outstanding defect rather than a lagging
