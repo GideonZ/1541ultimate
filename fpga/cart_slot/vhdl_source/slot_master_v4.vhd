@@ -29,6 +29,7 @@ port (
 
     -- timing inputs
     vic_cycle       : in  std_logic;
+    no_dma_write    : in  std_logic := '0';
     dma_data_out    : in  std_logic;
     phi2_recovered  : in  std_logic;
     phi2_tick       : in  std_logic;
@@ -182,9 +183,9 @@ begin
                 --             !R__W  & _EXROM  & !_GAME );                   <-  NO BA: WRITES = IO SELECT
 
                 if do_sample_addr = '1' and phi2_recovered = '1' and
-                    -- for reads we'll only proceed if BA is active, for writes, we can proceed when it's not a vic cycle
-                    -- which is true for all CPU cycles *and* for the first three cycles after BA falls off.
-                    ((rwn_out_i = '1' and BA = '1') or (rwn_out_i = '0' and vic_cycle = '0')) then
+                    -- for reads we'll only proceed if BA is active, for writes, we can proceed in all CPU cycles
+                    -- *and* in the first two cycles after BA falls off.
+                    ((rwn_out_i = '1' and BA = '1') or (rwn_out_i = '0' and no_dma_write = '0')) then
                     state <= do_dma;
                 end if;
 
@@ -227,13 +228,15 @@ begin
     dma_resp.data <= data_d(2) when dma_ack_i='1' and rwn_out_i='1' else X"00";
     
     DATA_tri      <= '1' when (dma_n_i='0' and dma_data_out='1' and
-                               vic_cycle='0' and rwn_out_i='0') else '0';
+                               no_dma_write='0' and rwn_out_i='0') else '0';
                                
     ADDRESS_out   <= addr_out;
     ADDRESS_tri_h <= drive_ah;
     ADDRESS_tri_l <= drive_al;
     RWn_tri       <= drive_al;
-    RWn_out       <= rwn_out_i;
+    -- The third cycle after BA falls off is driven like any other, but a write that
+    -- waits there shows on the bus as a read.
+    RWn_out       <= rwn_out_i or no_dma_write;
     DMAn          <= dma_n_i;
 
 end gideon;
