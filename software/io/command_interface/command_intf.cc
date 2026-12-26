@@ -111,7 +111,7 @@ extern "C" BaseType_t command_interface_irq(void)
 	uint8_t new_flags = status_byte & ~CMD_IF_IRQMASK;
 	CMD_IF_IRQMASK_SET = new_flags;
 
-	BaseType_t retval;
+	BaseType_t retval = pdFALSE;
     if (xQueueSendFromISR(cmd_if.queue, &new_flags, &retval) != pdTRUE) {
         outbyte('\\');
     }
