@@ -18,7 +18,7 @@ extern "C" {
 void codec_init();
 void custom_hardware_init()
 {
-	puts("** U2+ / U64 NiosII System Init **");
+	puts("** U2+ / U64 System Init **");
 
     // Select Flash bank 1
 	REMOTE_FLASHSEL_1;

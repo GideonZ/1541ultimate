@@ -34,10 +34,8 @@ extern "C" {
 	#include "dump_hex.h"
 }
 
-#ifdef U64
-#ifndef RISCV
+#if U64 == 1
 #include "esp32.h"
-#endif
 #endif
 #include "acia.h"
 
@@ -128,10 +126,8 @@ SubsysResultCode_e FileTypeUpdate :: execute(SubsysCommand *cmd)
     // this is a hack!
     cmd->user_interface->host->release_ownership();
     file = NULL;
-#if U64
-#ifndef RISCV
+#if U64 == 1
     esp32.Quit();
-#endif
 #endif
 #ifndef RECOVERYAPP
     acia.deinit();

@@ -384,6 +384,22 @@ u64_clean:
 	@$(MAKE) -C target/u64/nios2/ultimate clean
 	@$(MAKE) -C target/u64/nios2/updater clean
 
+# The Ultimate 64 with the RiscV core instead of the Nios II (external/u64_riscv.sof)
+u64_riscv: esp32_raw_u64
+	@$(MAKE) u64_riscv_no_esp
+
+u64_riscv_no_esp:: app_space_test openapi_check
+	@$(MAKE) -C tools
+	@$(MAKE) -C target/libs/riscv/lwip
+	@$(MAKE) -C target/u64/riscv/ultimate
+	@$(APP_SPACE) measure u64_riscv
+	@$(MAKE) -C target/u64/riscv/updater
+	@cp target/u64/riscv/updater/result/update.app ./update_riscv.u64
+
+u64_riscv_clean:
+	@$(MAKE) -C target/u64/riscv/ultimate clean
+	@$(MAKE) -C target/u64/riscv/updater clean
+
 u64ii: app_space_test openapi_check esp32_u64ctrl
 	@mkdir -p u64ii
 	@$(MAKE) -C tools

@@ -33,6 +33,7 @@ class LimitTest(unittest.TestCase):
                 "u2plus": 0x140000,
                 "u2pl": 0x160000,
                 "u64": 0x170000,
+                "u64_riscv": 0x170000,
                 "u64e2_50t": 0x1E0000,
                 "u64e2_100t": 0x1C0000,
             },

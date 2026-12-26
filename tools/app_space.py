@@ -46,6 +46,11 @@ FIRMWARE_VARIANTS = {
         "partition": "flash_addresses_u64",
         "artifact": "target/u64/nios2/ultimate/result/ultimate.app",
     },
+    "u64_riscv": {
+        "name": "U64_RISCV",
+        "partition": "flash_addresses_u64",
+        "artifact": "target/u64/riscv/ultimate/result/ultimate.app",
+    },
     "u64e2_50t": {
         "name": "U64E2_50T",
         "partition": "flash_addresses_u64ii_50t",
