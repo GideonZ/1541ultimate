@@ -41,7 +41,7 @@ class NoConnection(Failure):
         self.local_port = local_port
 
 
-def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
+def get(host: str, port: int, password: str | None, local_port: int = 0) -> tuple[int, float]:
     """One GET /v1/version on a connection of its own: `(client port, seconds to connect)`.
 
     It reads to the end, so the device closes first and the client keeps nothing of the connection."""
@@ -64,7 +64,8 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
             time.sleep(0.02)
         seconds = time.monotonic() - started
         sock.settimeout(5.0)
-        sock.sendall(f"GET /v1/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+        secret = f"X-Password: {password}\r\n" if password else ""
+        sock.sendall(f"GET /v1/version HTTP/1.1\r\nHost: {host}\r\n{secret}Connection: close\r\n\r\n".encode())
         answer = b""
         while data := sock.recv(4096):
             answer += data
@@ -73,23 +74,21 @@ def get(host: str, port: int, local_port: int = 0) -> tuple[int, float]:
         return local_port, seconds
 
 
-def used_again(host: str, port: int) -> None:
+def used_again(host: str, port: int, password: str | None) -> None:
     slowest = 0.0
     lost: list[int] = []
-
-    def connected(local_port: int = 0) -> tuple[int, float]:
+    done = 0
+    while done < ROUNDS:
         try:
-            return get(host, port, local_port)
+            local_port, _ = get(host, port, password)
+            for _ in range(2):
+                slowest = max(slowest, get(host, port, password, local_port)[1])
+            done += 1
         except NoConnection as exc:
+            # One can be a packet that was lost. The device still waits for the end of that handshake, so take a new port.
             lost.append(exc.local_port)
-            if len(lost) > 1:       # one can be a packet that was lost
+            if len(lost) > 1:
                 raise Failure(f"no connection from the ports {lost} within {CONNECT_S} s") from None
-            return get(host, port, exc.local_port)
-
-    for _ in range(ROUNDS):
-        local_port, _ = connected()
-        for _ in range(2):
-            slowest = max(slowest, connected(local_port)[1])
     detail(f"slowest connect from a port used before: {slowest * 1000:.0f} ms")
 
 
@@ -108,7 +107,7 @@ def main() -> int:
         note_assumed_fix(machine_lib.TCP_PORT_REUSE, machine.kind)
     try:
         with check("a new connection from a port that was used a moment ago"):
-            used_again(target, targets.parse(args.host).rest_port)
+            used_again(target, targets.parse(args.host).rest_port, args.password or None)
     except (Failure, OSError) as exc:
         suite_fail(SUITE, format_exception(exc))
         return 1
