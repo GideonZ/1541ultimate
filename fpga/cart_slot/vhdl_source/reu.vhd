@@ -90,6 +90,7 @@ architecture gideon of reu is
     signal reu_read_reg : std_logic_vector(7 downto 0) := (others => '0');
 
     signal verify_error : std_logic;
+    signal verify_tail : std_logic := '0';
     signal trans_done   : std_logic;
     signal irq_pend     : std_logic;
     signal reserved     : std_logic_vector(2 downto 0);
@@ -206,8 +207,12 @@ begin
         end procedure;
 
         variable r: unsigned(7 downto 0);
+        variable last_byte: boolean;
+        variable two_bytes: boolean;
     begin
         if rising_edge(clock) then
+            last_byte := (count(15 downto 0) = 1 and not g_extended) or (count = 1 and g_extended);
+            two_bytes := (count(15 downto 0) = 2 and not g_extended) or (count = 2 and g_extended);
             r := "000" & slot_req.io_address(4 downto 0);
             if io_write='1' then  --$DF00-$DF1F, decoded below in a concurrent statement
                 case r is
@@ -342,15 +347,41 @@ begin
             when do_read_c64 =>
                 if c64_rack='1' then
                     c64_req <= '0';
+                    -- The bus master lets go of DMA once in a cycle, right after its end. The
+                    -- data of a read is there only then, and what follows it would let that
+                    -- moment pass and cost the CPU a cycle. So where the read of the last byte
+                    -- is the last access to the C64, DMA is given up as soon as it is under way.
+                    -- Not on the U64, where there is no bus master and this is the DMA line itself.
+                    if last_byte and command.mode /= c_mode_swap and not g_no_dma_delay then
+                        reu_dma_n <= '1';
+                    end if;
                 end if;
                 if c64_dack='1' then
                     c64_read_reg <= dma_resp.data;
 
                     case command.mode is
                         when c_mode_verify =>
-                            if dma_resp.data /= reu_read_reg then
+                            if verify_tail = '1' then
+                                -- the last byte, read behind an error on the one before it
+                                verify_tail <= '0';
+                                if dma_resp.data = reu_read_reg then
+                                    trans_done <= '1';
+                                end if;
+                                transfer_end;
+                            elsif dma_resp.data /= reu_read_reg then
+                                -- A 17xx has stepped past the byte that differs, and it has
+                                -- counted it. On the last byte it reports the end of the block
+                                -- as well. On the one before the last it reads the last one
+                                -- too, without stepping, and reports the end if that is equal.
                                 verify_error <= '1';
-                                state <= idle;
+                                next_address;
+                                if two_bytes then
+                                    verify_tail <= '1';
+                                    reu_req <= '1';
+                                    state <= do_read_reu;
+                                else
+                                    transfer_end;
+                                end if;
                             else
                                 next_address;
                                 state <= check_end;
@@ -404,6 +435,7 @@ begin
                 state        <= idle;
                 reserved     <= (others => '0');
                 verify_error <= '0';
+                verify_tail  <= '0';
                 trans_done   <= '0';
                 reu_dma_n    <= '1';
 
