@@ -310,6 +310,7 @@ architecture structural of slot_server_v4 is
     signal slot_req         : t_slot_req;
     signal slot_resp        : t_slot_resp := c_slot_resp_init;
     signal slot_resp_reu    : t_slot_resp := c_slot_resp_init;
+    signal slot_resp_reu_m  : t_slot_resp := c_slot_resp_init;
     signal slot_resp_cart   : t_slot_resp := c_slot_resp_init;
     signal slot_resp_sid    : t_slot_resp := c_slot_resp_init;
     signal slot_resp_cmd    : t_slot_resp := c_slot_resp_init;
@@ -1042,7 +1043,17 @@ begin
         
     end generate;
 
-    slot_resp <= or_reduce(slot_resp_reu & slot_resp_cart & slot_resp_sid & slot_resp_cmd &
+    -- The REU answers on all of $DF00-$DF1F. Where the command interface is switched on
+    -- and has its eight registers there, these are its own.
+    process(slot_resp_reu, slot_resp_cmd)
+    begin
+        slot_resp_reu_m <= slot_resp_reu;
+        if slot_resp_cmd.reg_output = '1' then
+            slot_resp_reu_m.reg_output <= '0';
+        end if;
+    end process;
+
+    slot_resp <= or_reduce(slot_resp_reu_m & slot_resp_cart & slot_resp_sid & slot_resp_cmd &
                            slot_resp_samp & slot_resp_acia);
 
     p_probe_end_delay: process(clock)
