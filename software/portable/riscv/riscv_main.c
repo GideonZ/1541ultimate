@@ -98,7 +98,7 @@ void freertos_risc_v_application_interrupt_handler(void)
 		do_switch = pdTRUE;
 	}
 	if (pending & 0x10) {
-		do_switch = command_interface_irq();
+		do_switch |= command_interface_irq();
 	}
 	if (pending & 0x08) {
 		do_switch |= tape_recorder_irq();

@@ -60,9 +60,10 @@ void TapeController :: poll_static(void *a)
 {
 	TapeController *tc = (TapeController *)a;
 	while(1) {
-		tc->lock("tape poll");
-		tc->poll();
-		tc->unlock();
+		if (tc->lock("tape poll")) {
+			tc->poll();
+			tc->unlock();
+		}
 		if (PLAYBACK_STATUS & C2N_STAT_ENABLED) {
 			vTaskDelay(5);
 		} else {
