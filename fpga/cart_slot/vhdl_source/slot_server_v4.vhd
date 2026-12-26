@@ -210,7 +210,12 @@ architecture structural of slot_server_v4 is
     signal phi2_recovered  : std_logic;
     signal prepare_dma     : std_logic;
     signal vic_cycle       : std_logic;
-    signal no_dma_write    : std_logic;
+    signal ba_low          : std_logic;
+    signal ba_low_end      : std_logic;
+    signal swap_decide     : std_logic;
+    signal dma_force       : std_logic;
+    signal dma_first       : std_logic := '0';
+    signal dma_last        : std_logic := '0';
     signal dma_data_out    : std_logic;
     signal do_sample_addr  : std_logic;
     signal do_sample_io    : std_logic;
@@ -555,8 +560,10 @@ begin
         dma_data_out    => dma_data_out,
         clock_det       => status.clock_detect,
         vic_cycle       => vic_cycle,    
-        no_dma_write    => no_dma_write,
+        ba_low          => ba_low,
+        ba_low_end      => ba_low_end,
         prepare_dma     => prepare_dma,
+        swap_decide     => swap_decide,
 
         refr_inhibit    => mem_refr_inhibit,
         reqs_inhibit    => reqs_inhibit,
@@ -693,7 +700,10 @@ begin
         
             -- timing inputs
             vic_cycle       => vic_cycle,    
-            no_dma_write    => no_dma_write,
+            ba_low          => ba_low,
+            dma_force       => dma_force,
+            dma_first       => dma_first,
+            dma_last        => dma_last,
             dma_data_out    => dma_data_out,
             prepare_dma     => prepare_dma,
             phi2_recovered  => phi2_recovered,
@@ -885,6 +895,13 @@ begin
 
             -- system interface
             phi2_tick       => do_io_event,
+            ba              => ba_c,
+            ba_low          => ba_low,
+            ba_low_end      => ba_low_end,
+            swap_decide     => swap_decide,
+            dma_force       => dma_force,
+            dma_first       => dma_first,
+            dma_last        => dma_last,
             reu_dma_n       => reu_dma_n,
             inhibit         => status.c64_stopped,
             size_ctrl       => control.reu_size,

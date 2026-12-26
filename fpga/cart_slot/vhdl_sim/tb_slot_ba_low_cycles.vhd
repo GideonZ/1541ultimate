@@ -14,8 +14,8 @@
 -- Checked in each of three clock shapes, with and without PHI2 edge recovery:
 --   * no PHI2 half of the CPU is left undriven
 --   * the cartridge drives nothing while the VIC has the bus
---   * DMA writes take place in the first two cycles after BA has gone low,
---     never in the third; a write that waits there shows on the bus as a read
+--   * DMA writes take place in the first cycle after BA has gone low, never
+--     later; a write that waits there shows on the bus as a read
 --   * R/W does not change within a half cycle that the cartridge drives
 --------------------------------------------------------------------------------
 library ieee;
@@ -61,7 +61,7 @@ architecture test of slot_ba_low_cycles_run is
     signal phi2_recovered   : std_logic;
     signal dma_data_out     : std_logic;
     signal vic_cycle        : std_logic;
-    signal no_dma_write     : std_logic;
+    signal ba_low           : std_logic;
     signal prepare_dma      : std_logic;
     signal do_sample_addr   : std_logic;
     signal do_io_event      : std_logic;
@@ -125,7 +125,7 @@ begin
         dma_data_out    => dma_data_out,
         clock_det       => open,
         vic_cycle       => vic_cycle,
-        no_dma_write    => no_dma_write,
+        ba_low          => ba_low,
         prepare_dma     => prepare_dma,
         refr_inhibit    => open,
         reqs_inhibit    => open,
@@ -152,7 +152,7 @@ begin
         DATA_out        => open,
         DATA_tri        => data_tri,
         vic_cycle       => vic_cycle,
-        no_dma_write    => no_dma_write,
+        ba_low          => ba_low,
         dma_data_out    => dma_data_out,
         phi2_recovered  => phi2_recovered,
         phi2_tick       => phi2_tick,
@@ -308,11 +308,11 @@ begin
                 if total(v_vic_hits, 0, c_cycles_per_line-1) /= 0 then
                     fail("the cartridge drives the bus in a cycle of the VIC");
                 end if;
-                if v_writes(c_first_ba_low) = 0 or v_writes(c_first_ba_low + 1) = 0 then
-                    fail("no DMA write in the first two cycles after BA low");
+                if v_writes(c_first_ba_low) = 0 then
+                    fail("no DMA write in the first cycle after BA low");
                 end if;
-                if total(v_writes, c_first_ba_low + 2, c_last_vic) /= 0 then
-                    fail("a DMA write later than the second cycle after BA low");
+                if total(v_writes, c_first_ba_low + 1, c_last_vic) /= 0 then
+                    fail("a DMA write later than the first cycle after BA low");
                 end if;
                 if v_rw_glitches /= 0 then
                     fail("R/W changes within a half cycle");

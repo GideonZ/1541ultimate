@@ -32,8 +32,10 @@ port (
     dma_data_out    : out std_logic;
     clock_det       : out std_logic;
     vic_cycle       : out std_logic;    
-    no_dma_write    : out std_logic;
+    ba_low          : out std_logic;
+    ba_low_end      : out std_logic;
     prepare_dma     : out std_logic;
+    swap_decide     : out std_logic;
 
     refr_inhibit    : out std_logic;
     reqs_inhibit    : out std_logic;
@@ -70,8 +72,8 @@ begin
     -- The VIC takes the bus in the fourth cycle after BA has gone low. The three cycles
     -- before that are still CPU cycles; with DMA low nobody but the cartridge drives them.
     vic_cycle      <= '1' when (ba_hist = "0000") else '0';
-    -- DMA writes are limited to the first two of those three cycles.
-    no_dma_write   <= '1' when (ba_hist(2 downto 0) = "000") else '0';
+    -- BA as it was when the cycle started
+    ba_low         <= not ba_hist(0);
 
     phi2_recovered <= phi2_rec_i;
     phi2_tick      <= phi2_tick_i;
@@ -175,6 +177,20 @@ begin
             prepare_dma <= '0';
             if phase_l = c_400ns then
                 prepare_dma <= '1';
+            end if;
+
+            -- Just before that, BA has the value it will have in the next cycle, and there
+            -- is time left for the REU to ask for an access in that cycle.
+            if phase_l >= c_400ns - 8 and phase_l < c_400ns - 2 and phi2_rec_i = '0' then
+                swap_decide <= '1';
+            else
+                swap_decide <= '0';
+            end if;
+
+            -- BA near the end of the CPU cycle. When the VIC switches a sprite on, BA goes low
+            -- only after the cycle has started.
+            if phase_h = c_400ns then
+                ba_low_end <= not BA;
             end if;
 
             if phase_h = c_80ns then

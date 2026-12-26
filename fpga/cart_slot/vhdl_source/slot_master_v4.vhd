@@ -29,7 +29,10 @@ port (
 
     -- timing inputs
     vic_cycle       : in  std_logic;
-    no_dma_write    : in  std_logic := '0';
+    ba_low          : in  std_logic := '0'; -- BA at the start of the cycle
+    dma_force       : in  std_logic := '0'; -- the REU's write does not wait for BA
+    dma_first       : in  std_logic := '0'; -- the REU's write is the first of a copy to the C64
+    dma_last        : in  std_logic := '0'; -- or the last one
     dma_data_out    : in  std_logic;
     phi2_recovered  : in  std_logic;
     phi2_tick       : in  std_logic;
@@ -73,7 +76,23 @@ architecture gideon of slot_master_v4 is
     signal state     : t_state;
     
     signal dma_rack     : std_logic;
+    signal phi2_rec_d   : std_logic := '0';
+    signal wrote        : std_logic := '0'; -- the previous cycle was a DMA write, with BA high
+    signal dma_wait     : std_logic;
+    signal is_first     : std_logic := '0'; -- dma_first and dma_last of the access under way
+    signal is_last      : std_logic := '0';
+    signal was_low      : std_logic := '0'; -- BA was low in the previous cycle
+    signal write_early  : std_logic;
 begin
+    -- A 17xx stops for the VIC after a read as soon as BA is low. After a write it does
+    -- one more access first, a read or a write. This is what VICE's reu.c does.
+    -- The last byte of a copy to the C64 does not get that access; it waits.
+    dma_wait <= ba_low and (is_last or not wrote) and not (dma_force and not vic_cycle);
+
+    -- The first byte of a copy to the C64 is written in the first cycle with BA low, but
+    -- that does not count: it is written again after the pause.
+    write_early <= dma_wait and is_first and not was_low;
+
     process(clock)
         variable stop : boolean;
     begin
@@ -81,6 +100,16 @@ begin
             data_d(0) <= DATA_in;
             data_d(1 to 7) <= data_d(0 to 6);
             dma_rack  <= '0';
+
+            phi2_rec_d <= phi2_recovered;
+            if phi2_rec_d='1' and phi2_recovered='0' then -- end of CPU cycle
+                if state = do_dma and rwn_out_i = '0' and ba_low = '0' then
+                    wrote <= '1';
+                else
+                    wrote <= '0';
+                end if;
+                was_low <= ba_low;
+            end if;
             
             -- consecutive write counter (match counter)
             if do_sample_addr='1' and phi2_recovered='1' then -- count CPU cycles only (sample might become true for VIC cycles)
@@ -135,6 +164,8 @@ begin
                     DATA_out  <= dma_req.data;
                     addr_out  <= std_logic_vector(dma_req.address);
                     rwn_out_i <= dma_req.read_writen;
+                    is_first  <= dma_first;
+                    is_last   <= dma_last;
                     state     <= check_dma;
                 elsif reu_active='1' and reu_dma_n='1' and do_io_event='1' then
                     dma_n_i  <= '1';
@@ -183,9 +214,7 @@ begin
                 --             !R__W  & _EXROM  & !_GAME );                   <-  NO BA: WRITES = IO SELECT
 
                 if do_sample_addr = '1' and phi2_recovered = '1' and
-                    -- for reads we'll only proceed if BA is active, for writes, we can proceed in all CPU cycles
-                    -- *and* in the first two cycles after BA falls off.
-                    ((rwn_out_i = '1' and BA = '1') or (rwn_out_i = '0' and no_dma_write = '0')) then
+                    dma_wait = '0' then
                     state <= do_dma;
                 end if;
 
@@ -228,15 +257,15 @@ begin
     dma_resp.data <= data_d(2) when dma_ack_i='1' and rwn_out_i='1' else X"00";
     
     DATA_tri      <= '1' when (dma_n_i='0' and dma_data_out='1' and
-                               no_dma_write='0' and rwn_out_i='0') else '0';
+                               (dma_wait='0' or write_early='1') and rwn_out_i='0') else '0';
                                
     ADDRESS_out   <= addr_out;
     ADDRESS_tri_h <= drive_ah;
     ADDRESS_tri_l <= drive_al;
     RWn_tri       <= drive_al;
-    -- The third cycle after BA falls off is driven like any other, but a write that
-    -- waits there shows on the bus as a read.
-    RWn_out       <= rwn_out_i or no_dma_write;
+    -- The cycles in which an access waits, before the VIC takes the bus, are driven like
+    -- any other, but a write that waits shows on the bus as a read.
+    RWn_out       <= rwn_out_i or (dma_wait and not write_early);
     DMAn          <= dma_n_i;
 
 end gideon;
