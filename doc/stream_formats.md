@@ -228,7 +228,8 @@ its picture has 1,452 bytes. A coded video packet of 60 bytes has bit 15 set and
 
 ## Audio over Ethernet
 
-A packet has 770 bytes, 4 ms of sound.
+A packet has 770 bytes, 4 ms of sound. No WiFi sound packet has this length, so the length of a sound packet tells its
+format: 770 bytes are samples, and every other length is coded sound.
 
 | Bytes | Field |
 | --- | --- |
@@ -236,15 +237,16 @@ A packet has 770 bytes, 4 ms of sound.
 | 2-769 | 192 pairs of samples, left before right. A sample has 16 bits with sign. |
 
 **Know which stream a packet belongs to.** Coded sound that is played as samples is noise at full level and can damage
-hearing. A WiFi packet can also have 770 bytes, and packets of the other interface can still arrive after a change, so
-neither the length nor the content of a packet tells the formats apart. A receiver does this instead:
+hearing. Packets of the other interface, or of the stream before, can still arrive after a change. A receiver does this:
 
 - It uses another port for every start, because both interfaces can have the same address, and uses none of them again
   for some time.
 - After a start, it reads the entry of its own stream in the list. It drops every packet that does not come from
   `source_ip`, and stops when it does not know the `encoding`: `raw` for video and `pcm` for sound over Ethernet,
   `context` and `rice` over WiFi. Until then it plays silence.
-- It drops an Ethernet packet that has not 770 bytes, and a WiFi packet that the decoder below refuses.
+- It receives into a buffer of more than 1,440 bytes, because a longer packet that is cut to 770 bytes looks like samples.
+- It drops an Ethernet packet that has not 770 bytes, and a WiFi packet that has 770 bytes or that the decoder below
+  refuses.
 - When a stream starts, it discards the sound of the one before.
 
 ## Audio over WiFi
@@ -258,6 +260,9 @@ long for one packet is two packets. Every packet can be decoded alone. No packet
 | 2 | Bits 4-7: sound format, 0 for the format described here. Bit 0: straight line prediction for channel 0. Bit 1: the same for channel 1. Bit 2: mono, only channel 0 is sent. Bit 3: 24 kHz, otherwise 48 kHz. With bit 2 set, bit 1 is 0. |
 | 3 | Half the number of the first pair of the block in this packet: 0, or in the second packet of a divided block the place where it goes on |
 | from 4 | Bits, the lowest bit of each byte first. Unused bits of the last byte are 0. |
+
+**Never 770 bytes.** A packet that would have 770 bytes, the length of an Ethernet sound packet, gets one more byte of 0
+and has 771 bytes.
 
 **Unknown format.** A receiver must check bits 4-7 of byte 2 first. When they are not 0, it drops the packet, plays
 silence for that block and reports an unknown sound format. Of such a packet, only bytes 0-1 and bits 4-7 of byte 2 have
@@ -351,7 +356,10 @@ def decode_sound(packet):
             break
     if first + len(pairs) != size and (first or flags & 12):
         raise ValueError("only stereo at 48 kHz is divided, and into two packets")
-    if (at + 7) >> 3 != len(packet) or any(not -32768 <= v <= 32767 for pair in pairs for v in pair):
+    end = (at + 7) >> 3
+    if end == 770:                            # the length of Ethernet sound: one more byte of 0
+        end = 771 if packet[-1] == 0 else 0
+    if end != len(packet) or any(not -32768 <= v <= 32767 for pair in pairs for v in pair):
         raise ValueError("invalid packet")
     return first, pairs, mono
 ```

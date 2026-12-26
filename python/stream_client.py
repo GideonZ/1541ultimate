@@ -87,7 +87,10 @@ def sound_packet(data):
             break
     if first + len(pcm) // 2 != size and (first or flags & 12):
         raise ValueError("Invalid audio packet")
-    if 4 + (8 * at - count + 7) // 8 != len(data) or not -32768 <= min(pcm) <= max(pcm) <= 32767:
+    end = 4 + (8 * at - count + 7) // 8
+    if end == 770 and data[-1] == 0:
+        end = 771               # one more byte of 0, because 770 bytes are Ethernet sound
+    if end != len(data) or len(data) == 770 or not -32768 <= min(pcm) <= max(pcm) <= 32767:
         raise ValueError("Invalid audio packet")
     return first, struct.pack("<{}h".format(len(pcm)), *pcm), mono
 

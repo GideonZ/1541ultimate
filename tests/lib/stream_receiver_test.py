@@ -166,6 +166,14 @@ def case_sound_vectors():
            "the divided block is not two packets with one number")
     expect([len(packet) for packet in vectors("sound")["exact"][1]] == [1424, 240],
            "a packet of exactly 1,424 bytes does not end there")
+    padded, = vectors("sound")["reserved"][1]
+    expect(len(padded) == 771 and padded[-1] == 0, "a packet that would have 770 bytes has not one more of 0")
+    for wrong in (padded[:-1], padded[:-1] + b"\1"):
+        try:
+            sr.decode_sound(wrong)
+        except sr.StreamFormatError:
+            continue
+        raise Failure(f"a packet of {len(wrong)} bytes with the end {wrong[-1]} was decoded")
     prop_sound_vectors()
     with patched(sr, "SOUND_FULL", sr.SOUND_FULL + 1):
         must_fail("a packet that ends one byte later", prop_sound_vectors)
@@ -215,6 +223,7 @@ def case_document():
     text = DOCUMENT.read_text()
     prop_document(text)
     for label, old, new in (("a division after 1,425 bytes", ">= 1424:", ">= 1425:"),
+                            ("a packet of 770 bytes", "771 if packet[-1] == 0 else 0", "770"),
                             ("another start value", "start = 300 if", "start = 299 if"),
                             ("another frame number in the picture example", "```hex\n00 00 d2 04", "```hex\n00 00 d3 04")):
         expect(old in text, f"{old!r} is not in the document")

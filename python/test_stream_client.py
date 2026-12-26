@@ -1014,16 +1014,15 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(device.calls, [])
 
     def test_late_packets_of_the_other_interface_are_not_played(self):
-        # 770 bytes of Wi-Fi sound are noise at full level as samples, and some of these tones decode as Wi-Fi sound.
-        rnd = random.Random(599)
-        wifi, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
-        self.assertEqual(len(wifi), 770)
+        # Wi-Fi sound that is cut to 770 bytes is noise at full level as samples.
+        wifi, = se.encode_block(se.sound_reserved(), "stereo")[0]
+        self.assertEqual(len(wifi), 771)
         flipped = wifi[:400] + bytes([wifi[400] ^ 4]) + wifi[401:]
         tones = [struct.pack("<H", 2) + struct.pack("<384h", *(round(8000 * math.sin(2 * math.pi * (n + at) / 45))
                                                               for n in range(192) for _ in range(2))) for at in range(45)]
         device = self.device()
         client = self.client(device)
-        for link, late in (("wifi", tones), ("ethernet", [wifi, flipped, bytes(770)])):
+        for link, late in (("wifi", tones), ("ethernet", [wifi, wifi[:770], flipped, bytes(770)])):
             client.switch(link)
             for data in late:
                 self.send(client, "audio", device.source["wifi" if link == "ethernet" else "ethernet"], data)

@@ -239,7 +239,10 @@ def decode_sound(data: bytes) -> tuple[int, list[tuple[int, int]], bool]:
         out.append((values[0], values[0]) if mono else (values[0], values[0] + values[1]))
         if i & 1 and 8 * at - count >= limit:
             break
-    if SOUND_HEADER_BYTES + (8 * at - count + 7) // 8 != size_of_packet:
+    end = SOUND_HEADER_BYTES + (8 * at - count + 7) // 8
+    if end == WIRED_AUDIO_PACKET_BYTES and data[-1] == 0:
+        end += 1        # one more byte of 0, because this length is that of wired sound
+    if end != size_of_packet or size_of_packet == WIRED_AUDIO_PACKET_BYTES:
         raise StreamFormatError(f"Wi-Fi sound packet of {size_of_packet} bytes does not end after its "
                                 f"{len(out)} pairs")
     if any(not -32768 <= sample <= 32767 for pair in out for sample in pair):

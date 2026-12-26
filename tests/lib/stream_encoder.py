@@ -204,7 +204,8 @@ def encode_block(chunk, channel_mode: str = "auto", tolerance: int = AUTO_TOLERA
             mean[channel] += u - (mean[channel] >> 3)
         index += 1
         if n + 1 == size or (n & 1 and len(bits.out) >= SOUND_FULL):
-            packets.append(bits.end())
+            packet = bits.end()
+            packets.append(packet + bytes(len(packet) == 770))     # 770 bytes are Ethernet sound
             bits = None
     return packets, [int(gain[0] > 0), 0 if mono else int(gain[1] > 0)]
 
@@ -285,6 +286,12 @@ def sound_exact() -> list[tuple[int, int]]:
     return [(rng.randint(-32767, 32767), rng.randint(-32767, 32767)) for _ in range(SOUND_PAIRS)]
 
 
+def sound_reserved() -> list[tuple[int, int]]:
+    """One block of noise that takes 770 bytes, so its packet has 771."""
+    rng = random.Random(599)
+    return [(rng.randint(-52, 52), rng.randint(-52, 52)) for _ in range(SOUND_PAIRS)]
+
+
 def sound_ramp() -> list[tuple[int, int]]:
     """One block of 48 kHz pairs: both sides fall from 100 to 0 in steps of 5, then silence."""
     return [(max(0, 100 - 5 * (n // 2)),) * 2 for n in range(SOUND_PAIRS)]
@@ -293,4 +300,5 @@ def sound_ramp() -> list[tuple[int, int]]:
 # name: (source, channel mode, 24 kHz)
 SOUNDS = {"stereo": (sound_stereo, "auto", False), "mono": (sound_mono, "auto", False),
           "divided": (sound_divided, "stereo", False), "exact": (sound_exact, "stereo", False),
+          "reserved": (sound_reserved, "stereo", False),
           "half": (sound_stereo, "stereo", True), "ramp": (sound_ramp, "auto", False)}
