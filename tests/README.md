@@ -324,6 +324,7 @@ e2e:
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
+  hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
   iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
@@ -378,6 +379,7 @@ e2e:
   stream-routing                    .      .      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
+  tcp-port-reuse                    .      .      x      x      x
   telnet-drain                      .      x      x      x      x
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
@@ -396,6 +398,16 @@ e2e:
   usb-bulk-out-integrity            .      .      .      x      x
   usb-mouse                         x      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
+  vice-cia                          .      .      .      x      x
+  vice-cpu                          .      .      .      x      x
+  vice-drive                        .      .      .      x      x
+  vice-general                      .      .      .      x      x
+  vice-interrupts                   .      .      .      x      x
+  vice-lorenz                       .      .      .      x      x
+  vice-memory                       .      .      .      x      x
+  vice-sid                          .      .      .      x      x
+  vice-testbench-known              .      x      x      x      x
+  vice-vicii                        .      .      .      x      x
   wake-on-wifi                      .      .      .      x      x
   web-index                         .      .      .      x      x
   web-theme                         .      .      .      x      x
@@ -423,8 +435,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     38     99    122    122
-  suite runs                       16     38     99    244    366
+  suites                           16     39    101    134    134
+  suite runs                       16     39    101    268    402
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

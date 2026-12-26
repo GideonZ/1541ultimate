@@ -8,6 +8,8 @@ use work.core_pkg.all;
 entity csr is
 generic (
     g_hart_id   : natural := 0;
+    g_trng      : boolean := false;
+    g_trng_raw  : boolean := false;
     g_version   : std_logic_vector(31 downto 0) := X"475A0001"
 );
 port
@@ -22,6 +24,7 @@ port
 end entity;
 
 architecture arch of csr is
+    constant c_seed         : std_logic_vector(11 downto 0) := X"015";
     constant c_mstatus      : std_logic_vector(11 downto 0) := X"300";
     constant c_misa         : std_logic_vector(11 downto 0) := X"301";
     constant c_mie          : std_logic_vector(11 downto 0) := X"304";
@@ -31,6 +34,7 @@ architecture arch of csr is
     constant c_mcause       : std_logic_vector(11 downto 0) := X"342";
     --constant c_mtval        : std_logic_vector(11 downto 0) := X"343";
     constant c_mip          : std_logic_vector(11 downto 0) := X"344";
+    constant c_trng_raw     : std_logic_vector(11 downto 0) := X"7C0"; -- custom
 
     constant marchid    : std_logic_vector(31 downto 0) := X"00000013";
     constant mimpid     : std_logic_vector(31 downto 0) := g_version;
@@ -51,8 +55,11 @@ architecture arch of csr is
 
     signal rdata        : std_logic_vector(31 downto 0) := (others => '0');
     signal wdata        : std_logic_vector(31 downto 0) := (others => '0');
+    signal seed         : std_logic_vector(31 downto 0);
+    signal trng_raw     : std_logic_vector(31 downto 0);
 begin
     with csr_i.address select rdata <=
+        seed        when c_seed,     -- seed (Zkr; reading has a side effect)
         --          when X"F11", -- Vendor ID
         marchid     when X"F12", -- Architecture ID (R/O)
         mimpid      when X"F13", -- Implementation ID (R/O)
@@ -71,6 +78,7 @@ begin
         mcause      when c_mcause,   -- mcause
         --          when c_mtval,    -- mtval
         mip         when c_mip,      -- mip
+        trng_raw    when c_trng_raw, -- raw samples of the TRNG (custom; reading has a side effect)
         X"00000000" when others;
 
     with csr_i.oper select wdata <=
@@ -94,6 +102,52 @@ begin
 
     -- report pending interrupt in mip
     mip_mei <= int_i;
+
+    r_trng: if g_trng generate
+        constant c_rings    : positive := 6;
+        signal raw          : std_logic_vector(c_rings-1 downto 0);
+        signal seed_read    : std_logic;
+        signal raw_read     : std_logic;
+        signal raw_write    : std_logic;
+    begin
+        seed_read <= csr_i.enable and ena_i when csr_i.address = c_seed else '0';
+        raw_read  <= csr_i.enable and ena_i when csr_i.address = c_trng_raw else '0';
+        -- Not for CSRRS / CSRRC, because CSRR is a CSRRS with x0
+        raw_write <= raw_read when csr_i.oper = CSR_WRITE else '0';
+
+        i_rings: entity work.trng_rings
+        generic map (
+            g_rings => c_rings
+        )
+        port map (
+            clock   => clock,
+            reset   => reset,
+            raw_o   => raw
+        );
+
+        i_trng: entity work.trng
+        generic map (
+            g_rings      => c_rings,
+            g_raw_access => g_trng_raw
+        )
+        port map (
+            clock   => clock,
+            reset   => reset,
+            raw_i   => raw,
+            read_i  => seed_read,
+            seed_o  => seed,
+
+            raw_write_i  => raw_write,
+            raw_select_i => csr_i.wdata(2 downto 0),
+            raw_read_i   => raw_read,
+            raw_o        => trng_raw
+        );
+    end generate;
+
+    r_no_trng: if not g_trng generate
+        seed <= (others => '0');
+        trng_raw <= (others => '0');
+    end generate;
     
     process(clock)
     begin

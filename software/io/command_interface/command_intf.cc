@@ -80,6 +80,8 @@ CommandInterface :: CommandInterface() : SubSystem(SUBSYSID_CMD_IF)
     }
     target = CMD_TARGET_NONE;
     cart_mode = 0;
+    queue_overflows = 0;
+    dropped_flags = 0;
     ticket = 0;
     defer_requested = false;
     pending_target = CMD_TARGET_NONE;
@@ -111,9 +113,10 @@ extern "C" BaseType_t command_interface_irq(void)
 	uint8_t new_flags = status_byte & ~CMD_IF_IRQMASK;
 	CMD_IF_IRQMASK_SET = new_flags;
 
-	BaseType_t retval;
+	BaseType_t retval = pdFALSE;
     if (xQueueSendFromISR(cmd_if.queue, &new_flags, &retval) != pdTRUE) {
-        outbyte('\\');
+        cmd_if.queue_overflows++; // no printing from an interrupt handler
+        cmd_if.dropped_flags |= new_flags; // still masked; the server unmasks them
     }
 	return retval;
 }
@@ -268,6 +271,20 @@ void CommandInterface :: handle_event(uint8_t status_byte)
             reply_to_command(data, status, pending_no_reply);
             CMD_IF_IRQMASK_CLEAR = CMD_NEW_COMMAND;
         }
+    }
+
+    // A flag whose post did not fit is still asserted and masked. Unmask it to raise it
+    // again, once the queue is empty: what was posted before it, an abort that ends it
+    // among them, is handled first. The queue was full at the drop, so this is reached.
+    // One step: a flag already unmasked, raised after the queue test, would be posted
+    // by its own interrupt and then again by this unmask.
+    if (dropped_flags) {
+        portENTER_CRITICAL();
+        if (uxQueueMessagesWaiting(queue) == 0) {
+            CMD_IF_IRQMASK_CLEAR = dropped_flags;
+            dropped_flags = 0;
+        }
+        portEXIT_CRITICAL();
     }
 }
 

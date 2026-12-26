@@ -10,7 +10,7 @@
 
 extern "C" BaseType_t command_interface_irq(void);
 extern "C" void ResetInterruptHandlerCmdIf(void);
-extern "C" void outbyte(int c) { putchar(c); }
+extern "C" void outbyte(int c);
 
 static int checks = 0;
 static int failures = 0;
@@ -37,15 +37,43 @@ static struct Gateware {
     int idle_validates;         // VALIDATE written while the state was 00
     bool hold_irq;              // the C64 acts, and the ISR has not run yet
     bool in_irq;
+    int irq_entries;            // times the ISR was entered
+    int case_irq_entries;       // the same, since the case began; bounded
 } gw;
+
+#define IRQ_ENTRY_LIMIT 100
+
+// The console, which no interrupt handler may write: it can block, or enable interrupts.
+static int irq_console_writes = 0;
+
+extern "C" void outbyte(int c)
+{
+    if (gw.in_irq) {
+        irq_console_writes++;
+    }
+    putchar(c);
+}
 
 uint8_t *uci_model_memory(void) { return gw.memory; }
 
 static void gw_irq(void)
 {
     // io_irq <= '1' when (handshake_in and not irq_mask) /= "000"
-    if (!gw.hold_irq && !gw.in_irq && (gw.handshake_in & ~gw.irq_mask & 7)) {
+    // A level: the ISR is entered again for as long as it holds. A critical section keeps
+    // it out until it is left. The bound ends a spin, in the ISR or between it and the
+    // server, and fails the case.
+    while (!gw.hold_irq && !gw.in_irq && !*host_rtos_critical_depth() &&
+           (gw.handshake_in & ~gw.irq_mask & 7)) {
+        if (gw.case_irq_entries >= IRQ_ENTRY_LIMIT) {
+            if (gw.case_irq_entries++ == IRQ_ENTRY_LIMIT) {
+                failures++;
+                printf("FAIL %s: the interrupt was entered %d times\n", current, IRQ_ENTRY_LIMIT);
+            }
+            break;
+        }
+        gw.case_irq_entries++;
         gw.in_irq = true;
+        gw.irq_entries++;
         command_interface_irq();
         gw.in_irq = false;
     }
@@ -207,6 +235,7 @@ static void begin(const char *name)
 {
     current = name;
     fake.clear();
+    gw.case_irq_entries = 0;
     // The C64 is idle, as after the abort that every test ends with.
     c64_abort();
     run_server();
@@ -483,10 +512,153 @@ static void test_gateware_reset_first(void)
     expect_next_command_works();
 }
 
+// The queue is full when a C64 flag raises the interrupt, so its post is dropped.
+static void test_full_queue_in_irq(void)
+{
+    begin("full queue in the interrupt handler");
+    fill_queue(0x08);
+    irq_console_writes = 0;
+    uint32_t overflows = cmd_if.queue_overflows;
+    c64_abort();
+    CHECK(irq_console_writes == 0);
+    CHECK(cmd_if.queue_overflows == overflows + 1);
+    run_server();
+    expect_next_command_works();
+}
+
+// A dropped post leaves its flag masked. The server must unmask it once it has caught up,
+// or the C64 is never heard on that flag again.
+static void test_new_command_dropped(void)
+{
+    begin("new command dropped from a full queue");
+    fill_queue(0x08);
+    gw.irq_entries = 0;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    CHECK(gw.irq_entries == 1);            // no spin while the queue stays full
+    CHECK(fake.parses == 0);
+    run_server();
+    CHECK(gw.irq_entries == 2);            // raised once more, and posted
+    CHECK(fake.parses == 1);
+    CHECK(response_is("NOW"));
+    CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
+}
+
+static void test_abort_dropped(void)
+{
+    begin("abort dropped from a full queue");
+    start_deferred(c_cmd_fake, sizeof(c_cmd_fake));
+    fill_queue(0x08);
+    gw.irq_entries = 0;
+    c64_abort();
+    CHECK(gw.irq_entries == 1);
+    run_server();
+    CHECK(gw.irq_entries == 2);
+    CHECK(fake.aborts == 1);
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
+    expect_next_command_works();
+}
+
+// The queue fills with C64 resets while the server does not run, then a command is lost.
+static void test_resets_fill_queue(void)
+{
+    begin("queue full of resets, then a new command");
+    for (int i = 0; i < 16; i++) {
+        c64_reset();
+    }
+    gw.irq_entries = 0;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    CHECK(gw.irq_entries == 1);
+    run_server();                          // the resets end that command
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
+    expect_next_command_works();
+}
+
+// The flag is raised again only behind everything queued before it: a reset in the queue
+// ends the command, and must not leave an item for it that is then read as a null command.
+static void test_dropped_behind_reset(void)
+{
+    begin("dropped command behind a queued reset");
+    uint8_t item = 0x08;
+    for (int i = 0; i < 15; i++) {
+        xQueueSend(cmd_if.queue, &item, 0);
+    }
+    c64_reset();
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    run_server();
+    CHECK(fake.parses == 0);
+    CHECK(gw.state == 0 && gw.handshake_in == 0 && gw.irq_mask == 0);
+    expect_next_command_works();
+}
+
+// Both flags of one overflow are raised again, not only the last one dropped.
+static void test_two_flags_dropped(void)
+{
+    begin("two flags dropped from a full queue");
+    fill_queue(0x08);
+    gw.irq_entries = 0;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    c64_abort();
+    CHECK(gw.irq_entries == 2);
+    CHECK(gw.irq_mask == (CMD_NEW_COMMAND | CMD_ABORT_DATA));
+    run_server();
+    CHECK(fake.aborts == 1);
+    CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
+    c64_abort();
+    run_server();
+    expect_next_command_works();
+}
+
+// The C64 aborts just after the server has found its queue empty. The abort's flag was
+// dropped earlier and has been unmasked since, by the abort of a reset.
+static bool abort_injected;
+
+static void abort_at_empty_queue(QueueHandle_t, int waiting)
+{
+    if (waiting == 0) {
+        host_rtos_waiting_hook() = NULL;
+        abort_injected = true;
+        c64_abort();
+    }
+}
+
+static void serve_one(void)
+{
+    uint8_t item;
+    if (xQueueReceive(cmd_if.queue, &item, 0) == pdTRUE) {
+        cmd_if.handle_event(item);
+    }
+}
+
+static void test_abort_at_unmask(void)
+{
+    begin("abort while a dropped abort is unmasked");
+    uint8_t item = 0x08;
+    for (int i = 0; i < 15; i++) {
+        xQueueSend(cmd_if.queue, &item, 0);
+    }
+    c64_reset();  // its abort takes the last place
+    c64_abort();  // dropped
+    abort_injected = false;
+    host_rtos_waiting_hook() = abort_at_empty_queue;
+    for (int i = 0; i < 16 && !abort_injected; i++) {
+        serve_one();
+    }
+    host_rtos_waiting_hook() = NULL;
+    CHECK(abort_injected);
+    CHECK(uxQueueMessagesWaiting(cmd_if.queue) == 1); // the abort is posted once
+    // The C64 sends its next command as soon as the abort is answered. A second abort
+    // item would wipe it, and it would be read as a null command.
+    serve_one();
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    run_server();
+    CHECK(response_is("NOW"));
+}
+
 int main(int argc, char **argv)
 {
     const char *only = (argc > 1) ? argv[1] : NULL;
     command_targets[7] = &fake;
+    host_rtos_critical_exit_hook() = gw_irq;
     CMD_IF_IRQMASK_CLEAR = 7; // as run_task does
     vTaskPrioritySet(NULL, PRIO_C64_SERVICE); // as the task is created
 
@@ -505,6 +677,13 @@ int main(int argc, char **argv)
         { "preempt",      test_wake_preempts },
         { "older",        test_older_report_after_newer },
         { "gw-reset",     test_gateware_reset_first },
+        { "irq-full",     test_full_queue_in_irq },
+        { "drop-new",     test_new_command_dropped },
+        { "drop-abort",   test_abort_dropped },
+        { "drop-resets",  test_resets_fill_queue },
+        { "drop-order",   test_dropped_behind_reset },
+        { "drop-two",     test_two_flags_dropped },
+        { "drop-race",    test_abort_at_unmask },
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!only || !strcmp(only, cases[i].name)) {

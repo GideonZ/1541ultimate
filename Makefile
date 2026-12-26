@@ -79,8 +79,11 @@ host_tests:
 	@$(MAKE) -C target/pc/linux/powerstate test
 	@$(MAKE) -C target/pc/linux/wolmagic test
 	@$(MAKE) -C target/pc/linux/wifireply test
+	@$(MAKE) -C software/wifi/size_tests test
 	@$(MAKE) -C software/io/wifi/tests
+	@$(MAKE) -C software/io/i2c/tests
 	@$(MAKE) -C software/io/tape/tests
+	@$(MAKE) -C software/io/tape/tests/controller
 	@$(MAKE) -C software/wifi/tests
 	@$(MAKE) -C software/wifi/uart_tests
 	@$(MAKE) -C target/pc/linux/recoverymanifest test

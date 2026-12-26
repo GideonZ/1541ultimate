@@ -60,12 +60,14 @@ int Assembly :: connect_to_server(void)
     memcpy(&serv_addr.sin_addr.s_addr, ret_host->h_addr, ret_host->h_length);
     serv_addr.sin_port = htons(HOSTPORT);
 
-    if (connect(sock_fd, (struct sockaddr *)&serv_addr,sizeof(serv_addr)) < 0) {
+    wait.progress(); // the name lookup is not part of the wait
+    if (connect_sliced(sock_fd, &serv_addr, wait) < 0) {
         printf("Connection failed.\n");
         close(sock_fd);
         return -1;
     }
     // printf("Connection succeeded.\n");
+    set_socket_slices(sock_fd);
     this->socket_fd = sock_fd;
     return sock_fd;
 }
@@ -105,7 +107,8 @@ JSON *Assembly :: get_presets(void)
 // out of every caller; only request_binary() hands its user context onwards.
 JSON *Assembly :: receive_json(void)
 {
-    bool complete = get_response(socket_fd, collect_in_buffer, response);
+    wait.progress(); // the server waits for the response from here
+    bool complete = get_response(socket_fd, collect_in_buffer, response, &wait);
     close_connection();
     t_BufferedBody *body = (t_BufferedBody *) response.userContext;
     response.userContext = NULL;
@@ -225,7 +228,8 @@ void Assembly :: request_binary(const char *path, const char *filename)
 
     if (connect_to_server() >= 0) { // resets userContext to NULL
         send(this->socket_fd, request.c_str(), request.length(), MSG_DONTWAIT);
-        bool complete = get_response(this->socket_fd, write_to_temp_a64, response);
+        wait.progress(); // the server waits for the response from here
+        bool complete = get_response(this->socket_fd, write_to_temp_a64, response, &wait);
         close_connection();
         if (!complete) {
             // get_response has already aborted collection and closed the file.

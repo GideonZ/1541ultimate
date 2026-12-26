@@ -528,7 +528,7 @@ esp_err_t attempt_connect(const char *ssid, const char *passwd, uint8_t authmode
     if (err == ESP_OK) {
         err = esp_wifi_connect();
     }
-    ESP_LOGI(TAG, "Connecting to %s, with password %s, mode %d -> Err = %d", ssid, passwd, authmode, err);
+    ESP_LOGI(TAG, "Connecting to %s, mode %d -> Err = %d", ssid, authmode, err);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to connect: %d", err);
     }
@@ -559,7 +559,7 @@ void wifi_list_aps(void)
             len = 68;
             err = nvs_get_str(handle, key, pw_entry, &len);
             if (err == ESP_OK) {
-                ESP_LOGI(TAG, "Stored AP %d: '%s' '%s'", i, ssid_entry, pw_entry);
+                ESP_LOGI(TAG, "Stored AP %d: '%s'", i, ssid_entry);
             } else {
                 ESP_LOGI(TAG, "Stored AP %d: Failed to get password: %d", i, err);
             }

@@ -12,6 +12,7 @@ SRCS_CC = assembly.cc http_request.cc json.cc mystring.cc pattern.cc small_print
           filesystem_a64.cc directory.cc partition.cc blockdev.cc init_function.cc \
           test_assembly.cc
 OPTIONS = -g -O0 -ffunction-sections -fdata-sections -DRUNS_ON_PC -DMHS_PORT=8001 \
+          -DHTTP_REQUEST_TIMEOUT_MS=2000 \
           -Wno-format -Wno-format-extra-args -fsanitize=address,undefined \
           -fno-sanitize-recover=all
 COPTIONS = $(OPTIONS) -std=gnu99
