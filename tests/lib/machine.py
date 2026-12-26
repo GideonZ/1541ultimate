@@ -352,6 +352,16 @@ CPU_PORT_WRITE_REACHES_RAM = _fix(
     "cycle in the RAM underneath",
     (C64U,))
 
+# What tests/e2e/io/c64/georam_dma_load_test.py asserts (#400). It is in the
+# cartridge logic of the FPGA image, as Magic Desk Plus above, so no shipped
+# image has it and all three kinds are listed. Delete a kind once
+# `--assume-fix` passes on it.
+GEORAM_SURVIVES_DMA_LOAD = _fix(
+    "georam-survives-dma-load",
+    "a configured GeoRAM is still there for a program the device has loaded "
+    "and started by DMA",
+    (U64, U2, C64U))
+
 # Every fix at once, for a sweep that asks whether the lagging line has caught
 # up rather than about one behaviour.
 ASSUME_ALL = "all"

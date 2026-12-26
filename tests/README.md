@@ -323,6 +323,7 @@ e2e:
   ftp-server                        x      x      x      x      x
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
+  georam-dma-load                   .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
   hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
