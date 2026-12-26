@@ -443,3 +443,7 @@ PROHIBIT PRIMARY NET "i_riscv/i_core/i_decode/N_726_i" ;
 PROHIBIT PRIMARY NET "i_double_freq_bridge/busy" ;
 PROHIBIT PRIMARY NET "i_riscv/i_core/N_268_i" ;
 PROHIBIT PRIMARY NET "i_riscv/i_core/N_268" ;
+PROHIBIT PRIMARY NET "i_riscv/i_dmem/N_879_i" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/dat_o_ret_63s_1" ;
+PROHIBIT PRIMARY NET "i_riscv/un1_i_dcache_1[69]" ;
+PROHIBIT PRIMARY NET "i_riscv.i_core.i_csr.r_trng.i_rings.run" ;

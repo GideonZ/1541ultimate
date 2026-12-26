@@ -24,6 +24,7 @@ use work.core_pkg.all;
 entity decode_comb is
 generic (
     g_mult          : boolean := true;
+    g_trng          : boolean := false;
     g_trap_illegal  : boolean := true
 );
 port (
@@ -48,7 +49,7 @@ architecture gideon of decode_comb is
     signal inst_type    : t_instruction_type;
     signal imm_value    : std_logic_vector(31 downto 0);
 begin
-    process(program_counter, interrupt, inst_valid, inst_func3, inst_imm12, inst_opcode, inst_type, imm_value)
+    process(program_counter, interrupt, inst_valid, instruction, inst_type, imm_value)
         variable opcode_idx   : natural range 0 to 31;
 
         procedure illegal is
@@ -252,6 +253,10 @@ begin
             when others =>
                 null;
             end case;
+            -- The 'seed' CSR does not allow read-only access: CSRRS/C(I) with x0 or 0
+            if g_trng and g_trap_illegal and inst_imm12 = X"015" and inst_func3(1) = '1' and inst_rs1 = "00000" then
+                illegal;
+            end if;
 
         when others =>
             if g_trap_illegal then
