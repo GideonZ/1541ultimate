@@ -39,8 +39,14 @@ static struct Gateware {
     bool in_irq;
     int irq_entries;            // times the ISR was entered
     int case_irq_entries;       // the same, since the case began; bounded
-    void (*on_validate)(void);  // the C64, acting right after the next VALIDATE
+    int accept_after;           // -1: off. The C64 accepts the next validated block after
+    bool accept_counting;       // this many more register accesses of the server
+    void (*c64_watch)(void);    // a C64 program that watches $DF1C between the server's steps
+    bool c64_acting;
 } gw;
+
+// The C64 runs beside the server: it can act after any register access.
+static void c64_turn(bool validated);
 
 #define IRQ_ENTRY_LIMIT 100
 
@@ -80,7 +86,7 @@ static void gw_irq(void)
     }
 }
 
-uint8_t uci_model_read(int reg)
+static uint8_t gateware_read(int reg)
 {
     switch (reg) {
     case 0x0: return gw.slot_base;
@@ -103,6 +109,14 @@ uint8_t uci_model_read(int reg)
     return 0xFF;
 }
 
+uint8_t uci_model_read(int reg)
+{
+    uint8_t value = gateware_read(reg);
+    c64_turn(false);
+    return value;
+}
+
+// One write is one clock: every bit of it has taken effect before the C64 can see any.
 void uci_model_write(int reg, uint8_t value)
 {
     switch (reg) {
@@ -118,11 +132,6 @@ void uci_model_write(int reg, uint8_t value)
             }
             gw.state = 2 | ((value & 0x20) ? 1 : 0);
             gw.response_read = 0;
-            if (gw.on_validate) {
-                void (*act)(void) = gw.on_validate;
-                gw.on_validate = NULL;
-                act();
-            }
         }
         if (value & 0x80) { gw.state = 0; gw.response_read = 0; }
         break;
@@ -134,6 +143,7 @@ void uci_model_write(int reg, uint8_t value)
     case 0xD: gw.response_length = (gw.response_length & 0xFF) | ((value & 7) << 8); break;
     }
     gw_irq();
+    c64_turn(reg == 0x2 && (value & 0x10));
 }
 
 // --- the C64 --------------------------------------------------------------------------
@@ -164,6 +174,25 @@ static void c64_accept(void)
         gw.state &= ~2;
     }
     gw_irq();
+}
+
+static void c64_turn(bool validated)
+{
+    if (gw.in_irq || gw.c64_acting) {
+        return;
+    }
+    gw.c64_acting = true;
+    if (validated && gw.accept_after >= 0) {
+        gw.accept_counting = true;
+    }
+    if (gw.accept_counting && (gw.accept_after-- == 0)) {
+        gw.accept_counting = false;
+        c64_accept();
+    }
+    if (gw.c64_watch) {
+        gw.c64_watch();
+    }
+    gw.c64_acting = false;
 }
 
 static void c64_reset(void)
@@ -199,6 +228,7 @@ static void fill_queue(uint8_t item)
 static Message c_reply_now  = { 3, true, (uint8_t *)"NOW" };
 static Message c_reply_late = { 4, true, (uint8_t *)"LATE" };
 static Message c_reply_part = { 4, false, (uint8_t *)"PART" };
+static Message c_reply_mid[] = { { 4, false, (uint8_t *)"MID1" }, { 4, false, (uint8_t *)"MID2" } };
 static Message c_reply_end  = { 3, true, (uint8_t *)"END" };
 
 class FakeTarget : public CommandTarget
@@ -243,8 +273,9 @@ public:
     }
     void get_more_data(Message **reply, Message **status)
     {
+        c64_turn(false); // the C64 goes on while the next block is fetched
+        *reply = (--parts > 0) ? &c_reply_mid[more_requests % 2] : &c_reply_end;
         more_requests++;
-        *reply = (--parts > 0) ? &c_reply_part : &c_reply_end;
         *status = &c_status_ok;
     }
     bool is_quick(Message *command) { return command->message[1] == 0x01; }
@@ -260,6 +291,9 @@ static void begin(const char *name)
 {
     current = name;
     fake.clear();
+    gw.accept_after = -1;
+    gw.accept_counting = false;
+    gw.c64_watch = NULL;
     gw.case_irq_entries = 0;
     // The C64 is idle, as after the abort that every test ends with.
     c64_abort();
@@ -679,26 +713,141 @@ static void test_abort_at_unmask(void)
     CHECK(response_is("NOW"));
 }
 
-// The server can be preempted right after it has validated a block, and the C64 can read
-// that block and accept it before the server goes on. That accept must not be lost.
-static void test_accept_at_validate(void)
+// A reply of three blocks, up to the point where the C64 has been given the first one.
+static void start_three_blocks(void)
 {
-    begin("next block accepted as soon as it is validated");
     fake.parts = 2;
     c64_push(c_cmd_fake, sizeof(c_cmd_fake));
     run_server();
     CHECK(response_is("PART") && gw.state == 3);
+}
+
+static void test_next_blocks(void)
+{
+    begin("three blocks, each accepted after the server is done");
+    start_three_blocks();
     c64_accept();
-    gw.on_validate = c64_accept; // the second block, at once
     run_server();
-    CHECK(fake.more_requests == 2);
-    CHECK(response_is("END"));
-    CHECK(gw.state == 2);        // not left BUSY with no accept pending
+    CHECK(fake.more_requests == 1); // one block for one accept
+    CHECK(response_is("MID1") && gw.state == 3);
     CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
     c64_accept();
     run_server();
+    CHECK(fake.more_requests == 2);
+    CHECK(response_is("END") && gw.state == 2);
+    c64_accept();
+    run_server();
+    CHECK(fake.more_requests == 2 && gw.state == 0);
+}
+
+// The server can be preempted after any register access, and the C64 can read a block and
+// accept it as soon as it is validated. Every such point is tried; none may lose the accept.
+static void test_accept_at_validate(void)
+{
+    bool reached = true;
+    int delay;
+    for (delay = 0; reached && delay < 50; delay++) {
+        begin("next block accepted while the server is still at it");
+        start_three_blocks();
+        c64_accept();
+        gw.accept_after = delay; // counted from the validation of the second block
+        run_server();
+        reached = (gw.accept_after < 0);
+        if (!reached) { // the server finished first
+            gw.accept_after = -1;
+            c64_accept();
+            run_server();
+        }
+        CHECK(fake.more_requests == 2);
+        CHECK(response_is("END"));
+        CHECK(gw.state == 2); // not left BUSY with no accept pending
+        CHECK(gw.handshake_in == 0 && gw.irq_mask == 0);
+        c64_accept();
+        run_server();
+        CHECK(gw.state == 0);
+        expect_next_command_works();
+    }
+    CHECK(!reached && delay >= 2);
+}
+
+// $DF1C bit 1 tells the C64 that its accept is still being handled.
+static const char *watch_next;
+static int watch_early;
+
+static void watch_accept_bit(void)
+{
+    if (!(gw.handshake_in & 2) && !response_is(watch_next)) {
+        watch_early++;
+    }
+}
+
+static void test_accept_bit_until_valid(void)
+{
+    static const char *const next[] = { "MID1", "END" };
+    begin("accept bit stays set until the next block is valid");
+    start_three_blocks();
+    for (int i = 0; i < 2; i++) {
+        c64_accept();
+        CHECK(gw.handshake_in & 2);
+        watch_next = next[i];
+        watch_early = 0;
+        gw.c64_watch = watch_accept_bit;
+        run_server();
+        gw.c64_watch = NULL;
+        CHECK(watch_early == 0);
+        CHECK(!(gw.handshake_in & 2) && response_is(next[i]));
+    }
+}
+
+// The read loop of ultimateii-dos-lib: while (uii_isdataavailable()) { read; uii_accept(); }
+// uii_accept() writes $02 and then waits for bit 1 to clear.
+static struct {
+    bool accepting, done;
+    int blocks;
+    char received[32];
+} client;
+
+static void client_step(void)
+{
+    while (!client.done) {
+        if (client.accepting) {
+            if (gw.handshake_in & 2) {
+                return; // still in uii_accept()
+            }
+            client.accepting = false;
+        }
+        // uii_isdataavailable(): $DF1C bit 7
+        if (!((gw.state & 2) && !(gw.handshake_in & 4) && gw.response_read < gw.response_length)) {
+            client.done = true;
+            break;
+        }
+        strncat(client.received, (char *)gw.memory + 0x800 + RESP_START, gw.response_length);
+        gw.response_read = gw.response_length;
+        client.blocks++;
+        client.accepting = true;
+        c64_accept();
+    }
+}
+
+static void test_client_waits_for_accept_bit(void)
+{
+    begin("client that waits for the accept bit, then asks for data");
+    fake.parts = 3;
+    c64_push(c_cmd_fake, sizeof(c_cmd_fake));
+    run_server();
+    memset(&client, 0, sizeof(client));
+    gw.c64_watch = client_step;
+    gw.c64_acting = true;
+    client_step();
+    gw.c64_acting = false;
+    for (int i = 0; i < 8; i++) {
+        run_server();
+    }
+    gw.c64_watch = NULL;
+    CHECK(client.done);
+    CHECK(client.blocks == 4);
+    CHECK(!strcmp(client.received, "PARTMID1MID2END"));
     CHECK(gw.state == 0);
-    expect_next_command_works();
 }
 
 int main(int argc, char **argv)
@@ -731,7 +880,10 @@ int main(int argc, char **argv)
         { "drop-order",   test_dropped_behind_reset },
         { "drop-two",     test_two_flags_dropped },
         { "drop-race",    test_abort_at_unmask },
+        { "next-blocks",  test_next_blocks },
         { "accept-race",  test_accept_at_validate },
+        { "accept-bit",   test_accept_bit_until_valid },
+        { "accept-wait",  test_client_waits_for_accept_bit },
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         if (!only || !strcmp(only, cases[i].name)) {
