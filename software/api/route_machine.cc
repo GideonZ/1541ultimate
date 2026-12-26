@@ -369,6 +369,12 @@ API_DOC(GET, machine, readmem,
                 "multi-byte value (a pointer, a counter) can be read mid-update, because the bytes "
                 "are read about 35 us apart.\n"
                 "\n"
+                "While a UCI reply is waiting to be accepted, the read stops the processor as mode=stop "
+                "does, until the program accepts it, or the C64 is reset; this has the same IEC risk as "
+                "mode=stop. Only the UCI reply registers are protected this way: other registers that "
+                "change when read (interrupt and status flags, auto-incrementing data ports) can still "
+                "be affected by a live read.\n"
+                "\n"
                 "mode=stop stops the processor for one copy, which is much faster for large reads on those "
                 "machines but can break an IEC transfer or a print job in progress. The other products "
                 "stop the processor in either mode.")
