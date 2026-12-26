@@ -828,6 +828,22 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(device.running["audio", "ethernet"], "127.0.0.1:%d" % (port + 10))
         self.assertEqual(device.running["audio", "wifi"], "127.0.0.1:%d" % port)
 
+    def test_nothing_plays_while_the_other_interface_sends_to_the_same_port(self):
+        device, port = self.device(), free_ports()
+        client = self.client(device, audio_port=port)
+        client.switch("wifi")
+        # Somebody starts this in the menu while the viewer stops its streams.
+        device.after_stop = {("audio", "wifi"): "127.0.0.1:%d" % (port + 10)}
+        with self.assertRaisesRegex(ValueError, "same port"):
+            client.switch("ethernet")
+        self.assertEqual((client.senders, client.started), ({}, set()))
+
+    def test_ports_that_do_not_exist_are_refused(self):
+        for port in ("0", "65445", "65446", "-1"):
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("stream_client.py")), "127.0.0.1:1",
+                                     "--no-browser", "--audio-port", port], capture_output=True, text=True, timeout=30)
+            self.assertEqual("65445" in result.stderr, port in ("65446", "-1"), result.stderr)
+
     def test_a_port_that_is_taken_is_not_tried_again(self):
         device, port = self.device(), free_ports()
         client = self.client(device, audio_port=port)

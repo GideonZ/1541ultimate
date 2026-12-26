@@ -422,6 +422,8 @@ class Client:
                         if item["encoding"] != FORMATS[kind, interface] or not item["source_ip"]:
                             raise ValueError("The device sends {} over {} in a format that this viewer does not know: {}"
                                              .format(kind, interface, item["encoding"]))
+                        if any(other["ip"] == item["ip"] and other["interface"] != interface for other in running):
+                            raise ValueError("The device sends to the same port over the other interface. Try again")
                         senders[kind] = item["source_ip"]
                 self.senders = senders
             except BaseException:
@@ -752,6 +754,8 @@ def main():
         p.add_argument("--" + flag)
     p.add_argument("--password", default=os.environ.get("U64_PASS"), help="default: the environment variable U64_PASS")
     args = p.parse_args()
+    if not all(0 <= port <= 65445 for port in (args.video_port, args.audio_port)):
+        p.error("A stream port must be from 0 to 65445")
     for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.default_int_handler)
