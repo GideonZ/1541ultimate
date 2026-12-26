@@ -8,6 +8,8 @@
 #if U64
 #include "keyboard_usb.h"
 #include "joystick_output.h"
+#include "wifi_streamer.h"
+#include "u64_config.h"
 extern "C" void route_input_note_menu_button(void);
 extern "C" void route_input_release_rest_mouse(void);
 extern "C" bool push_active_menu_button(void) __attribute__((weak));
@@ -517,6 +519,107 @@ API_CALL(PUT, machine, debugreg, NULL, ARRAY( { { "value", P_REQUIRED } }))
     sprintf(buf, "%02X", U64_DEBUG_REGISTER);
     resp->json->add("value", buf);
     resp->json_response(HTTP_OK);
+}
+
+typedef struct {
+    StreamRamFile *file;
+    bool raw;
+    bool encoded;
+} screenshot_target_t;
+
+static void screenshot_write(void *context, const uint8_t *data, int length)
+{
+    ((StreamRamFile *)context)->write((uint8_t *)data, length);
+}
+
+// Runs while the driver holds the screenshot lock, so the frame cannot change underneath.
+static void screenshot_frame(void *context, const uint8_t *frame, int lines)
+{
+    screenshot_target_t *target = (screenshot_target_t *)context;
+    if (target->raw) {
+        screenshot_write(target->file, frame, lines * WSTR_LINE_BYTES);
+    } else {
+        uint8_t rgb[16][3];
+        U64Config::get_palette_rgb(rgb);
+        target->encoded = WifiStreamer::write_png(screenshot_write, target->file, frame, lines, rgb);
+    }
+}
+
+API_DOC(GET, machine, screenshot,
+    TAG("Machine")
+    SUMMARY("Take a screenshot of the VIC output")
+    DESCRIPTION("Returns the next complete VIC frame, with or without a running stream. The "
+                "picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC.\n"
+                "\n"
+                "`format=png` returns a PNG file with the active VIC palette.\n"
+                "\n"
+                "`format=raw` returns VIC colour numbers, 192 bytes per line, top line first. A "
+                "byte holds two pixels, the left one in the low nibble.")
+    PATH("/v1/machine:screenshot", "getScreenshot", "")
+    PARAM("format", "string", "`png` for a PNG file, `raw` for colour numbers.", "png", "raw")
+    PARAM_ENUM("format", "png,raw")
+    RESPONSE("200", "image/png", "", "The frame, as `image/png` for `format=png` and as `application/octet-stream` for `format=raw`.", "")
+    RESPONSE("200", "application/octet-stream", "", "", "")
+    RESPONSE_ERROR("400", "Format must be png or raw", "")
+    RESPONSE_ERROR("500", "Out of memory", "")
+    RESPONSE_ERROR("501", "The FPGA has no WiFi stream block", "")
+    RESPONSE_ERROR("503", "The screenshot did not complete in time", "")
+    RESPONSE_ERROR("503", "An earlier screenshot is still pending in the hardware", "")
+    RESPONSE_ERROR("503", "Every attempt of the screenshot ended early", "")
+)
+API_CALL(GET, machine, screenshot, NULL, ARRAY( { { "format", P_OPTIONAL } }))
+{
+    const char *format = args.get_or("format", "png");
+    const bool raw = (strcmp(format, "raw") == 0);
+    if (!raw && (strcmp(format, "png") != 0)) {
+        resp->error("Format must be png or raw");
+        resp->json_response(HTTP_BAD_REQUEST);
+        return;
+    }
+    if (!wifiStreamer) {
+        resp->error("The FPGA has no WiFi stream block");
+        resp->json_response(HTTP_NOT_IMPLEMENTED);
+        return;
+    }
+
+    screenshot_target_t target;
+    target.file = new StreamRamFile(4096);
+    target.raw = raw;
+    target.encoded = true;
+
+    wstr_result_t result = wifiStreamer->screenshot(screenshot_frame, &target);
+    if (!target.encoded) {
+        result = WSTR_ERR_NO_MEMORY;
+    }
+    if (result == WSTR_OK) {
+        target.file->setFileName(raw ? "screenshot.raw" : "screenshot.png");
+        resp->attachment = target.file;
+        if (raw) {
+            resp->binary_response();
+        } else {
+            resp->binary_response("image/png", true);
+        }
+        return;
+    }
+    delete target.file;
+    switch (result) {
+    case WSTR_ERR_NO_MEMORY:
+        resp->error("Out of memory");
+        resp->json_response(HTTP_INTERNAL_SERVER_ERROR);
+        break;
+    case WSTR_ERR_TIMEOUT:
+        resp->error("The screenshot did not complete in time");
+        resp->json_response(HTTP_SERVICE_UNAVAILABLE);
+        break;
+    case WSTR_ERR_BUSY:
+        resp->error("An earlier screenshot is still pending in the hardware");
+        resp->json_response(HTTP_SERVICE_UNAVAILABLE);
+        break;
+    default:
+        resp->error("Every attempt of the screenshot ended early");
+        resp->json_response(HTTP_SERVICE_UNAVAILABLE);
+        break;
+    }
 }
 #endif
 

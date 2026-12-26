@@ -34,6 +34,18 @@
 #include "mps_printer.h"
 #include "mps_png.h"
 
+#ifndef NOT_ULTIMATE
+#include "iec_printer.h"    /* Only to handle progression bar while printing */
+#include "FreeRTOS.h"
+#include "task.h"
+
+static void png_block_done(void)
+{
+    iec_printer->updateFlushProgressBar();
+    vTaskDelay(2);    // Force task switch and prevent holding CPU for too long
+}
+#endif /* NOT_ULTIMATE */
+
 /************************************************************************
 *                                                                       *
 *               G L O B A L   M O D U L E   V A R I A B L E S           *
@@ -531,6 +543,9 @@ MpsPrinter::setColorMode(bool mode, bool init)
     lodepng_state.encoder.zlibsettings.nicematch    = 64;
 
     lodepng_state.encoder.zlibsettings.lazymatching = true;
+#ifndef NOT_ULTIMATE
+    lodepng_state.encoder.zlibsettings.block_done   = png_block_done;
+#endif
 
     /* Initialise color palette for memory bitmap and file output */
     lodepng_palette_clear(&lodepng_state.info_png.color);

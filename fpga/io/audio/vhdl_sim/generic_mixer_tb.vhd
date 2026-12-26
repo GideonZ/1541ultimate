@@ -56,11 +56,33 @@ architecture tb of generic_mixer_tb is
         return ret;
     end function;
 
+    -- The output drops the lowest bit of the sum and is limited to 24 bits
+    function clipped(sum : integer) return integer is
+        variable half : integer := to_integer(shift_right(to_signed(sum, 32), 1));
+    begin
+        if half > 8388607 then
+            return 8388607;
+        elsif half < -8388608 then
+            return -8388608;
+        end if;
+        return half;
+    end function;
+
     signal expected_L   : integer;
     signal expected_R   : integer;    
     
 begin
-    inputs <= make_signed_array(c_inputs);
+    -- A source puts out its new sample in the clock of 'start'. Left and right have to use that one.
+    process(clock)
+    begin
+        if rising_edge(clock) then
+            if reset = '1' then
+                inputs <= (others => to_signed(1000, 18));
+            elsif start = '1' then
+                inputs <= make_signed_array(c_inputs);
+            end if;
+        end if;
+    end process;
                 
     process
         variable L, R   : integer := 0;
@@ -117,7 +139,15 @@ begin
         start <= '1';
         wait until clock = '1';
         start <= '0';
-        wait;
+        for i in 0 to 2*inputs'length + 8 loop
+            wait until clock = '1';
+        end loop;
+        assert to_integer(signed(out_L)) = clipped(expected_L)
+            report "left: " & integer'image(to_integer(signed(out_L))) & ", expected: " & integer'image(clipped(expected_L)) severity failure;
+        assert to_integer(signed(out_R)) = clipped(expected_R)
+            report "right: " & integer'image(to_integer(signed(out_R))) & ", expected: " & integer'image(clipped(expected_R)) severity failure;
+        report "PASS";
+        std.env.finish;
     end process;
 end architecture;
 

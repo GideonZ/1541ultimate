@@ -109,7 +109,7 @@ class FirmwareTest(unittest.TestCase):
 
     def test_the_streams_route_belongs_to_the_ultimate_64_only(self):
         self.assertTrue(any(p.startswith("/v1/streams/") for p in self.paths_of("u64")))
-        self.assertFalse(any(p.startswith("/v1/streams/") for p in self.paths_of("u2")))
+        self.assertFalse(any(p.startswith("/v1/streams") for p in self.paths_of("u2")))
 
     def test_a_call_that_can_only_refuse_declares_no_success(self):
         """Pinned, because getting this wrong is invisible until a client is generated.

@@ -40,6 +40,10 @@
  *   PATH_PARAM_ENUM(name, "a,b,c")               optional
  *   PARAM(name, type, description, default, ex)  one per API_CALL parameter
  *   PARAM_ENUM(name, "a,b,c")                    optional
+ *   PARAM_FOR(scope, name, type, descr, def, ex) instead of PARAM, for a parameter
+ *                                                that only the path with this
+ *                                                operation_id has
+ *   PARAM_ENUM_FOR(scope, name, "a,b,c")         optional
  *   BODY(content_type, schema, description)      exactly when API_CALL has a
  *                                                body handler; schema "" is an
  *                                                opaque payload

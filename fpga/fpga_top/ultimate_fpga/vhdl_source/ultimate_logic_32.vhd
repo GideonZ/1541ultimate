@@ -10,7 +10,7 @@ use work.dma_bus_pkg.all;
 
 entity ultimate_logic_32 is
 generic (
-    g_version		: unsigned(7 downto 0) := X"26";
+    g_version		: unsigned(7 downto 0) := X"27";
     g_simulation    : boolean := true;
     g_ultimate2plus : boolean := false;
     g_ultimate_64   : boolean := false;
@@ -63,6 +63,7 @@ generic (
     g_sdcard        : boolean := false;
     g_wifi_uart     : boolean := false;
     g_wifi_events   : boolean := false;
+    g_wifi_stream   : boolean := false;
     g_kernal_repl   : boolean := true );
 port (
     -- globals
@@ -257,6 +258,18 @@ port (
     ext_io_resp : out t_io_resp;
     ext_mem_req : in  t_mem_req_32 := c_mem_req_32_init;
     ext_mem_resp: out t_mem_resp_32;
+
+    -- Hardware stream generator: its memory port and its packets for the Wi-Fi module
+    stream_mem_req      : in  t_mem_req_32 := c_mem_req_32_init;
+    stream_mem_resp     : out t_mem_resp_32;
+    wifi_first_data     : in  std_logic_vector(7 downto 0) := X"00";
+    wifi_first_last     : in  std_logic := '0';
+    wifi_first_valid    : in  std_logic := '0';
+    wifi_first_ready    : out std_logic;
+    wifi_last_data      : in  std_logic_vector(7 downto 0) := X"00";
+    wifi_last_last      : in  std_logic := '0';
+    wifi_last_valid     : in  std_logic := '0';
+    wifi_last_ready     : out std_logic;
     cpu_irq     : out std_logic;
     sw_trigger  : out std_logic;
     guru_irq    : in  std_logic := '0';
@@ -306,7 +319,7 @@ architecture logic of ultimate_logic_32 is
         cap(17) := to_std(g_stereo_sid);
         cap(18) := to_std(g_command_intf);
         cap(19) := to_std(g_wifi_uart);
-        cap(20) := '0';
+        cap(20) := to_std(g_wifi_stream);
         cap(21) := to_std(g_sampler);
         cap(22) := to_std(g_eeprom); 
         cap(23) := to_std(g_usb_host2);
@@ -1309,6 +1322,15 @@ begin
             mem_req  => mem_req_32_wifi,
             mem_resp => mem_resp_32_wifi,
 
+            first_data  => wifi_first_data,
+            first_last  => wifi_first_last,
+            first_valid => wifi_first_valid,
+            first_ready => wifi_first_ready,
+            last_data   => wifi_last_data,
+            last_last   => wifi_last_last,
+            last_valid  => wifi_last_valid,
+            last_ready  => wifi_last_ready,
+
             boot     => WIFI_BOOT,
             enable   => WIFI_ENABLE,
             route    => wifi_route,
@@ -1331,6 +1353,8 @@ begin
 
         WIFI_TXD <= '1';
         WIFI_RTS <= '1';
+        wifi_first_ready <= '0';
+        wifi_last_ready  <= '0';
         
         i_wifi_dummy: entity work.io_dummy
         port map (
@@ -1342,7 +1366,7 @@ begin
 
     i_mem_arb: entity work.mem_bus_arbiter_pri_32
     generic map (
-        g_ports      => 7,
+        g_ports      => 8,
         g_registered => false ) -- Must be false to make sure cart requests go first and no pending request from other enties exist
     port map (
         clock       => sys_clock,
@@ -1356,7 +1380,8 @@ begin
         reqs(3)     => mem_req_32_rmii,
         reqs(4)     => mem_req_32_usb,
         reqs(5)     => mem_req_32_wifi,
-        reqs(6)     => ext_mem_req,
+        reqs(6)     => stream_mem_req,
+        reqs(7)     => ext_mem_req,
         
         resps(0)    => mem_resp_32_cart,
         resps(1)    => mem_resp_32_1541,
@@ -1364,7 +1389,8 @@ begin
         resps(3)    => mem_resp_32_rmii,
         resps(4)    => mem_resp_32_usb,
         resps(5)    => mem_resp_32_wifi,
-        resps(6)    => ext_mem_resp,
+        resps(6)    => stream_mem_resp,
+        resps(7)    => ext_mem_resp,
         
         req         => mem_req,
         resp        => mem_resp );        

@@ -193,7 +193,9 @@ Each of these stops the build, and each has a unit test under `tools/openapi/`.
 verb/route/command declared twice on either side.
 
 *Parameters and body* - a parameter only one half knows about; a duplicate
-`PARAM`, `PATH_PARAM`, `PARAM_ENUM` or `PATH_PARAM_ENUM` name; a `BODY` where the
+`PARAM`, `PATH_PARAM`, `PARAM_ENUM` or `PATH_PARAM_ENUM` name; a `PARAM_FOR` for
+an `operationId` the call does not have, or for a name that also has a `PARAM`; a
+`PARAM_ENUM_FOR` without its `PARAM_FOR`; a `BODY` where the
 call has no body handler, or a body handler with no `BODY`; two `BODY` directives
 for one content type.
 

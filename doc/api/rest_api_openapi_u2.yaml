@@ -4,7 +4,7 @@
 openapi: '3.1.0'
 info:
   title: Ultimate II REST API
-  version: '1.0'
+  version: '1.1'
   summary: REST interface of the Ultimate firmware on the Ultimate II, Ultimate II+ and Ultimate II+L.
   description: |2
     Available since release 3.11.
@@ -25,7 +25,8 @@ info:
     Unless a call returns a binary attachment, the response is
     `Content-Type: application/json` and carries an `errors` array. The array is
     empty when the call succeeded. A call that returns an attachment answers with
-    `Content-Type: application/octet-stream` and a `Content-Disposition` header.
+    the content type of its data, `application/octet-stream` unless the call names
+    another one, with a `Content-Disposition` header and with `Cache-Control: no-store`.
 
     When such a call has nothing to return, the firmware answers with the status
     line `203 No Content`. That is the firmware's own status, not standard HTTP:
@@ -3761,4 +3762,4 @@ components:
               type: string
               description: Version of the REST interface itself, not of the firmware.
               examples:
-                - '1.0'
+                - '1.1'

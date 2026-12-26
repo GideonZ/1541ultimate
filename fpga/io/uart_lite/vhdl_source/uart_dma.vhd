@@ -26,6 +26,17 @@ port (
     mem_req     : out t_mem_req_32;
     mem_resp    : in  t_mem_resp_32;
 
+    -- Packets made by hardware. They are sent whole, between the packets of
+    -- the CPU: 'first' goes before a waiting CPU packet, 'last' after it.
+    first_data  : in  std_logic_vector(7 downto 0) := X"00";
+    first_last  : in  std_logic := '0';
+    first_valid : in  std_logic := '0';
+    first_ready : out std_logic;
+    last_data   : in  std_logic_vector(7 downto 0) := X"00";
+    last_last   : in  std_logic := '0';
+    last_valid  : in  std_logic := '0';
+    last_ready  : out std_logic;
+
     boot        : out std_logic;
     enable      : out std_logic;
     route       : out std_logic;
@@ -100,6 +111,16 @@ architecture gideon of uart_dma is
 
     signal soft_reset       : std_logic;
 
+    type t_source is (none, first, cpu, last);
+    signal source           : t_source := none;
+    signal discard          : std_logic := '0';
+    signal mux_data         : std_logic_vector(7 downto 0);
+    signal mux_valid        : std_logic;
+    signal mux_last         : std_logic;
+    signal mux_ready        : std_logic;
+    signal sel_valid        : std_logic;
+    signal sel_ready        : std_logic;
+
     constant c_uart_divisor_l   : unsigned(3 downto 0) := "0000";
     constant c_uart_divisor_h   : unsigned(3 downto 0) := "0001";
     constant c_uart_imask       : unsigned(3 downto 0) := "0010";
@@ -147,14 +168,66 @@ begin
         clock       => clock,
         reset       => reset,
         slip_enable => slip_enable,
-        in_data     => tx_data,
-        in_last     => tx_last,
-        in_valid    => tx_valid,
-        in_ready    => tx_ready,
+        in_data     => mux_data,
+        in_last     => mux_last,
+        in_valid    => mux_valid,
+        in_ready    => mux_ready,
         out_data    => txchar,
         out_valid   => dotx,
         out_ready   => done
     );
+
+    -- Packet switch. The source is held until the last byte of its packet.
+    with source select mux_data <=
+        first_data when first,
+        last_data  when last,
+        tx_data    when others;
+
+    with source select mux_last <=
+        first_last when first,
+        last_last  when last,
+        tx_last    when others;
+
+    with source select sel_valid <=
+        first_valid when first,
+        tx_valid    when cpu,
+        last_valid  when last,
+        '0'         when others;
+
+    -- A hardware packet that starts while SLIP mode is off is discarded, and so is the rest
+    -- of one that is under way when it goes off. The boot loader of the module receives no
+    -- stream bytes, and the source of the packets can finish.
+    mux_valid <= sel_valid when source = cpu or (slip_enable = '1' and discard = '0') else '0';
+    sel_ready <= mux_ready when source = cpu or (slip_enable = '1' and discard = '0') else '1';
+
+    first_ready <= sel_ready when source = first else '0';
+    tx_ready    <= sel_ready when source = cpu else '0';
+    last_ready  <= sel_ready when source = last else '0';
+
+    process(clock)
+    begin
+        if rising_edge(clock) then
+            if source = none or slip_enable = '0' then
+                discard <= not slip_enable;
+            end if;
+            if source = none then
+                if first_valid = '1' then
+                    source <= first;
+                elsif tx_valid = '1' then
+                    source <= cpu;
+                elsif last_valid = '1' then
+                    source <= last;
+                end if;
+            elsif sel_valid = '1' and sel_ready = '1' and mux_last = '1' then
+                source <= none;
+            end if;
+            -- A soft reset flushes the packet of the CPU, also one that would start in this cycle.
+            -- A hardware packet that is under way is completed.
+            if reset = '1' or (soft_reset = '1' and source /= first and source /= last) then
+                source <= none;
+            end if;
+        end if;
+    end process;
 
     my_tx: entity work.tx 
     port map (

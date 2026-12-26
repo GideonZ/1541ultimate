@@ -189,7 +189,7 @@ public:
 			HTTP_PRECONDITION_FAILED, // ROM Image is too large
 			HTTP_UNSUPPORTED_MEDIA_TYPE, // Error detected in file format
 			HTTP_NOT_IMPLEMENTED, // This command is not supported on this architecture.
-            HTTP_INSUFFICIENT_STORAGE, // Internal out of memory error
+            HTTP_INTERNAL_SERVER_ERROR, // Internal out of memory error
             HTTP_INTERNAL_SERVER_ERROR, //    SSRET_INTERNAL_ERROR,
             HTTP_UNSUPPORTED_MEDIA_TYPE, // SSRET_SID_ROLLOVER,
             HTTP_BAD_REQUEST, //  SSRET_INVALID_SONGNR,
