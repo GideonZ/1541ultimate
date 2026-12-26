@@ -196,6 +196,9 @@ void CommandInterface :: handle_event(uint8_t status_byte)
 		}
 	}
 	if(status_byte & CMD_DATA_ACCEPTED) {
+        // Acknowledged before the next block is validated: the C64 may accept that block at
+        // once, and a later acknowledge would clear the new accept with the old one.
+        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_ACCEPT_NEXTDATA;
 		if (target != CMD_TARGET_NONE) {
 			{
 				TargetWork work;
@@ -205,7 +208,6 @@ void CommandInterface :: handle_event(uint8_t status_byte)
 		} else {
 			printf("CMDIF: Requested for more data, but target is not set!\n");
 		}
-        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_ACCEPT_NEXTDATA;
         CMD_IF_IRQMASK_CLEAR = CMD_DATA_ACCEPTED;
 	}
 
