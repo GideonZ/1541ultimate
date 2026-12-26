@@ -196,16 +196,16 @@ void CommandInterface :: handle_event(uint8_t status_byte)
 		}
 	}
 	if(status_byte & CMD_DATA_ACCEPTED) {
-        // Acknowledged before the next block is validated: the C64 may accept that block at
-        // once, and a later acknowledge would clear the new accept with the old one.
-        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_ACCEPT_NEXTDATA;
 		if (target != CMD_TARGET_NONE) {
 			{
 				TargetWork work;
 				command_targets[target]->get_more_data(&data, &status);
 			}
-			copy_result(data, status);
+			// The C64 may accept the new block as soon as it sees it, so the old accept is
+			// cleared by the write that validates the block.
+			copy_result(data, status, HANDSHAKE_ACCEPT_NEXTDATA);
 		} else {
+			CMD_IF_HANDSHAKE_OUT = HANDSHAKE_ACCEPT_NEXTDATA;
 			printf("CMDIF: Requested for more data, but target is not set!\n");
 		}
         CMD_IF_IRQMASK_CLEAR = CMD_DATA_ACCEPTED;
@@ -332,7 +332,7 @@ void command_deferred_done(uint32_t ticket)
     cmd_if.deferred_done(ticket);
 }
 
-void CommandInterface :: copy_result(Message *data, Message *status)
+void CommandInterface :: copy_result(Message *data, Message *status, uint8_t also)
 {
 #if CMD_IF_DEBUG
     printf("data:\n");
@@ -346,9 +346,9 @@ void CommandInterface :: copy_result(Message *data, Message *status)
     CMD_IF_RESPONSE_LEN_L = uint8_t(data->length);
     CMD_IF_STATUS_LENGTH = status->length;
     if(data->last_part) {
-        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_VALIDATE_LAST;
+        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_VALIDATE_LAST | also;
     } else {
-        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_VALIDATE_MORE;
+        CMD_IF_HANDSHAKE_OUT = HANDSHAKE_VALIDATE_MORE | also;
     }    
 }
 
