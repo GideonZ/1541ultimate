@@ -45,9 +45,9 @@ architecture testcase of reu_tc_1 is
 		-- IRQ | DONE | ERR | SIZE | VERSION
 		X"B0", -- status: version 0, irq pending, done flag NOT set, verify error, 256K or bigger.
 		X"13", -- command: ff00 flag set, mode is verify
-		X"10", X"30", 		 -- c64 base / addr
-		X"55", X"23", X"F9", -- reu base / addr (19 bits; upper 5 bits unused and thus 1)
-		X"10", X"00", 		 -- trans length = 0x10 (error after 16 bytes, 16 to go)
+		X"11", X"30", 		 -- c64 base / addr, behind the byte that differs
+		X"56", X"23", X"F9", -- reu base / addr (19 bits; upper 5 bits unused and thus 1)
+		X"0F", X"00", 		 -- trans length = 0x0F (error on the 17th byte, 15 to go)
 		X"FF", -- irq mask
 		X"3F", -- control
 		X"FF", X"FF", X"FF", X"FF", X"FF" ); -- no register

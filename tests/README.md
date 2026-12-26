@@ -347,6 +347,7 @@ e2e:
   machine-code-monitor-matrix       .      .      .      x      x
   machine-code-monitor-regression      .      .      .      x      x
   magicdesk-plus-cartridge          .      .      x      x      x
+  reu-transfer                      .      .      x      x      x
   memory-views                      .      .      x      x      x
   menu-freeze-dma                   .      .      x      x      x
   menu-reset-race                   .      .      x      x      x
