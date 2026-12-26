@@ -243,6 +243,7 @@ public:
     const void    *direct_obj;
 	mstring        path;
 	mstring		   filename;
+	mstring        browser_path;   // set by the file browser's launches: the directory it was in (COPY_UI_PATH)
 	mstring        actionName;
 	void 		  *buffer;
 	int            bufferSize;

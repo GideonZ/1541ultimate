@@ -6,6 +6,7 @@
 #include <string.h>
 #include "c64.h"
 #include "sliced_transfer.h"
+#include "launch_path.h"
 
 static const char* wdnames[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
 
@@ -420,15 +421,26 @@ void Dos::parse_command(Message *command, Message **reply, Message **status) {
         cd(command, reply, status);
         break;
     case DOS_CMD_COPY_UI_PATH:
-        *reply = &c_message_empty;
-        *status = &c_status_not_implemented;
-        break;
     case DOS_CMD_COPY_HOME_PATH:
-        destination = (char*) HomeDirectory::getHomeDirectory();
-        strncpy((char*) command->message + 2, destination,
-                strlen(destination) + 1);
+        if (command->message[1] == DOS_CMD_COPY_UI_PATH) {
+            // The directory the file browser was in at its last launch of a program
+            // (since the last reset or other launch); nothing when there is none.
+            destination = (char*) command->message + 2;
+            if (!launch_path_get(destination, CMD_MAX_COMMAND_LEN - 2)) {
+                *reply = &c_message_empty;
+                *status = &c_status_no_information;
+                break;
+            }
+        } else {
+            destination = (char*) HomeDirectory::getHomeDirectory();
+            strncpy((char*) command->message + 2, destination,
+                    strlen(destination) + 1);
+        }
         command->length = 2 + strlen(destination) + 1;
         cd(command, reply, status);
+        if ((command->message[1] == DOS_CMD_COPY_UI_PATH) && (*status != &c_status_ok)) {
+            break; // the directory is gone: report it, do not claim a path
+        }
         // fallthrough
 
     case DOS_CMD_GET_PATH:

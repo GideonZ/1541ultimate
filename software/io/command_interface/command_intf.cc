@@ -6,6 +6,7 @@ extern "C" {
 #include "command_intf.h"
 #include "c64.h"
 #include "sampler.h"
+#include "launch_path.h"
 
 // this target is a dummy.
 CommandTarget cmd_if_empty_target;
@@ -48,6 +49,7 @@ void ResetInterruptHandlerCmdIf()
     BaseType_t woken;
     uint8_t new_flags = CMD_ABORT_DATA;
     c64_reset_pending = true;
+    launch_path_note_reset();
     xSemaphoreGiveFromISR(resetSemaphore, &woken);
     xQueueSendFromISR(cmd_if.queue, &new_flags, &woken);
 }

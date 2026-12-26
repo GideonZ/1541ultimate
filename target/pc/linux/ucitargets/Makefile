@@ -28,7 +28,7 @@ CXXOPTIONS = -std=gnu++11 -g -O0 -w -pthread -include stdint.h '-DSLICED_TRANSFE
              -I$(STUBS) -I$(TESTDIR) -I$(SHADOW) \
              -I$(PATH_SW)/system -I$(PATH_SW)/components -I$(PATH_SW)/infra \
              -I$(PATH_SW)/io/command_interface -I$(PATH_SW)/filesystem \
-             -I$(PATH_SW)/portable/riscv
+             -I$(PATH_SW)/portable/riscv -I$(PATH_SW)/filemanager
 
 # make test SAN=1: AddressSanitizer with leak detection (what finds the Dos leaks and bad deletes)
 ifdef SAN
@@ -47,7 +47,7 @@ TESTS   = $(notdir $(basename $(wildcard $(TESTDIR)/*_test.cc)))
 COMMON  = $(SHADOW_SRCS) $(TESTDIR)/uci_fakes.cc \
           $(PATH_SW)/components/mystring.cc $(PATH_SW)/components/pattern.cc
 COMMON_OBJS = $(addprefix $(OUTPUT)/,$(notdir $(COMMON:.cc=.o)))
-DEPS    = $(SHADOW_HDRS) $(TESTDIR)/uci_fakes.h $(TESTDIR)/uci_test_util.h $(wildcard $(STUBS)/*.h) \
+DEPS    = $(SHADOW_HDRS) $(SHADOW)/c64_ids.h $(TESTDIR)/uci_fakes.h $(TESTDIR)/uci_test_util.h $(wildcard $(STUBS)/*.h) \
           $(wildcard $(PATH_SW)/components/*.h $(PATH_SW)/io/command_interface/*.h)
 
 # software/test/uci_targets/u64/*_test.cc: control_target.cc built with U64 (stubs_u64 first),
@@ -70,6 +70,11 @@ $(SHADOW)/$(notdir $(1)).h: $(PATH_SW)/$(1).h
 	cp $$< $$@
 endef
 $(foreach p,$(PROD),$(eval $(call COPY_RULE,$(p))))
+
+# the subsystem command ids of the real io/c64/c64.h, for the tests of launch_path_policy.h
+$(SHADOW)/c64_ids.h: $(PATH_SW)/io/c64/c64.h
+	@mkdir -p $(SHADOW)
+	tr -d '\r' < $< | grep -E '^\#define[[:space:]]+(MENU|C64)_[A-Z0-9_]+[[:space:]]+0x64' > $@
 
 vpath %.cc $(SHADOW) $(TESTDIR) $(PATH_SW)/components
 
