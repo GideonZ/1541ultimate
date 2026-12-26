@@ -232,6 +232,14 @@ extern "C" void SetScanMode(int modeIndex)
 
 #else
 
+#ifdef RISCV // I/O bus, see u64_riscv.vhd
+#define VIDEO_PLL_BASE 0x10200000
+#define HDMI_PLL_BASE  0x10300000
+#else
+#define VIDEO_PLL_BASE 0x92000000
+#define HDMI_PLL_BASE  0x93000000
+#endif
+
 static Fpll *videoPll;
 static Fpll *hdmiPll;
 
@@ -392,7 +400,7 @@ void Fpll :: execute(void)
 extern "C" void SetVideoPll(t_video_mode mode, int ppm)
 {
     if (!videoPll) {
-        videoPll = new Fpll(0x92000000, videoPll_def, 6);
+        videoPll = new Fpll(VIDEO_PLL_BASE, videoPll_def, 6);
     }
 
     const t_video_color_timing *ct = color_timings[(int)mode];
@@ -407,7 +415,7 @@ extern "C" void SetVideoPll(t_video_mode mode, int ppm)
 extern "C" void SetHdmiPll(t_video_mode mode)
 {
     if (!hdmiPll) {
-        hdmiPll = new Fpll(0x93000000, hdmiPll_def, 4);
+        hdmiPll = new Fpll(HDMI_PLL_BASE, hdmiPll_def, 4);
     }
 
     const t_video_color_timing *ct = color_timings[(int)mode];

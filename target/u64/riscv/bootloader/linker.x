@@ -4,15 +4,10 @@
 
 MEMORY
 {
-    memory  : ORIGIN = 0x00000000, LENGTH = 0xEA0000
-    bootrom : ORIGIN = 0xFFFF0000, LENGTH = 4096
-    ram     : ORIGIN = 0x80000000, LENGTH = 2048
-    iodev (rw) : ORIGIN = 0xFFFFFE00, LENGTH = 512
+    memory  : ORIGIN = 0x00001000, LENGTH = 0xE9F000
+    bootrom : ORIGIN = 0x80000000, LENGTH = 0x0E00
+    ram     : ORIGIN = 0x80000E00, LENGTH = 0x200
 }
-
-/* Define symbols for each memory base-address */
-__memory = 0x0;
-__bootrom = 0xFFFF0000;
 
 OUTPUT_FORMAT( "elf32-littleriscv",
                "elf32-littleriscv",
@@ -258,11 +253,10 @@ PROVIDE( __stack_limit   = __stack_base );
 
 
   /* Provide symbols for neorv32 crt0 start-up code */
-PROVIDE(__crt0_stack_begin         = ORIGIN(ram) + LENGTH(ram));
+PROVIDE(__warm_boot                = ORIGIN(ram) + LENGTH(ram) - 4);
+PROVIDE(__crt0_stack_begin         = ORIGIN(ram) + LENGTH(ram) - 4);
 PROVIDE(__crt0_bss_start           = __BSS_START__);
 PROVIDE(__crt0_bss_end             = __BSS_END__);
-PROVIDE(__crt0_copy_data_src_begin = __etext + SIZEOF(.rodata));
+PROVIDE(__crt0_copy_data_src_begin = LOADADDR(.data));
 PROVIDE(__crt0_copy_data_dst_begin = __DATA_BEGIN__);
 PROVIDE(__crt0_copy_data_dst_end   = __DATA_BEGIN__ + SIZEOF(.data));
-PROVIDE(__crt0_io_space_begin      = ORIGIN(iodev));
-PROVIDE(__crt0_io_space_end        = ORIGIN(iodev) + LENGTH(iodev));

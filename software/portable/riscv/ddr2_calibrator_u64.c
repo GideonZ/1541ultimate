@@ -3,8 +3,12 @@
 #include "iomap.h"
 #include <stdio.h>
 
-#define DDR2_TESTLOC0  (*(volatile uint32_t *)(0x0014))
-#define DDR2_TESTLOC1  (*(volatile uint32_t *)(0x0018))
+// The memory bus decodes 26 address bits, so memory is mirrored at 64 MB,
+// above the range that the CPU caches. Reads there always reach the DDR.
+#define UNCACHED_MIRROR 0x04000000
+
+#define DDR2_TESTLOC0  (*(volatile uint32_t *)(UNCACHED_MIRROR + 0x0014))
+#define DDR2_TESTLOC1  (*(volatile uint32_t *)(UNCACHED_MIRROR + 0x0018))
 
 #define MR         0x0232 // xx00.0010.0011.0010 => PD = 0, WREC=001, DLLReset=0, TMode=0, CAS=011=3, BT=SEQ, BL=010=4
 #define EMROCD_AL0 0x4780 // 01 0 0 0 1 (no DQSn) 111 (do OCD) 1 (150ohm) 000 (no AL) 0 (150 ohm) 0 (half drive) 0 (dll used)
@@ -28,14 +32,26 @@ const uint8_t hexchars[] = "0123456789ABCDEF";
 //#define MOVE_MEASURE_CLOCK 0x34
 
 int try_mode(int mode);
+void outbyte(int c);
+void my_puts(const char *str);
+
+static void move_read_clock(void)
+{
+    DDR2_PLLPHASE = MOVE_READ_CLOCK;
+    // Give the PLL the time to do the step
+    for (int i=0;i<20;i++) {
+        __asm__("nop");
+    }
+}
 
 void ddr2_calibrate()
 {
     outbyte('@');
     DDR2_ENABLE    = 7;
     int i;
-    for (i=0;i<1000;i++)
-        ;
+    for (i=0;i<1000;i++) {
+        __asm__("nop");
+    }
 
     DDR2_ADDR_LOW  = 0x00;
     DDR2_ADDR_HIGH = 0x04;
@@ -85,7 +101,7 @@ void ddr2_calibrate()
     DDR2_COMMAND   = 0; // write MR
 
     for (int i=0;i<1000;i++) {
-
+        __asm__("nop");
     }
 
     while(1) {
@@ -125,7 +141,7 @@ int try_mode(int mode)
             if (DDR2_TESTLOC1 == testvalue2)
                 good++;
         }
-        DDR2_PLLPHASE = MOVE_READ_CLOCK;
+        move_read_clock();
         outbyte(hexchars[good]);
 
         if ((state == 0) && (good >= 13)) {
@@ -155,7 +171,7 @@ int try_mode(int mode)
 
     //printf("Chosen: Mode = %d, Pos = %d. Window = %d ps\n\r", best_mode, final_pos, 100 * best_overall);
     for (phase = 0; phase < best_pos; phase ++) {
-        DDR2_PLLPHASE = MOVE_READ_CLOCK;
+        move_read_clock();
     }
     outbyte('\n');
     outbyte(hexchars[mode & 15]);
@@ -164,7 +180,7 @@ int try_mode(int mode)
     outbyte('\r');
     outbyte('\n');
 
-    uint16_t *mem16 = (uint16_t *)256;
+    volatile uint16_t *mem16 = (volatile uint16_t *)(UNCACHED_MIRROR + 256);
     for(int i=0;i<65536;i++) {
         mem16[i] = (uint16_t)i;
     }
@@ -174,7 +190,7 @@ int try_mode(int mode)
             errors++;
     }
     if (errors) {
-        puts("RAM error.");
+        my_puts("RAM error.\r\n");
         return 0;
     }
     DDR2_ENABLE = 0x87; // Calibration done

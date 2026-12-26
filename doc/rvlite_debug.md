@@ -69,6 +69,9 @@ With `g_debug => false` (the default) none of this logic exists.
   With everything enabled, the debug port fills the FPGA to 98% of the slices. It
   meets timing, but is hard to route. With `g_dual_drive => false` it is 88%.
 
+* Ultimate 64 / Elite: only in the target `u64_riscv`, which has the RiscV core instead
+  of the Nios II. The target `u64_a4` still has the debug port of the Nios II.
+
 ## Simulation
 
 * `fpga/cpu_unit/rvlite/vhdl_sim/tb_debug.vhd`: the debug module and the core.
