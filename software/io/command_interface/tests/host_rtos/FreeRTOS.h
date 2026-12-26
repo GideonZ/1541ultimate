@@ -138,10 +138,18 @@ static inline BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t t
     return got ? pdTRUE : pdFALSE;
 }
 
+// Set by a test: the next posts from an ISR wake a task above the running one.
+inline bool &host_rtos_isr_wakes(void)
+{
+    static bool wakes = false;
+    return wakes;
+}
+
+// As the kernel does it: the flag is only ever written to pdTRUE.
 static inline BaseType_t xQueueSendFromISR(QueueHandle_t q, const void *item, BaseType_t *woken)
 {
-    if (woken) {
-        *woken = pdFALSE;
+    if (woken && host_rtos_isr_wakes()) {
+        *woken = pdTRUE;
     }
     return xQueueSend(q, item, 0);
 }
