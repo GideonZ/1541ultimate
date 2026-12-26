@@ -92,7 +92,7 @@ class Audio:
     """Turns sound packets into records, and finds what is missing between them."""
 
     def __init__(self):
-        self.block = None       # number of the newest block
+        self.block = None       # number of the newest block, over Ethernet of the newest packet
         self.size = SOUND_PAIRS
         self.filled = 0         # pairs of that block that have arrived
         self.rate = 48000
@@ -105,14 +105,10 @@ class Audio:
         if not wifi:
             if len(data) != 770:
                 raise ValueError("Invalid audio packet")
-            # After a change of interface, Wi-Fi sound of this length can still arrive. As samples it is loud noise.
-            try:
-                sound_packet(data)
-            except ValueError:
-                pass
-            else:
-                raise ValueError("Wi-Fi sound on an Ethernet stream")
-            self.mono = False
+            number = int.from_bytes(data[:2], "little")
+            if self.block is not None and (self.block - number) % 65536 <= REORDER:
+                return None         # repeated or late
+            self.block, self.mono = number, False
             return audio_record(48000, False, 0, data[2:])
         if len(data) < 4:
             raise ValueError("Invalid audio packet")
@@ -130,8 +126,8 @@ class Audio:
             rate = 24000 if flags & 8 else 48000
         missing = 0
         if number == self.block:
-            if not first or first < self.filled:
-                return None     # a repeated packet
+            if not first or first < self.filled or (size, mono) != (self.size, self.mono):
+                return None     # a repeated packet, or one of a stream that ran before
             missing = first - self.filled
             self.lost += missing > 0
         elif self.block is not None:
@@ -264,44 +260,64 @@ class Client:
             sock.setblocking(False)
         self.viewer = None
         self.closed = False
+        self.streams = 0        # counts the switches, for the page
         self.reset(args.interface)
     def reset(self, interface):
         self.interface, self.video = interface, Video()
         self.stats = {kind: Stats() for kind in ("video", "audio")}
+        # The address that each stream comes from, None for the first one that sends a valid packet. Nothing else is
+        # played: a packet of the other interface can still arrive, and Wi-Fi sound taken for samples is loud noise.
         self.senders = {}
+        self.streams += 1
         self.sound = Audio()
         self.pictures, self.audio = deque(maxlen=3), deque(maxlen=40)   # records for the page
         self.report, self.frames, self.drawn = b"", 0, 0
         self.since = self.last_packet = time.monotonic()
         self.hinted = False
+    def running(self):
+        """The streams of the device, or None from firmware without the list. That has no Wi-Fi streams."""
+        try:
+            return json.loads(api(self.args, "streams"))["streams"]
+        except HTTPError as exc:
+            if exc.code in (404, 501):
+                return None
+            raise
+    def own(self, running, kind, interface):
+        """The entry of the stream that this viewer started."""
+        port = next(sock for sock, name in self.sockets.items() if name == kind).getsockname()[1]
+        for item in running:
+            if (item["stream"], item["interface"], item["ip"]) == (kind, interface, "{}:{}".format(self.ip, port)):
+                return item
+        return None
     def stop(self):
         for kind, interface in list(self.started):
             try:
-                api(self.args, "streams/" + kind + (":stop_wifi" if interface == "wifi" else ":stop"), "PUT")
+                running = self.running()
+                # Another program may have started the stream for itself since.
+                if running is None or self.own(running, kind, interface):
+                    api(self.args, "streams/" + kind + (":stop_wifi" if interface == "wifi" else ":stop"), "PUT")
                 self.started.remove((kind, interface))
             except (OSError, http.client.HTTPException) as exc:
                 print("Stop failed:", exc)
-    def check_free(self, interface):
+    def check_free(self, running, interface):
         """The device has one receiver for each stream and interface, and a start would replace it."""
-        try:
-            running = json.loads(api(self.args, "streams"))["streams"]
-        except HTTPError as exc:
-            if exc.code in (404, 501):
-                return          # older firmware has no list
-            raise
-        for sock, kind in self.sockets.items():
-            own = "{}:{}".format(self.ip, sock.getsockname()[1])
+        for kind in self.sockets.values():
             for item in running:
                 # A video start over Ethernet also ends the debug stream.
-                if item["interface"] == interface and item["ip"] != own and (
-                        item["stream"] == kind or (item["stream"], kind, interface) == ("debug", "video", "ethernet")):
+                if item["interface"] == interface and (
+                        item["stream"] == kind and not self.own([item], kind, interface)
+                        or (item["stream"], kind, interface) == ("debug", "video", "ethernet")):
                     raise ValueError("The {} stream over {} goes to {}. Stop it there first, or use the other "
                                      "interface.".format(item["stream"], interface, item["ip"]))
     def switch(self, interface):
         with self.lock:
             if self.closed:
                 raise ValueError("Viewer is shutting down")
-            self.check_free(interface)
+            running = self.running()
+            if running is not None:
+                self.check_free(running, interface)
+            elif interface == "wifi":
+                raise ValueError("This firmware has no Wi-Fi streams")
             self.stop()
             if self.started:
                 raise ValueError("Could not stop current streams")
@@ -327,6 +343,15 @@ class Client:
                     except HTTPError:
                         self.started.discard((kind, interface))
                         raise
+                senders = dict.fromkeys(self.sockets.values())
+                running = self.running()
+                if running is not None:
+                    for kind in senders:
+                        item = self.own(running, kind, interface)
+                        if item is None:
+                            raise ValueError("The {} stream did not start, or another program took it".format(kind))
+                        senders[kind] = item["source_ip"]
+                self.senders = senders
             except BaseException:
                 self.stop()
                 raise
@@ -337,9 +362,7 @@ class Client:
                 try:
                     data, (sender, _) = sock.recvfrom(65535)
                     kind = self.sockets[sock]
-                    # The device sends from the address of the interface, which can differ from `host`,
-                    # so a stream belongs to the first host that sent a valid packet.
-                    if self.senders.get(kind, sender) != sender:
+                    if kind not in self.senders or self.senders[kind] not in (None, sender):
                         continue
                     if kind == "video":
                         name, frame = self.video.feed(data)
@@ -374,13 +397,16 @@ class Client:
                 for s in self.stats.values():
                     s.octets = 0
     def records(self, viewer):
-        previous = (None, None)
+        previous, streams = (None, None), self.streams
         while not self.closed:
             with self.lock:
                 if self.viewer is not viewer:
                     return
                 current = self.video.palette, self.report
                 items = [record(k, x) for k, x, old in zip((b"P", b"S"), current, previous) if x and x is not old]
+                if self.streams != streams:
+                    streams = self.streams
+                    items.append(record(b"X", b""))
                 items.extend(self.pictures)
                 items.extend(record(b"A", a) for a in self.audio)
                 self.pictures.clear()
@@ -509,6 +535,7 @@ class PictureDecoder {
 
 # Fills a gap of `missing` sample pairs between `history` and `next`, both interleaved stereo: the sound before the
 # gap goes on with the period that matches it best, fades to silence over 40 ms and blends into `next` over 2 ms.
+# It is never louder than the last 20 ms before the gap, on either side.
 SOUND_JS = r"""
 // Times in seconds: `next` is the end of the queued sound, where the gap and the block after it follow. What of
 // the gap has passed is skipped, so that the block is heard when it would have been without the loss.
@@ -533,10 +560,11 @@ function fillGap(history, missing, next, rate) {
     const r = se * te > 0 ? dot / Math.sqrt(se * te) : 0;
     if (r > best + 1e-3) { best = r; lag = k; }
   }
+  const peak = [0, 1].map(c => { let p = 0; for (let i = have - span; i < have; i++) p = Math.max(p, Math.abs(history[2 * i + c])); return p; });
   for (let i = 0; i < missing + blend; i++) {
     const level = Math.max(0, 1 - i / fade), from = 2 * (have - lag + i % lag);
     for (let c = 0; c < 2; c++) {
-      const value = history[from + c] * level;
+      const value = Math.max(-peak[c], Math.min(peak[c], history[from + c])) * level;
       if (i < missing) gap[2 * i + c] = Math.round(value);
       else {
         const w = blend > 1 ? (i - missing) / (blend - 1) : 1;
@@ -550,7 +578,7 @@ function fillGap(history, missing, next, rate) {
 
 # Records: little-endian uint32 length (including type), then P RGB, F packed pixels of an Ethernet picture,
 # C uint16 lines + code of a Wi-Fi picture, A uint32 rate + uint8 mono + uint32 missing pairs + int16 stereo PCM,
-# or S JSON statistics.
+# S JSON statistics, or X for a new stream: no sound from before it is played.
 PAGE = """<!doctype html><meta charset="utf-8"><title>Ultimate 64 streams</title>
 <style>body{background:#202020;color:white;font:16px sans-serif;text-align:center}
 canvas{image-rendering:pixelated;width:min(96vw,768px);height:auto}button{margin:6px}</style>
@@ -564,7 +592,7 @@ onmessage=e=>{const pic=decoder.decode(e.data.code);postMessage({lines:e.data.li
 <script>""" + SOUND_JS + """
 const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d');
 const stats=document.querySelector('#stats'), sound=document.querySelector('#sound');
-let palette=new Uint8Array(48), audio, next=0, gain, frames=[], waiting=[], busy=false, history=new Int16Array(0);
+let palette=new Uint8Array(48), audio, next=0, gain, frames=[], waiting=[], busy=false, history=new Int16Array(0), playedRate=0, playing=new Set();
 const worker=new Worker(URL.createObjectURL(new Blob([document.querySelector('#decoder').textContent],
  {type:'text/javascript'})));
 // Pictures arrive unevenly, so the newest three wait, and a page that is too slow skips the others.
@@ -589,8 +617,11 @@ function draw(f){const lines=f.lines;
  for(let i=0,j=0;i<384*rows;i++){let c=f.colours[i]*3;
  im.data[j++]=palette[c];im.data[j++]=palette[c+1];im.data[j++]=palette[c+2];im.data[j++]=255;}
  ctx.putImageData(im,0,0);}
+function newStream(){for(const s of playing)s.stop();playing.clear();history=new Int16Array(0);next=0;}
 function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=v.getUint32(5,true);
- let pcm=new Int16Array(d.slice(9).buffer), filled=fillGap(history,missing,pcm,rate);
+ if(rate!==playedRate){history=new Int16Array(0);playedRate=rate;}
+ let pcm=new Int16Array((d.length-9)/2);for(let i=0;i<pcm.length;i++)pcm[i]=v.getInt16(9+2*i,true);
+ let filled=fillGap(history,missing,pcm,rate);
  let all=new Int16Array(filled.gap.length+filled.next.length);all.set(filled.gap);all.set(filled.next,filled.gap.length);
  let kept=new Int16Array(history.length+all.length);kept.set(history);kept.set(all,history.length);
  history=kept.slice(Math.max(0,kept.length-rate/5));
@@ -599,13 +630,15 @@ function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,tr
  // The output stays stereo; a mono block has the same samples on both sides.
  let b=audio.createBuffer(2,all.length/2,rate);
  for(let c=0;c<2;c++){let a=b.getChannelData(c);for(let i=0;i<a.length;i++)a[i]=all[2*i+c]/32768;}
- let s=audio.createBufferSource();s.buffer=b;s.connect(gain);s.start(when.at,when.skip);next=when.next;}
+ let s=audio.createBufferSource();s.buffer=b;s.connect(gain);playing.add(s);s.onended=()=>playing.delete(s);
+ s.start(when.at,when.skip);next=when.next;}
 function handle(k,d){
  if(k===80)palette=d;
  if(k===70){let colours=new Uint8Array(d.length*2);
   for(let i=0;i<colours.length;i++)colours[i]=(d[i>>1]>>(4*(i&1)))&15;queue(frames,{lines:d.length/192,colours});}
  if(k===67){queue(waiting,{lines:d[0]|d[1]<<8,code:d.slice(2)});decodeNext();}
  if(k===65)play(d);
+ if(k===88)newStream();
  if(k===83){let [i,f,v,a,m,shown]=JSON.parse(new TextDecoder().decode(d));
  stats.textContent=i+' | '+f+' fps received, '+shown+' drawn | Video '+v[0]+' Mbit/s, '+v[1]+' lost | Audio '+a[0]+' Mbit/s, '+a[1]+' lost'
   +(m?' | '+m:'');}}

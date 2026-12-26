@@ -200,9 +200,15 @@ def prop_document(text: str):
         for packet in packets:
             try:
                 read = written["decode_sound"](packet)
-            except IndexError:
-                raise Failure(f"the document's decoder reads past the end of a {name} packet") from None
+            except ValueError as exc:
+                raise Failure(f"the document's decoder refuses a {name} packet: {exc}") from None
             expect(read == sr.decode_sound(packet), f"the document's decoder: {name}")
+            for wrong in (packet[:-1], packet + b"\0", packet[:3] + b"\xc0" + packet[4:], packet[:2] + b"\x10" + packet[3:]):
+                try:
+                    written["decode_sound"](wrong)
+                except ValueError:
+                    continue
+                raise Failure(f"the document's decoder accepts a damaged {name} packet")
 
 
 def case_document():

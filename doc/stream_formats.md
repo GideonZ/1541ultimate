@@ -4,9 +4,11 @@ The packets of the video and audio streams of the Ultimate 64, the Elite II and 
 starts and stops them, with `start` and `stop` over Ethernet and with `start_wifi` and `stop_wifi` over WiFi.
 `GET /v1/streams` lists the running streams with their formats.
 
-Each stream has one receiver over Ethernet and one over WiFi, both at the same time. A start replaces the receiver of
-that stream on that interface, and a video start over Ethernet also ends the debug stream. An application therefore
-reads the list first, uses the interface that is free, and does not replace another receiver unless the user agrees.
+Video and audio have one destination over Ethernet and one over WiFi, both at the same time. The debug stream runs over
+Ethernet only and shares its place with video. A start replaces the destination of that stream on that interface, and a
+stop ends the stream whoever started it. An application therefore reads the list before it starts a stream, uses an
+interface that is free, and does not replace another destination unless the user agrees. Before it stops a stream, it
+checks that the list still names its own address and port.
 
 Each UDP packet holds one stream packet. Numbers of more than one byte have the low byte first.
 
@@ -233,11 +235,13 @@ A packet has 770 bytes, 4 ms of sound.
 | 0-1 | Packet number |
 | 2-769 | 192 pairs of samples, left before right. A sample has 16 bits with sign. |
 
-**Never play what is not recognised.** Coded sound that is played as samples is noise at full level and can damage
-hearing. After a change of interface, packets of the other one can still arrive at the same port, and a WiFi packet can
-also have 770 bytes. On Ethernet, a receiver drops a packet that has another length or that decodes completely as a
-packet of the next section. On WiFi, it drops a packet that does not decode to exactly its last byte. It plays silence
-or the sound of "Lost sound" instead.
+**Accept sound only from the address of its interface.** Coded sound that is played as samples is noise at full level
+and can damage hearing. A WiFi packet can also have 770 bytes, and packets of the other interface can still arrive after
+a change, so neither the length nor the content of a packet tells the formats apart. The device has a different address
+on each interface. After a start, a receiver reads `source_ip` of its own stream from the list, drops every packet from
+another address, and plays silence until it knows the address. It drops an Ethernet packet that has not 770 bytes, and a
+WiFi packet that does not decode to exactly its last byte or gives a value outside 16 bits. When a stream starts, it
+discards the sound of the one before.
 
 ## Audio over WiFi
 
@@ -295,18 +299,26 @@ packet is half the number of pairs of the first. A block is never divided in mon
 ### Decoder of a sound packet
 
 This Python function returns the number of the first pair, the pairs as `(left, right)` and whether the packet is mono.
+It raises `ValueError` for a packet that must not be played.
 
 ```python
 def decode_sound(packet):
+    if not 4 < len(packet) <= 1440:
+        raise ValueError("wrong length")
     flags = packet[2]
-    assert flags >> 4 == 0, "unknown sound format"
+    if flags >> 4:
+        raise ValueError("unknown sound format")
     mono = bool(flags & 4)
     size = 192 if flags & 8 else 384
     first = 2 * packet[3]
+    if first >= size or flags & 6 == 6:
+        raise ValueError("invalid header")
     at = 32                                   # position in bits, after the header
 
     def bit():
         nonlocal at
+        if at >= 8 * len(packet):
+            raise ValueError("the packet is too short")
         value = packet[at >> 3] >> (at & 7) & 1
         at += 1
         return value
@@ -333,6 +345,8 @@ def decode_sound(packet):
         pairs.append((left, left) if mono else (left, left + values[1]))
         if i % 2 == 1 and at >> 3 >= 1424:
             break
+    if (at + 7) >> 3 != len(packet) or any(not -32768 <= v <= 32767 for pair in pairs for v in pair):
+        raise ValueError("invalid packet")
     return first, pairs, mono
 ```
 
@@ -352,7 +366,8 @@ receiver never shortens the gap, so sound and picture stay together. It should f
 
 1. Take the last 20 ms before the gap, left plus right. Find the distance from 2 to 80 ms at which the sound before it
    is most similar, that is with the largest normalised correlation.
-2. Repeat the sound of that distance, for left and right alike, and fade it to silence over 40 ms.
+2. Repeat the sound of that distance, for left and right alike, and fade it to silence over 40 ms. Limit each side to
+   its peak in the last 20 ms before the gap.
 3. Blend over 2 ms into the sound after the gap.
 
 A simple receiver may play silence instead, with a fade of about 1 ms on both sides so that it does not click.

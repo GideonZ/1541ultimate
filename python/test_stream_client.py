@@ -35,6 +35,17 @@ def packet(seq, frame, line, count, data, encoding=0):
     return struct.pack("<HHHHBBH", seq, frame, line, 384, count, 4, encoding) + data
 
 
+def silent_block(flags, size):
+    """The code of a block of zeros."""
+    out, count, mean = 0, 0, 1024
+    for _ in range(size):
+        k = (mean >> 4).bit_length()
+        for _ in range(1 if flags & 4 else 2):
+            count += 1 + k
+        mean -= mean >> 3
+    return bytes((count + 7) // 8)
+
+
 def fields(record):
     """Rate, mono, missing pairs and the pairs of a sound record."""
     rate, mono, missing = struct.unpack_from("<IBI", record)
@@ -116,18 +127,29 @@ class DecodeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Audio().feed(bytes(769), False)
 
-    def test_wifi_sound_is_never_played_as_ethernet_sound(self):
-        for seed in (599, 735, 839):        # quiet noise whose packet has the length of an Ethernet packet
-            rnd = random.Random(seed)
-            data, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
-            self.assertEqual(len(data), 770)
-            with self.assertRaises(ValueError):
-                Audio().feed(data, False)
+    def test_every_ethernet_packet_plays_whatever_its_samples_are(self):
+        # Every 15th packet of this tone also decodes as a packet of Wi-Fi sound.
+        audio = Audio()
+        for number in range(150):
+            tone = [round(8000 * math.sin(2 * math.pi * n / 45)) for n in range(192 * number, 192 * number + 192)]
+            pcm = struct.pack("<384h", *(v for v in tone for _ in range(2)))
+            self.assertEqual(audio.feed(struct.pack("<H", number) + pcm, False)[9:], pcm)
+
+    def test_a_repeated_or_late_ethernet_packet_plays_once(self):
+        audio = Audio()
+        played = [n for n in (65534, 65535, 65535, 0, 65534, 1, 3, 2, 500, 0)
+                  if audio.feed(struct.pack("<H", n) + bytes(768), False)]
+        self.assertEqual(played, [65534, 65535, 0, 1, 3, 500, 0])
+
+    def test_the_rest_of_an_old_block_does_not_go_on_in_a_new_stream(self):
         rnd = random.Random(1)
-        for level in (0, 1, 15, 300, 32767):
-            for _ in range(200):
-                pcm = struct.pack("<384h", *(rnd.randint(-level, level) for _ in range(384)))
-                self.assertEqual(Audio().feed(bytes(2) + pcm, False)[9:], pcm)
+        noise = [(rnd.randint(-32768, 32767), rnd.randint(-32768, 32767)) for _ in range(384)]
+        old = struct.pack("<H", 0) + se.encode_block(noise, "stereo")[0][1][2:]
+        for flags in (12, 8, 4):
+            audio = Audio()
+            size = 192 if flags & 8 else 384
+            self.assertIsNotNone(audio.feed(struct.pack("<HBB", 0, flags, 0) + silent_block(flags, size), True))
+            self.assertIsNone(audio.feed(old, True), flags)
 
     def test_a_lost_packet_of_one_picture_is_not_made_up_from_the_next(self):
         first, second = (se.picture_packets(bytes([value]) * 4000, frame, 3 * frame) for frame, value in
@@ -225,6 +247,7 @@ class DecodeTests(unittest.TestCase):
         client = Client(v)
         for sock in client.sockets:
             self.addCleanup(sock.close)
+        client.senders = {"audio": "127.0.0.1"}
         audio_sock = next(sock for sock, kind in client.sockets.items() if kind == "audio")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
             for data in packets[0::2]:
@@ -277,6 +300,7 @@ class WifiRecordTests(unittest.TestCase):
                                         no_audio=False, video_port=0, audio_port=0))
         for sock in client.sockets:
             self.addCleanup(sock.close)
+        client.senders = dict.fromkeys(("video", "audio"), "127.0.0.1")
         code = b"abcd"
         packets = {"video": se.picture_packets(code, 1)[0], "audio": silent_mono_packet()}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
@@ -366,7 +390,7 @@ const audio = {get currentTime() { return clock.currentTime; },
   createBufferSource() { return {connect() {}, start(at, offset) {
     played.push({at, offset: offset || 0, duration: this.buffer.duration, now: clock.currentTime}); }}; }};
 const gain = {gain: {value: 1}};
-let next = 0, history = new Int16Array(0);
+let next = 0, history = new Int16Array(0), playedRate = 0, playing = new Set();
 function run(lost, jitter) {
   next = 0; history = new Int16Array(0); played.length = 0;
   const delays = []; let missing = 0, dropped = 0;
@@ -484,6 +508,36 @@ class PageTests(unittest.TestCase):
         self.assertGreater(got[0], 6000, "the gap is silent")
         self.assertLess(got[1], 2, "the sides differ from what was sent")
 
+    def test_a_gap_is_never_louder_than_the_sound_just_before_it(self):
+        # 60 ms of loud sound, then 21 ms of quiet sound with the same period.
+        loud = [round(28000 * math.sin(2 * math.pi * n / 480)) for n in range(4800 - 1008)]
+        quiet = [round(100 * math.sin(2 * math.pi * n / 480)) for n in range(4800 - 1008, 4800)]
+        history = [v for x in loud + quiet for v in (x, x // 2)]
+        got = node(SOUND_JS + """
+        const r = fillGap(Int16Array.from(%s), 1152, new Int16Array(768), 48000);
+        console.log(JSON.stringify([r.gap, r.next].map(a => Math.max(...a.map(Math.abs)))));""" % history)
+        self.assertLessEqual(max(got), 100)
+
+    def test_a_new_stream_stops_the_sound_of_the_old_one(self):
+        got = page(PLAYED_JS + """
+        const stopped = [];
+        audio.createBufferSource = () => ({connect() {}, start() {}, stop() { stopped.push(1); }});
+        function block(rate, missing, value) {
+          const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer);
+          view.setUint32(0, rate, true); view.setUint32(5, missing, true);
+          for (let i = 9; i < 1545; i += 2) view.setInt16(i, value, true);
+          return record;
+        }
+        const loudest = () => Math.max(...buffers[buffers.length - 1][0].map(Math.abs)) * 32768;
+        for (let b = 0; b < 15; b++) { audio.currentTime = 1 + b * 0.008; play(block(48000, 0, 9000)); }
+        handle(88, new Uint8Array(0));
+        play(block(48000, 384, 0));
+        const switched = loudest();
+        for (let b = 0; b < 15; b++) { audio.currentTime = 2 + b * 0.008; play(block(48000, 0, 9000)); }
+        play(block(24000, 192, 0));
+        console.log(JSON.stringify([stopped.length, switched, loudest()]));""")
+        self.assertEqual(got, [15, 0, 0])
+
     def test_a_history_too_short_to_search_leaves_the_gap_silent(self):
         got = node(SOUND_JS + """
         const r = fillGap(new Int16Array(1000).fill(5000), 100, new Int16Array(768).fill(7), 48000);
@@ -531,6 +585,58 @@ def allowed(host, port, site=None):
     return Handler.allowed(handler)
 
 
+class Device:
+    """The stream part of the REST API. A start answers as `answer` says."""
+
+    source = {"ethernet": "127.0.0.3", "wifi": "127.0.0.4"}
+
+    def __init__(self, answer="", lists=True):
+        self.calls, self.options, self.running = [], {}, {}
+        device = self
+
+        class REST(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, data=b""):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if not lists:
+                    return self.send_error(404)
+                self.reply(json.dumps({"errors": [], "streams": [
+                    {"stream": stream, "interface": link, "ip": ip, "source_ip": device.source[link]}
+                    for (stream, link), ip in device.running.items()]}).encode())
+
+            def do_PUT(self):
+                url = urlsplit(self.path)
+                call, query = url.path.rpartition("/")[2], dict(parse_qsl(url.query))
+                device.calls.append(call)
+                stream, _, verb = call.partition(":")
+                key = stream, "wifi" if verb.endswith("wifi") else "ethernet"
+                if verb.startswith("stop"):
+                    device.running.pop(key, None)
+                    return self.reply()
+                if answer == "refuse":
+                    return self.send_error(403)
+                ip = query.pop("ip")
+                device.options[call] = query
+                if answer != "silent":
+                    device.running[key] = "192.0.2.9:11000" if answer == "replace" else ip
+                if "silent" not in answer:
+                    self.reply()
+
+        self.rest = ThreadingHTTPServer(("127.0.0.1", 0), REST)
+        self.host = "127.0.0.1:%d" % self.rest.server_port
+        threading.Thread(target=self.rest.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.rest.shutdown()
+        self.rest.server_close()
+
+
 class LocalTests(unittest.TestCase):
     def test_allowed(self):
         for host, port, site, expected in (
@@ -541,120 +647,144 @@ class LocalTests(unittest.TestCase):
                 ("localhost", 80, None, False)):
             self.assertEqual(allowed(host, port, site), expected, (host, port, site))
 
+    def client(self, device, interface="ethernet", **options):
+        """A client of `device`, a Device or an address."""
+        settings = dict(password=None, local_ip="127.0.0.1", interface=interface, no_audio=False, video_port=0,
+                        audio_port=0, frame_interval=None, channel_mode=None, sample_rate=None)
+        client = Client(SimpleNamespace(host=getattr(device, "host", device), **{**settings, **options}))
+        for sock in client.sockets:
+            self.addCleanup(sock.close)
+        return client
+
+    def device(self, **options):
+        device = Device(**options)
+        self.addCleanup(device.close)
+        return device
+
+    def send(self, client, kind, source, data):
+        port = next(sock for sock, name in client.sockets.items() if name == kind).getsockname()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.bind((source, 0))
+            sender.sendto(data, port)
+        client.receive()
+
     def test_failed_start_is_stopped(self):
-        for refuse in (False, True):
-            calls = []
-
-            class REST(BaseHTTPRequestHandler):
-                def do_PUT(self):
-                    calls.append(self.path.split("?")[0])
-                    if refuse and ":start" in self.path:
-                        return self.send_error(403)
-                    if not refuse and ":start" in self.path:
-                        return  # Closes the connection without a reply.
-                    self.send_response(200)
-                    self.end_headers()
-
-            with self.subTest(refuse=refuse), ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
-                threading.Thread(target=rest.serve_forever, daemon=True).start()
-                self.addCleanup(rest.shutdown)
-                client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None,
-                                                local_ip=None, interface="ethernet", no_audio=True,
-                                                video_port=0, audio_port=0))
-                for sock in client.sockets:
-                    self.addCleanup(sock.close)
-                with self.assertRaises(OSError):
-                    client.switch("ethernet")
-                # A refused start needs no stop; a start without a reply may have run.
-                self.assertEqual("/v1/streams/video:stop" in calls, not refuse)
-                self.assertFalse(client.started)
+        # A refused start needs no stop. A start without a reply may have run.
+        for answer, stopped in (("refuse", False), ("silent", False), ("run, silent", True)):
+            for lists in (True, False):
+                with self.subTest(answer=answer, lists=lists):
+                    device = self.device(answer=answer, lists=lists)
+                    client = self.client(device, no_audio=True)
+                    with self.assertRaises(OSError):
+                        client.switch("ethernet")
+                    self.assertEqual("video:stop" in device.calls, stopped or not lists and answer == "silent")
+                    self.assertFalse(client.started)
 
     def test_each_stream_gets_its_own_options(self):
-        calls = []
-
-        class REST(BaseHTTPRequestHandler):
-            def do_PUT(self):
-                url = urlsplit(self.path)
-                calls.append((url.path, dict(parse_qsl(url.query))))
-                self.send_response(200)
-                self.end_headers()
-
-        with ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
-            threading.Thread(target=rest.serve_forever, daemon=True).start()
-            self.addCleanup(rest.shutdown)
-            client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
-                                            interface="wifi", no_audio=False, video_port=0, audio_port=0, frame_interval=2,
-                                            channel_mode="mono", sample_rate=24000))
-            for sock in client.sockets:
-                self.addCleanup(sock.close)
-            client.switch("wifi")
-            client.stop()
-        starts = {path: {k: v for k, v in query.items() if k != "ip"} for path, query in calls if ":start" in path}
-        self.assertEqual(starts, {
-            "/v1/streams/video:start_wifi": {"palette": "1", "frame_interval": "2"},
-            "/v1/streams/audio:start_wifi": {"channel_mode": "mono", "sample_rate": "24000"}})
-        self.assertEqual({path for path, _ in calls if ":stop" in path},
-                         {"/v1/streams/video:stop_wifi", "/v1/streams/audio:stop_wifi"})
+        device = self.device()
+        client = self.client(device, "wifi", frame_interval=2, channel_mode="mono", sample_rate=24000)
+        client.switch("wifi")
+        client.stop()
+        self.assertEqual(device.options, {"video:start_wifi": {"palette": "1", "frame_interval": "2"},
+                                          "audio:start_wifi": {"channel_mode": "mono", "sample_rate": "24000"}})
+        self.assertEqual(set(device.calls[2:]), {"video:stop_wifi", "audio:stop_wifi"})
 
     def test_a_stream_of_another_receiver_is_left_alone(self):
         for stream, link, wanted, free in (("video", "ethernet", "ethernet", False), ("debug", "ethernet", "ethernet", False),
                                            ("video", "wifi", "wifi", False), ("video", "ethernet", "wifi", True),
                                            ("video", "wifi", "ethernet", True), ("audio", "wifi", "wifi", True)):
-            calls = []
-
-            class REST(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    self.send_response(200)
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"errors": [], "streams": [
-                        {"stream": stream, "interface": link, "ip": "192.0.2.9:11000"}]}).encode())
-
-                def do_PUT(self):
-                    calls.append(self.path)
-                    self.send_response(200)
-                    self.end_headers()
-
-            with self.subTest(stream=stream, link=link, wanted=wanted), \
-                    ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
-                threading.Thread(target=rest.serve_forever, daemon=True).start()
-                self.addCleanup(rest.shutdown)
-                client = Client(SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password=None, local_ip=None,
-                                                interface=wanted, no_audio=True, video_port=0, audio_port=0,
-                                                frame_interval=None))
-                for sock in client.sockets:
-                    self.addCleanup(sock.close)
+            with self.subTest(stream=stream, link=link, wanted=wanted):
+                device = self.device()
+                device.running[stream, link] = "192.0.2.9:11000"
+                client = self.client(device, wanted, no_audio=True)
                 if free:
                     client.switch(wanted)
-                    self.assertEqual(len(calls), 1)
+                    self.assertEqual(len(device.calls), 1)
                 else:
                     with self.assertRaisesRegex(ValueError, "192.0.2.9:11000"):
                         client.switch(wanted)
-                    self.assertEqual(calls, [])
+                    self.assertEqual(device.calls, [])
 
-    def test_an_invalid_packet_does_not_choose_the_sender(self):
-        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="ethernet",
-                                        no_audio=False, video_port=0, audio_port=0))
-        for sock in client.sockets:
-            self.addCleanup(sock.close)
-        port = next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()
-        for source, data in (("127.0.0.2", bytes(900)), ("127.0.0.1", bytes(770))):
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                sender.bind((source, 0))
-                sender.sendto(data, port)
-            client.receive()
-        self.assertEqual(len(client.audio), 1)
+    def test_a_debug_stream_to_this_computer_is_left_alone(self):
+        device = self.device()
+        client = self.client(device, no_audio=True)
+        device.running["debug", "ethernet"] = "127.0.0.1:%d" % next(iter(client.sockets)).getsockname()[1]
+        with self.assertRaises(ValueError):
+            client.switch("ethernet")
+        self.assertEqual(device.calls, [])
 
-    def test_a_second_sender_is_ignored(self):
-        client = Client(SimpleNamespace(host="127.0.0.1", password=None, local_ip="127.0.0.1", interface="ethernet",
-                                        no_audio=True, video_port=0, audio_port=0))
-        sock, = client.sockets
-        self.addCleanup(sock.close)
-        for number, source in ((1, "127.0.0.1"), (2, "127.0.0.2"), (3, "127.0.0.1")):
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                sender.bind((source, 0))
-                sender.sendto(packet(number, 1, 0, 4, bytes(768)), sock.getsockname())
-            client.receive()
-        self.assertEqual((client.stats["video"].last, client.stats["video"].lost), (3, 1))
+    def test_a_stream_that_went_to_another_receiver_is_not_stopped(self):
+        for link in ("ethernet", "wifi"):
+            device = self.device()
+            client = self.client(device, link)
+            client.switch(link)
+            device.running["video", link] = "192.0.2.9:11000"
+            del device.calls[:]
+            client.stop()
+            self.assertEqual(device.calls, ["audio:stop" if link == "ethernet" else "audio:stop_wifi"])
+            self.assertFalse(client.started)
+
+    def test_a_start_that_another_one_replaced_at_once_plays_nothing(self):
+        device = self.device(answer="replace")
+        client = self.client(device, no_audio=True)
+        with self.assertRaisesRegex(ValueError, "did not start"):
+            client.switch("ethernet")
+        self.assertEqual((device.calls, client.senders), (["video:start"], {}))
+
+    def test_wifi_needs_the_list(self):
+        device = self.device(lists=False)
+        with self.assertRaisesRegex(ValueError, "Wi-Fi"):
+            self.client(device).switch("wifi")
+        self.assertEqual(device.calls, [])
+
+    def test_late_packets_of_the_other_interface_are_not_played(self):
+        # 770 bytes of Wi-Fi sound are noise at full level as samples, and some of these tones decode as Wi-Fi sound.
+        rnd = random.Random(599)
+        wifi, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
+        self.assertEqual(len(wifi), 770)
+        flipped = wifi[:400] + bytes([wifi[400] ^ 4]) + wifi[401:]
+        tones = [struct.pack("<H", 2) + struct.pack("<384h", *(round(8000 * math.sin(2 * math.pi * (n + at) / 45))
+                                                              for n in range(192) for _ in range(2))) for at in range(45)]
+        device = self.device()
+        client = self.client(device)
+        for link, late in (("wifi", tones), ("ethernet", [wifi, flipped, bytes(770)])):
+            client.switch(link)
+            for data in late:
+                self.send(client, "audio", device.source["wifi" if link == "ethernet" else "ethernet"], data)
+            self.assertEqual(len(client.audio), 0, link)
+            self.send(client, "audio", device.source[link], wifi if link == "wifi" else tones[0])
+            self.assertEqual(len(client.audio), 1, link)
+
+    def test_nothing_is_played_before_a_start(self):
+        client = self.client("127.0.0.1")
+        self.send(client, "audio", "127.0.0.1", bytes(770))
+        self.assertEqual(len(client.audio), 0)
+
+    def test_the_page_hears_of_a_switch_after_the_last_old_record(self):
+        client = self.client(self.device())
+        client.switch("ethernet")
+        records = client.records(None)
+        client.audio.append(b"old")
+        sent = [next(records)]
+        client.audio.append(b"lost")
+        client.switch("wifi")
+        client.audio.append(b"new")
+        sent.append(next(records))
+        kinds = [[], []]
+        for data, found in zip(sent, kinds):
+            while data:
+                size, = struct.unpack_from("<I", data)
+                found.append((data[4:5], data[5:4 + size]))
+                data = data[4 + size:]
+        self.assertIn((b"A", b"old"), kinds[0])
+        self.assertEqual([k for k in kinds[1] if k[0] in b"XA"], [(b"X", b""), (b"A", b"new")])
+
+    def test_older_firmware_without_the_list(self):
+        client = self.client(self.device(lists=False))
+        client.switch("ethernet")
+        for source, data in (("127.0.0.2", bytes(900)), ("127.0.0.1", bytes(770)), ("127.0.0.2", b"\1" + bytes(769))):
+            self.send(client, "audio", source, data)
+        self.assertEqual(len(client.audio), 1, "an invalid packet chooses no sender, and a second sender is ignored")
 
     def test_stream(self):
         calls = []
@@ -695,7 +825,7 @@ class LocalTests(unittest.TestCase):
                                     if "video" in path else bytes(770))
                             sender.sendto(data, (host, int(port)))
                     deadline = time.monotonic() + 2
-                    while not client.pictures or client.stats["audio"].last is None:
+                    while client.stats["video"].last is None or client.stats["audio"].last is None:
                         self.assertLess(time.monotonic(), deadline)
                         client.receive()
                     records = {}
