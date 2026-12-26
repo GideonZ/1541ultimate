@@ -379,6 +379,7 @@ e2e:
   stream-routing                    .      .      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
+  tcp-port-reuse                    .      .      x      x      x
   telnet-drain                      .      x      x      x      x
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
@@ -434,8 +435,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39    100    133    133
-  suite runs                       16     39    100    266    399
+  suites                           16     39    101    134    134
+  suite runs                       16     39    101    268    402
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
