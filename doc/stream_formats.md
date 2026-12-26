@@ -235,13 +235,15 @@ A packet has 770 bytes, 4 ms of sound.
 | 0-1 | Packet number |
 | 2-769 | 192 pairs of samples, left before right. A sample has 16 bits with sign. |
 
-**Accept sound only from the address of its interface.** Coded sound that is played as samples is noise at full level
-and can damage hearing. A WiFi packet can also have 770 bytes, and packets of the other interface can still arrive after
-a change, so neither the length nor the content of a packet tells the formats apart. The device has a different address
-on each interface. After a start, a receiver reads `source_ip` of its own stream from the list, drops every packet from
-another address, and plays silence until it knows the address. It drops an Ethernet packet that has not 770 bytes, and a
-WiFi packet that does not decode to exactly its last byte or gives a value outside 16 bits. When a stream starts, it
-discards the sound of the one before.
+**Know which stream a packet belongs to.** Coded sound that is played as samples is noise at full level and can damage
+hearing. A WiFi packet can also have 770 bytes, and packets of the other interface can still arrive after a change, so
+neither the length nor the content of a packet tells the formats apart. A receiver does this instead:
+
+- It uses another port for every start, because both interfaces can have the same address.
+- After a start, it reads the entry of its own stream in the list. It drops every packet that does not come from
+  `source_ip`, and stops when it does not know the `encoding`. Until then it plays silence.
+- It drops an Ethernet packet that has not 770 bytes, and a WiFi packet that the decoder below refuses.
+- When a stream starts, it discards the sound of the one before.
 
 ## Audio over WiFi
 
@@ -311,7 +313,7 @@ def decode_sound(packet):
     mono = bool(flags & 4)
     size = 192 if flags & 8 else 384
     first = 2 * packet[3]
-    if first >= size or flags & 6 == 6:
+    if first and (first >= size or flags & 12) or flags & 6 == 6:
         raise ValueError("invalid header")
     at = 32                                   # position in bits, after the header
 
@@ -345,6 +347,8 @@ def decode_sound(packet):
         pairs.append((left, left) if mono else (left, left + values[1]))
         if i % 2 == 1 and at >> 3 >= 1424:
             break
+    if first + len(pairs) != size and (first or flags & 12):
+        raise ValueError("only stereo at 48 kHz is divided, and into two packets")
     if (at + 7) >> 3 != len(packet) or any(not -32768 <= v <= 32767 for pair in pairs for v in pair):
         raise ValueError("invalid packet")
     return first, pairs, mono

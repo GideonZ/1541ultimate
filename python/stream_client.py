@@ -18,6 +18,11 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, ProxyHandler
 import webbrowser
 
+LATE_START = 2         # seconds in which a start can still run after its answer was due
+
+# The formats this viewer reads, as the list of the streams names them.
+FORMATS = {("video", "ethernet"): "raw", ("video", "wifi"): "context", ("audio", "ethernet"): "pcm", ("audio", "wifi"): "rice"}
+
 PALETTE = bytes.fromhex("000000 efefef 8d2f34 6ad4cd 9835a4 4cb442 2c29b1 efef5d "
                         "984e20 5b3800 d1676d 4a4a4a 7b7b7b 9fef93 6d6aef b2b2b2")
 
@@ -42,7 +47,7 @@ def sound_packet(data):
     flags, mono = data[2], bool(data[2] & 4)
     size = SOUND_PAIRS // 2 if flags & 8 else SOUND_PAIRS
     first = 2 * data[3]
-    if first >= size:
+    if first and (first >= size or flags & 12):     # only stereo at 48 kHz is divided
         raise ValueError("Invalid audio packet")
     body = data[4:]
     held = count = at = 0               # bits not yet used, the next one lowest
@@ -80,6 +85,8 @@ def sound_packet(data):
         pcm.append(right)
         if i & 1 and 8 * at - count >= limit:
             break
+    if first + len(pcm) // 2 != size and (first or flags & 12):
+        raise ValueError("Invalid audio packet")
     if 4 + (8 * at - count + 7) // 8 != len(data) or not -32768 <= min(pcm) <= max(pcm) <= 32767:
         raise ValueError("Invalid audio packet")
     return first, struct.pack("<{}h".format(len(pcm)), *pcm), mono
@@ -235,6 +242,16 @@ def screenshot(args, fmt="png"):
             raise ValueError("Device lacks the Wi-Fi stream hardware block required for screenshots.")
         raise
 
+def reason(exc):
+    """The message of the device when it refused a request."""
+    try:
+        return "; ".join(json.loads(exc.read())["errors"]) or str(exc)
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+        return str(exc)
+
+# What a request to the device can raise.
+FAILED = (OSError, ValueError, http.client.HTTPException)
+
 def record(kind, data):
     return struct.pack("<I", 1 + len(data)) + kind + data
 
@@ -249,19 +266,34 @@ class Client:
         address = ipaddress.IPv4Address(self.ip)
         if address.is_multicast or address.is_unspecified or int(address) == 0xffffffff:
             raise ValueError("Local IP must be a single host address")
-        self.sockets, self.started = {}, set()
-        for kind in ("video", "audio"):
-            if kind == "audio" and args.no_audio:
-                continue
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sockets[sock] = kind
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-            sock.bind((self.ip, getattr(args, kind + "_port")))
-            sock.setblocking(False)
+        self.started, self.unanswered = set(), set()
+        self.listed = False
+        self.turn = 0
+        self.sockets = self.bind()
         self.viewer = None
         self.closed = False
         self.streams = 0        # counts the switches, for the page
         self.reset(args.interface)
+    def bind(self):
+        """Sockets for the next start. Its ports differ from those of the start before, so that nothing of it is taken
+        for the new stream: both interfaces of the device can have the same address."""
+        sockets = {}
+        try:
+            for kind in ("video", "audio"):
+                if kind == "audio" and self.args.no_audio:
+                    continue
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sockets[sock] = kind
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+                port = getattr(self.args, kind + "_port")
+                sock.bind((self.ip, port and port + 10 * self.turn))
+                sock.setblocking(False)
+        except BaseException:
+            for sock in sockets:
+                sock.close()
+            raise
+        self.turn ^= 1
+        return sockets
     def reset(self, interface):
         self.interface, self.video = interface, Video()
         self.stats = {kind: Stats() for kind in ("video", "audio")}
@@ -277,11 +309,16 @@ class Client:
     def running(self):
         """The streams of the device, or None from firmware without the list. That has no Wi-Fi streams."""
         try:
-            return json.loads(api(self.args, "streams"))["streams"]
+            streams = json.loads(api(self.args, "streams"))["streams"]
+            self.listed = True
+            return [{name: item.get(name) for name in ("stream", "interface", "ip", "source_ip", "encoding")}
+                    for item in streams]
         except HTTPError as exc:
-            if exc.code in (404, 501):
+            if exc.code in (404, 501) and not self.listed:
                 return None
             raise
+        except (AttributeError, KeyError, TypeError):
+            raise ValueError("The device sent a list of streams that cannot be read") from None
     def own(self, running, kind, interface):
         """The entry of the stream that this viewer started."""
         port = next(sock for sock, name in self.sockets.items() if name == kind).getsockname()[1]
@@ -290,15 +327,24 @@ class Client:
                 return item
         return None
     def stop(self):
-        for kind, interface in list(self.started):
-            try:
-                running = self.running()
-                # Another program may have started the stream for itself since.
-                if running is None or self.own(running, kind, interface):
-                    api(self.args, "streams/" + kind + (":stop_wifi" if interface == "wifi" else ":stop"), "PUT")
-                self.started.remove((kind, interface))
-            except (OSError, http.client.HTTPException) as exc:
-                print("Stop failed:", exc)
+        for key in list(self.started):
+            kind, interface = key
+            for again in (True, False):
+                try:
+                    running = self.running()
+                    # Another program may have started the stream for itself since.
+                    own = running is None or self.own(running, kind, interface)
+                    if own:
+                        api(self.args, "streams/" + kind + (":stop_wifi" if interface == "wifi" else ":stop"), "PUT")
+                    if own or key not in self.unanswered or not again:
+                        self.started.remove(key)
+                        self.unanswered.discard(key)
+                        break
+                except FAILED as exc:
+                    if not again:
+                        print("Stop failed:", reason(exc))
+                if again:
+                    time.sleep(LATE_START)
     def check_free(self, running, interface):
         """The device has one receiver for each stream and interface, and a start would replace it."""
         for kind in self.sockets.values():
@@ -321,12 +367,11 @@ class Client:
             self.stop()
             if self.started:
                 raise ValueError("Could not stop current streams")
-            for sock in self.sockets:
-                for _ in range(1024):
-                    try:
-                        sock.recv(65535)
-                    except BlockingIOError:
-                        break
+            if self.streams > 1:
+                sockets, old = self.bind(), self.sockets
+                self.sockets = sockets
+                for sock in old:
+                    sock.close()
             self.reset(interface)
             try:
                 for sock, kind in self.sockets.items():
@@ -337,12 +382,15 @@ class Client:
                         options = {name: value for name, value in options.items() if value is not None}
                     # Recorded before the request so a lost reply still gets a stop.
                     self.started.add((kind, interface))
+                    self.unanswered.add((kind, interface))
                     try:
                         api(self.args, "streams/" + kind + (":start_wifi" if interface == "wifi" else ":start"), "PUT",
                             ip="{}:{}".format(self.ip, sock.getsockname()[1]), **options)
                     except HTTPError:
                         self.started.discard((kind, interface))
+                        self.unanswered.discard((kind, interface))
                         raise
+                    self.unanswered.discard((kind, interface))
                 senders = dict.fromkeys(self.sockets.values())
                 running = self.running()
                 if running is not None:
@@ -350,15 +398,23 @@ class Client:
                         item = self.own(running, kind, interface)
                         if item is None:
                             raise ValueError("The {} stream did not start, or another program took it".format(kind))
+                        if item["encoding"] != FORMATS[kind, interface] or not item["source_ip"]:
+                            raise ValueError("The device sends {} over {} in a format that this viewer does not know: {}"
+                                             .format(kind, interface, item["encoding"]))
                         senders[kind] = item["source_ip"]
                 self.senders = senders
             except BaseException:
                 self.stop()
                 raise
     def receive(self):
-        ready = select.select(list(self.sockets), [], [], 0.05)[0]
+        try:
+            ready = select.select(list(self.sockets), [], [], 0.05)[0]
+        except (OSError, ValueError):       # a switch has closed them
+            ready = []
         with self.lock:
             for sock in ready:
+                if sock not in self.sockets:
+                    continue
                 try:
                     data, (sender, _) = sock.recvfrom(65535)
                     kind = self.sockets[sock]
@@ -445,8 +501,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.server.client.switch(self.path[1:])
             self.respond(200, b"OK")
-        except (OSError, ValueError) as exc:
-            self.respond(502, str(exc).encode())
+        except FAILED as exc:
+            self.respond(502, reason(exc).encode())
     def do_GET(self):
         if not self.allowed():
             return
@@ -456,8 +512,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/screenshot.png":
             try:
                 return self.respond(200, screenshot(client.args), "image/png")
-            except (OSError, ValueError) as exc:
-                return self.respond(502, str(exc).encode())
+            except FAILED as exc:
+                return self.respond(502, reason(exc).encode())
         if self.path != "/records":
             return self.send_error(404)
         self.connection.settimeout(2)
@@ -618,7 +674,7 @@ function draw(f){const lines=f.lines;
  im.data[j++]=palette[c];im.data[j++]=palette[c+1];im.data[j++]=palette[c+2];im.data[j++]=255;}
  ctx.putImageData(im,0,0);}
 function newStream(){for(const s of playing)s.stop();playing.clear();history=new Int16Array(0);next=0;}
-function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=v.getUint32(5,true);
+function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=next?v.getUint32(5,true):0;   // nothing is missing before the first sound
  if(rate!==playedRate){history=new Int16Array(0);playedRate=rate;}
  let pcm=new Int16Array((d.length-9)/2);for(let i=0;i<pcm.length;i++)pcm[i]=v.getInt16(9+2*i,true);
  let filled=fillGap(history,missing,pcm,rate);
@@ -659,7 +715,8 @@ def main():
     p.add_argument("--sample-rate", type=int, choices=(48000, 24000), help="Wi-Fi sound, default 48000. 24000 with stereo is closer to the "
                    "Ethernet sound than 48000 with mono, at about the same data rate")
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
-        p.add_argument("--" + kind + "-port", type=int, default=port)
+        p.add_argument("--" + kind + "-port", type=int, default=port, help="default {}{}".format(
+            port, "" if kind == "http" else "; every second start uses the port 10 above"))
     for flag in ("no-audio", "no-browser"):
         p.add_argument("--" + flag, action="store_true")
     for flag in ("local-ip", "screenshot"):
@@ -699,8 +756,8 @@ def main():
                     sock.close()
     except KeyboardInterrupt:
         pass
-    except (OSError, ValueError) as exc:
-        p.exit(1, str(exc) + "\n")
+    except FAILED as exc:
+        p.exit(1, reason(exc) + "\n")
 
 if __name__ == "__main__":
     main()

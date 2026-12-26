@@ -127,6 +127,15 @@ class DecodeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Audio().feed(bytes(769), False)
 
+    def test_only_a_whole_second_half_of_a_divided_block_starts_later(self):
+        first, second = se.encode_block(se.sound_divided(), "stereo")[0]
+        self.assertGreater(sound_packet(second)[0], 0)
+        silent = silent_block(4, 2)
+        for data in (bytes(2) + b"\x04\xbf" + silent, bytes(2) + b"\x08\x5f" + silent_block(8, 2),
+                     bytes(2) + bytes([first[2], 1]) + first[4:]):
+            with self.assertRaises(ValueError):
+                sound_packet(data)
+
     def test_every_ethernet_packet_plays_whatever_its_samples_are(self):
         # Every 15th packet of this tone also decodes as a packet of Wi-Fi sound.
         audio = Audio()
@@ -310,10 +319,10 @@ class WifiRecordTests(unittest.TestCase):
         while not client.pictures or not client.audio:
             self.assertLess(time.monotonic(), deadline)
             client.receive()
-        with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 1)):
+        with mock.patch("stream_client.time", mock.Mock(monotonic=lambda: client.since + 1.5)):
             client.receive()
         report = json.loads(client.report)
-        self.assertEqual((report[1], report[4]), (1.0, "mono"))
+        self.assertEqual((report[1], report[4]), (0.7, "mono"))
         client.viewer = viewer = object()
         data, records = next(client.records(viewer)), {}
         while data:
@@ -518,6 +527,30 @@ class PageTests(unittest.TestCase):
         console.log(JSON.stringify([r.gap, r.next].map(a => Math.max(...a.map(Math.abs)))));""" % history)
         self.assertLessEqual(max(got), 100)
 
+    def test_each_side_of_a_gap_has_its_own_limit(self):
+        # The right side goes quiet 21 ms before the gap, the left side stays loud.
+        tone = [round(28000 * math.sin(2 * math.pi * n / 480)) for n in range(4800)]
+        history = [v for n, x in enumerate(tone) for v in (x, x if n < 4800 - 1008 else x // 280)]
+        got = node(SOUND_JS + """
+        const r = fillGap(Int16Array.from(%s), 1152, new Int16Array(768), 48000);
+        console.log(JSON.stringify([0, 1].map(c => Math.max(...r.gap.filter((v, i) => i %% 2 === c).map(Math.abs)))));"""
+                   % history)
+        self.assertGreater(got[0], 20000)
+        self.assertLessEqual(got[1], 100)
+
+    def test_the_first_sound_of_a_page_has_no_gap_before_it(self):
+        got = page(PLAYED_JS + """
+        audio.currentTime = 0.01;
+        const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer), at = [];
+        audio.createBufferSource = () => ({connect() {}, stop() {}, start(when) { at.push(when); }});
+        view.setUint32(0, 48000, true); view.setUint32(5, 12000, true);
+        play(record);
+        handle(88, new Uint8Array(0));
+        play(record);
+        console.log(JSON.stringify([at, buffers.map(b => b[0].length)]));""")
+        self.assertEqual(got[1], [384, 384])
+        self.assertLess(max(got[0]), 0.1)
+
     def test_a_new_stream_stops_the_sound_of_the_old_one(self):
         got = page(PLAYED_JS + """
         const stopped = [];
@@ -590,8 +623,13 @@ class Device:
 
     source = {"ethernet": "127.0.0.3", "wifi": "127.0.0.4"}
 
+    formats = {("video", "ethernet"): "raw", ("audio", "ethernet"): "pcm", ("video", "wifi"): "context",
+               ("audio", "wifi"): "rice"}
+
     def __init__(self, answer="", lists=True):
         self.calls, self.options, self.running = [], {}, {}
+        self.answer, self.lists, self.failing_lists, self.late = answer, lists, 0, {}
+        self.formats = dict(self.formats)
         device = self
 
         class REST(BaseHTTPRequestHandler):
@@ -604,11 +642,17 @@ class Device:
                 self.wfile.write(data)
 
             def do_GET(self):
-                if not lists:
+                if not device.lists:
                     return self.send_error(404)
+                if device.failing_lists:
+                    device.failing_lists -= 1
+                    return self.send_error(500)
                 self.reply(json.dumps({"errors": [], "streams": [
-                    {"stream": stream, "interface": link, "ip": ip, "source_ip": device.source[link]}
+                    {"stream": stream, "interface": link, "ip": ip, "source_ip": device.source[link],
+                     "encoding": device.formats.get((stream, link))}
                     for (stream, link), ip in device.running.items()]}).encode())
+                device.running.update(device.late)      # a start that took longer than the client waited
+                device.late = {}
 
             def do_PUT(self):
                 url = urlsplit(self.path)
@@ -619,18 +663,23 @@ class Device:
                 if verb.startswith("stop"):
                     device.running.pop(key, None)
                     return self.reply()
-                if answer == "refuse":
-                    return self.send_error(403)
+                answer = device.answer
+                if answer == "refuse" or answer == "refuse audio" and stream == "audio":
+                    self.send_response(503)
+                    self.end_headers()
+                    return self.wfile.write(b'{"errors": ["WiFi link is down"]}')
                 ip = query.pop("ip")
                 device.options[call] = query
-                if answer != "silent":
+                if answer == "late":
+                    device.late[key] = ip
+                elif answer != "silent":
                     device.running[key] = "192.0.2.9:11000" if answer == "replace" else ip
-                if "silent" not in answer:
+                if answer not in ("late", "silent", "run, silent"):
                     self.reply()
 
         self.rest = ThreadingHTTPServer(("127.0.0.1", 0), REST)
         self.host = "127.0.0.1:%d" % self.rest.server_port
-        threading.Thread(target=self.rest.serve_forever, daemon=True).start()
+        threading.Thread(target=self.rest.serve_forever, args=(0.02,), daemon=True).start()
 
     def close(self):
         self.rest.shutdown()
@@ -652,8 +701,7 @@ class LocalTests(unittest.TestCase):
         settings = dict(password=None, local_ip="127.0.0.1", interface=interface, no_audio=False, video_port=0,
                         audio_port=0, frame_interval=None, channel_mode=None, sample_rate=None)
         client = Client(SimpleNamespace(host=getattr(device, "host", device), **{**settings, **options}))
-        for sock in client.sockets:
-            self.addCleanup(sock.close)
+        self.addCleanup(lambda: [sock.close() for sock in client.sockets])
         return client
 
     def device(self, **options):
@@ -667,6 +715,108 @@ class LocalTests(unittest.TestCase):
             sender.bind((source, 0))
             sender.sendto(data, port)
         client.receive()
+
+    def setUp(self):
+        patch = mock.patch("stream_client.LATE_START", 0.01)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_start_that_ran_after_the_answer_was_due_is_stopped(self):
+        device = self.device(answer="late")
+        client = self.client(device, no_audio=True)
+        with self.assertRaises(OSError):
+            client.switch("ethernet")
+        self.assertEqual((device.calls, device.running, client.started), (["video:start", "video:stop"], {}, set()))
+
+    def test_a_stop_is_tried_again(self):
+        device = self.device()
+        client = self.client(device)
+        client.switch("ethernet")
+        device.failing_lists = 1
+        client.stop()
+        self.assertEqual((device.running, client.started), ({}, set()))
+
+    def test_every_start_has_a_port_of_its_own(self):
+        # The two interfaces can have the same address, one after the other or on separate networks.
+        rnd = random.Random(599)
+        wifi, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
+        device = self.device()
+        device.source = {"ethernet": "127.0.0.3", "wifi": "127.0.0.3"}
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        client = self.client(device, "wifi", no_audio=False, audio_port=port if port < 65500 else 0)
+        for link in ("wifi", "ethernet", "wifi"):
+            old = {sock.getsockname() for sock in client.sockets}
+            client.switch(link)
+            new = {sock.getsockname() for sock in client.sockets}
+            if link == "ethernet":
+                self.assertFalse(old & new)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                    sender.bind(("127.0.0.3", 0))
+                    for address in old:
+                        sender.sendto(wifi, address)
+                for _ in range(3):
+                    client.receive()
+                self.assertEqual(len(client.audio), 0)
+
+    def test_a_failed_switch_plays_nothing_of_the_old_stream(self):
+        device = self.device()
+        client = self.client(device)
+        client.switch("ethernet")
+        device.answer = "refuse audio"
+        with self.assertRaises(OSError):
+            client.switch("wifi")
+        self.assertEqual((device.running, client.senders), ({}, {}))
+        for link in ("ethernet", "wifi"):
+            self.send(client, "audio", device.source[link], bytes(770))
+        self.assertEqual(len(client.audio), 0)
+
+    def test_the_page_gets_the_reason_of_the_device(self):
+        client = self.client(self.device(answer="refuse"))
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as web:
+            web.client = client
+            threading.Thread(target=web.serve_forever, args=(0.02,), daemon=True).start()
+            self.addCleanup(web.shutdown)
+            for garbled, reason in ((False, b"WiFi link is down"), (True, b"list")):
+                conn = http.client.HTTPConnection("127.0.0.1", web.server_port, timeout=3)
+                self.addCleanup(conn.close)
+                with mock.patch("stream_client.api", return_value=b"[]") if garbled else contextlib.nullcontext():
+                    conn.request("PUT", "/wifi")
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 502)
+                    self.assertIn(reason, response.read())
+
+    def test_a_format_that_the_viewer_does_not_know_is_not_played(self):
+        for kind in ("video", "audio"):
+            device = self.device()
+            device.formats[kind, "wifi"] = "pcm"
+            client = self.client(device, "wifi")
+            with self.assertRaisesRegex(ValueError, "format"):
+                client.switch("wifi")
+            self.assertEqual((device.running, client.senders), ({}, {}))
+
+    def test_the_list_cannot_disappear(self):
+        device = self.device()
+        client = self.client(device)
+        client.switch("ethernet")
+        device.lists = False
+        with self.assertRaises(OSError):
+            client.switch("ethernet")
+        # Nothing has changed: a start without the list could replace another receiver.
+        self.assertEqual((len(device.calls), len(device.running)), (2, 2))
+
+    def test_a_second_viewer_on_this_computer_is_another_receiver(self):
+        device = self.device()
+        first, second = self.client(device), self.client(device)
+        first.switch("ethernet")
+        with self.assertRaisesRegex(ValueError, "goes to"):
+            second.switch("ethernet")
+        first.switch("ethernet")
+        first.switch("wifi")
+        second.switch("ethernet")
+        first.stop()
+        self.assertEqual(set(device.running), {("video", "ethernet"), ("audio", "ethernet")})
 
     def test_failed_start_is_stopped(self):
         # A refused start needs no stop. A start without a reply may have run.
@@ -782,9 +932,11 @@ class LocalTests(unittest.TestCase):
     def test_older_firmware_without_the_list(self):
         client = self.client(self.device(lists=False))
         client.switch("ethernet")
-        for source, data in (("127.0.0.2", bytes(900)), ("127.0.0.1", bytes(770)), ("127.0.0.2", b"\1" + bytes(769))):
+        for source, data in (("127.0.0.2", bytes(900)), ("127.0.0.1", bytes(2) + bytes([7]) * 768),
+                             ("127.0.0.2", b"\1" + bytes(769))):
             self.send(client, "audio", source, data)
-        self.assertEqual(len(client.audio), 1, "an invalid packet chooses no sender, and a second sender is ignored")
+        # An invalid packet chooses no sender, and a second sender is ignored.
+        self.assertEqual([data[9:] for data in client.audio], [bytes([7]) * 768])
 
     def test_stream(self):
         calls = []
@@ -796,7 +948,7 @@ class LocalTests(unittest.TestCase):
                 self.end_headers()
 
         with ThreadingHTTPServer(("127.0.0.1", 0), REST) as rest:
-            threading.Thread(target=rest.serve_forever, daemon=True).start()
+            threading.Thread(target=rest.serve_forever, args=(0.02,), daemon=True).start()
             self.addCleanup(rest.shutdown)
             args = SimpleNamespace(host="127.0.0.1:" + str(rest.server_port), password="test",
                                    local_ip=None, interface="ethernet", no_audio=False,
@@ -808,7 +960,7 @@ class LocalTests(unittest.TestCase):
             with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as web:
                 web.client = client
                 client.switch("ethernet")
-                threading.Thread(target=web.serve_forever, daemon=True).start()
+                threading.Thread(target=web.serve_forever, args=(0.02,), daemon=True).start()
                 try:
                     conn = http.client.HTTPConnection("127.0.0.1", web.server_port, timeout=3)
                     self.addCleanup(conn.close)
