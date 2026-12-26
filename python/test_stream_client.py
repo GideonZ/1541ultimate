@@ -551,6 +551,26 @@ class PageTests(unittest.TestCase):
         self.assertEqual(got[1], [384, 384])
         self.assertLess(max(got[0]), 0.1)
 
+    def test_a_gap_goes_on_with_what_was_played_and_not_with_what_was_dropped(self):
+        got = page(PLAYED_JS + """
+        let at = 0;
+        function block(peak, missing) {
+          const record = new Uint8Array(9 + 1536), view = new DataView(record.buffer);
+          view.setUint32(0, 48000, true); view.setUint32(5, missing, true);
+          for (let i = 0; i < 384; i++, at++) for (const c of [9, 11])
+            view.setInt16(c + 4 * i, Math.round(peak * Math.sin(2 * Math.PI * at / 96)), true);
+          return record;
+        }
+        while (next < audio.currentTime + 0.18) play(block(100, 0));    // the queue is full
+        const count = buffers.length;
+        for (let i = 0; i < 6; i++) play(block(28000, 0));
+        const dropped = buffers.length === count;
+        audio.currentTime = next - 0.01;
+        play(block(100, 1152));
+        console.log(JSON.stringify([dropped, Math.max(...buffers[buffers.length - 1][0].map(Math.abs)) * 32768]));""")
+        self.assertTrue(got[0])
+        self.assertLessEqual(got[1], 100.1)
+
     def test_a_new_stream_stops_the_sound_of_the_old_one(self):
         got = page(PLAYED_JS + """
         const stopped = [];
@@ -628,7 +648,7 @@ class Device:
 
     def __init__(self, answer="", lists=True):
         self.calls, self.options, self.running = [], {}, {}
-        self.answer, self.lists, self.failing_lists, self.late = answer, lists, 0, {}
+        self.answer, self.lists, self.failing_lists, self.late, self.after_stop = answer, lists, 0, {}, {}
         self.formats = dict(self.formats)
         device = self
 
@@ -662,6 +682,7 @@ class Device:
                 key = stream, "wifi" if verb.endswith("wifi") else "ethernet"
                 if verb.startswith("stop"):
                     device.running.pop(key, None)
+                    device.running.update(device.after_stop)
                     return self.reply()
                 answer = device.answer
                 if answer == "refuse" or answer == "refuse audio" and stream == "audio":
@@ -742,23 +763,52 @@ class LocalTests(unittest.TestCase):
         wifi, = se.encode_block([(rnd.randint(-52, 52), rnd.randint(-52, 52)) for _ in range(384)], "stereo")[0]
         device = self.device()
         device.source = {"ethernet": "127.0.0.3", "wifi": "127.0.0.3"}
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        client = self.client(device, "wifi", no_audio=False, audio_port=port if port < 65500 else 0)
-        for link in ("wifi", "ethernet", "wifi"):
-            old = {sock.getsockname() for sock in client.sockets}
-            client.switch(link)
-            new = {sock.getsockname() for sock in client.sockets}
-            if link == "ethernet":
-                self.assertFalse(old & new)
+        for port in (0, 20000 + 100 * rnd.randrange(300) + 1):
+            client = self.client(device, "wifi", audio_port=port)
+            used = [next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()]
+            for link in ("wifi", "ethernet", "ethernet", "wifi", "ethernet"):
+                client.switch(link)
+                now = next(sock for sock, kind in client.sockets.items() if kind == "audio").getsockname()
+                if now != used[-1]:
+                    used.append(now)
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
                     sender.bind(("127.0.0.3", 0))
-                    for address in old:
+                    for address in used[:-1]:
                         sender.sendto(wifi, address)
-                for _ in range(3):
-                    client.receive()
+                client.receive()
                 self.assertEqual(len(client.audio), 0)
+            if port:
+                self.assertEqual([address[1] for address in used], [port + 10 * n for n in range(5)])
+            client.stop()
+
+    def test_a_port_that_is_taken_leaves_the_running_stream_alone(self):
+        device = self.device()
+        client = self.client(device)
+        client.switch("ethernet")
+        del device.calls[:]
+        with mock.patch.object(client, "bind", side_effect=OSError("in use")), self.assertRaises(OSError):
+            client.switch("wifi")
+        self.assertEqual((device.calls, len(device.running), len(client.senders)), ([], 2, 2))
+
+    def test_a_place_that_is_taken_while_the_old_stream_stops(self):
+        device = self.device()
+        client = self.client(device, no_audio=True)
+        client.switch("ethernet")
+        device.after_stop = {("video", "wifi"): "192.0.2.9:11000"}
+        with self.assertRaisesRegex(ValueError, "192.0.2.9"):
+            client.switch("wifi")
+        self.assertEqual(device.running, {("video", "wifi"): "192.0.2.9:11000"})
+
+    def test_a_changed_sender_address_is_named(self):
+        device = self.device()
+        client = self.client(device)
+        client.switch("ethernet")
+        self.send(client, "audio", "127.0.0.9", bytes(770))
+        client.last_packet -= 4
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            client.receive()
+        self.assertEqual(len(client.audio), 0)
+        self.assertIn("127.0.0.9", out.getvalue())
 
     def test_a_failed_switch_plays_nothing_of_the_old_stream(self):
         device = self.device()

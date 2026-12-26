@@ -239,9 +239,11 @@ A packet has 770 bytes, 4 ms of sound.
 hearing. A WiFi packet can also have 770 bytes, and packets of the other interface can still arrive after a change, so
 neither the length nor the content of a packet tells the formats apart. A receiver does this instead:
 
-- It uses another port for every start, because both interfaces can have the same address.
+- It uses another port for every start, because both interfaces can have the same address, and uses none of them again
+  for some time.
 - After a start, it reads the entry of its own stream in the list. It drops every packet that does not come from
-  `source_ip`, and stops when it does not know the `encoding`. Until then it plays silence.
+  `source_ip`, and stops when it does not know the `encoding`: `raw` for video and `pcm` for sound over Ethernet,
+  `context` and `rice` over WiFi. Until then it plays silence.
 - It drops an Ethernet packet that has not 770 bytes, and a WiFi packet that the decoder below refuses.
 - When a stream starts, it discards the sound of the one before.
 

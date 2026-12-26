@@ -275,8 +275,8 @@ class Client:
         self.streams = 0        # counts the switches, for the page
         self.reset(args.interface)
     def bind(self):
-        """Sockets for the next start. Its ports differ from those of the start before, so that nothing of it is taken
-        for the new stream: both interfaces of the device can have the same address."""
+        """Sockets for the next start. Its ports differ from those of the nine starts before, so that nothing of them is
+        taken for the new stream: both interfaces of the device can have the same address."""
         sockets = {}
         try:
             for kind in ("video", "audio"):
@@ -292,14 +292,14 @@ class Client:
             for sock in sockets:
                 sock.close()
             raise
-        self.turn ^= 1
+        self.turn = (self.turn + 1) % 10
         return sockets
     def reset(self, interface):
         self.interface, self.video = interface, Video()
         self.stats = {kind: Stats() for kind in ("video", "audio")}
         # The address that each stream comes from, None for the first one that sends a valid packet. Nothing else is
         # played: a packet of the other interface can still arrive, and Wi-Fi sound taken for samples is loud noise.
-        self.senders = {}
+        self.senders, self.other = {}, None
         self.streams += 1
         self.sound = Audio()
         self.pictures, self.audio = deque(maxlen=3), deque(maxlen=40)   # records for the page
@@ -364,12 +364,21 @@ class Client:
                 self.check_free(running, interface)
             elif interface == "wifi":
                 raise ValueError("This firmware has no Wi-Fi streams")
-            self.stop()
-            if self.started:
-                raise ValueError("Could not stop current streams")
-            if self.streams > 1:
-                sockets, old = self.bind(), self.sockets
-                self.sockets = sockets
+            sockets = self.bind() if self.streams > 1 else self.sockets
+            stopping = bool(self.started)
+            try:
+                self.stop()
+                if self.started:
+                    raise ValueError("Could not stop current streams")
+                if stopping and running is not None:
+                    self.check_free(self.running(), interface)      # stopping can take a second
+            except BaseException:
+                if sockets is not self.sockets:
+                    for sock in sockets:
+                        sock.close()
+                raise
+            if sockets is not self.sockets:
+                old, self.sockets = self.sockets, sockets
                 for sock in old:
                     sock.close()
             self.reset(interface)
@@ -419,6 +428,7 @@ class Client:
                     data, (sender, _) = sock.recvfrom(65535)
                     kind = self.sockets[sock]
                     if kind not in self.senders or self.senders[kind] not in (None, sender):
+                        self.other = sender
                         continue
                     if kind == "video":
                         name, frame = self.video.feed(data)
@@ -442,6 +452,9 @@ class Client:
             now = time.monotonic()
             if not self.hinted and now - self.last_packet >= 3:
                 print("No stream packets for 3 seconds. Check the firewall and selected interface.")
+                if self.other:
+                    print("Packets from {} were dropped, because the device does not name this address. A router that "
+                          "changes addresses may be in between.".format(self.other))
                 self.hinted = True
             elapsed = now - self.since
             if elapsed >= 1:
@@ -677,12 +690,13 @@ function newStream(){for(const s of playing)s.stop();playing.clear();history=new
 function play(d){let v=new DataView(d.buffer,d.byteOffset),rate=v.getUint32(0,true),missing=next?v.getUint32(5,true):0;   // nothing is missing before the first sound
  if(rate!==playedRate){history=new Int16Array(0);playedRate=rate;}
  let pcm=new Int16Array((d.length-9)/2);for(let i=0;i<pcm.length;i++)pcm[i]=v.getInt16(9+2*i,true);
+ // Only what is played can go on in a later gap.
+ if(!audio||!gain.gain.value){history=new Int16Array(0);return;}
+ let when=pcm.length?playTime(next,audio.currentTime,missing/rate,pcm.length/2/rate):null;if(!when)return;
  let filled=fillGap(history,missing,pcm,rate);
  let all=new Int16Array(filled.gap.length+filled.next.length);all.set(filled.gap);all.set(filled.next,filled.gap.length);
  let kept=new Int16Array(history.length+all.length);kept.set(history);kept.set(all,history.length);
  history=kept.slice(Math.max(0,kept.length-rate/5));
- if(!audio||!gain.gain.value||!all.length)return;
- let when=playTime(next,audio.currentTime,filled.gap.length/2/rate,filled.next.length/2/rate);if(!when)return;
  // The output stays stereo; a mono block has the same samples on both sides.
  let b=audio.createBuffer(2,all.length/2,rate);
  for(let c=0;c<2;c++){let a=b.getChannelData(c);for(let i=0;i<a.length;i++)a[i]=all[2*i+c]/32768;}
@@ -716,7 +730,7 @@ def main():
                    "Ethernet sound than 48000 with mono, at about the same data rate")
     for kind, port in (("video", 11000), ("audio", 11001), ("http", 0)):
         p.add_argument("--" + kind + "-port", type=int, default=port, help="default {}{}".format(
-            port, "" if kind == "http" else "; every second start uses the port 10 above"))
+            port, "" if kind == "http" else "; the starts that follow use the ports 10 to 90 above"))
     for flag in ("no-audio", "no-browser"):
         p.add_argument("--" + flag, action="store_true")
     for flag in ("local-ip", "screenshot"):
