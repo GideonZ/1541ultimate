@@ -33,7 +33,7 @@ import stream_encoder as se  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_load as wl  # noqa: E402
-from report import Failure, check, detail, suite_fail, suite_ok  # noqa: E402
+from report import Failure, check, check_skip, check_start, detail, suite_fail, suite_ok  # noqa: E402
 
 NAME = "stream_receiver_test"
 
@@ -349,6 +349,19 @@ def case_video_ended_before_its_second_line():
                f"a picture of {height} lines: {stats.frames_ended_early} ended early, the canvas changed")
 
 
+def case_zero_lines_repeat_the_frame_number():
+    zero, = se.picture_packets(ANY_CODE, 3, 12, 0)
+    complete, = se.picture_packets(ANY_CODE, 3, 11)
+    _, last = se.picture_packets(bytes(1441), 3, 10)
+    for prior, partial in ((complete, 0), (last, 1)):
+        receiver = sr.VideoReceiver()
+        for data in (prior, zero, zero, se.picture_packets(ANY_CODE, 4, 13)[0]):
+            receiver.feed(data, 0)
+        stats = receiver.snapshot()
+        expect((stats.frames_ended_early, stats.frames_partial, stats.malformed) == (1, partial, 0),
+               f"{stats.frames_ended_early} ended early, {stats.frames_partial} partial, {stats.malformed} malformed")
+
+
 def case_video_canvas_after_a_lost_packet():
     """Pictures that the canvas has not shown yet are drawn oldest first, so that a lost packet leaves the
     lines of the picture before, and a newer picture stays on top of the one with the loss."""
@@ -378,6 +391,16 @@ def case_video_canvas_after_a_lost_packet():
     expect(shown() == bars, "a picture with a lost packet covers a newer one")
 
 
+def case_video_canvas_after_several_early_ends():
+    receiver = sr.VideoReceiver()
+    pictures = vectors("picture")
+    for frame, (code, height) in enumerate([(pictures["bars"][1], 272)] + [(pictures["dot"][1], 100)] * 4):
+        for data in se.picture_packets(code, frame, frame * 10, height):
+            receiver.feed(data, 0)
+    expect(bytes(receiver.canvas)[100 * 192:] == sr.pack_indices(se.picture_bars()[100 * 384:]),
+           "four short pictures erased the lower lines")
+
+
 def case_video_packet_past_the_end():
     source = noise_picture()
     packets = se.picture_packets(se.encode_picture(source), 5)
@@ -401,6 +424,43 @@ def case_video_packet_past_the_end():
            f"a packet after the last one: {stats.malformed} malformed")
     receiver.feed(packets[2], 0.0)
     expect(receiver.frames()[0].code == b"".join(p[12:] for p in packets), "the code holds a packet after the last one")
+
+
+def case_two_last_packets():
+    first, middle, last = se.picture_packets(bytes(3000), 3, 0)
+    other = struct.pack("<HHHHBBH", 3, 3, 0x8001, 384, 120, 4, 2) + middle[12:]
+    receiver = sr.VideoReceiver()
+    for packet in (last, last, other, first, middle):
+        receiver.feed(packet, 0)
+    stats = receiver.snapshot()
+    expect(stats.malformed == 1 and len(receiver.frames()) == 1 and receiver.frames()[0].height == 272,
+           f"{stats.malformed} malformed, complete heights {stats.heights}")
+
+
+def case_video_packet_index_limit():
+    receiver = sr.VideoReceiver()
+    for index, size in ((580, 388), (580, 389), (581, 1), (32767, 1)):
+        header = struct.pack("<HHHHBBH", 1, 1, 0x8000 | index, 384, 136, 4, 2)
+        receiver.feed(header + bytes(size), 0)
+    expect(receiver.snapshot().malformed == 3, f"{receiver.snapshot().malformed} oversized pictures refused")
+
+
+def case_video_packet_counter_restart():
+    for last, expected in ((40011, 0), (65000, 0), (1000, 0), (65535, 0), (65534, 1)):
+        receiver = sr.VideoReceiver()
+        for frame, number, height in ((1, last, 272), (2, 0, 240), (3, 1, 240)):
+            receiver.feed(se.picture_packets(ANY_CODE, frame, number, height)[0], frame * 0.02)
+        stats = receiver.snapshot()
+        expect((stats.sequence.missing, stats.sequence.last) == (expected, 1),
+               f"from {last}: {stats.sequence.missing} missing, last {stats.sequence.last}")
+
+
+def case_video_frames_after_a_long_pause():
+    receiver = sr.VideoReceiver()
+    for frame, now in ((10, 0), (32778, 660), (32779, 660.02), (32782, 660.08), (32780, 660.09)):
+        receiver.feed(se.picture_packets(ANY_CODE, frame, frame & 255)[0], now)
+    expect(list(receiver.frame_numbers) == [0, 1, 2, 5] and receiver.snapshot().frames_skipped == 2,
+           f"frame indices {list(receiver.frame_numbers)}, skipped {receiver.snapshot().frames_skipped}")
 
 
 def case_video_rates():
@@ -678,6 +738,25 @@ def case_audio_wifi_divided_and_lost():
     expect(list(receiver.samples) == interleaved(source), "the divided block differs")
 
 
+def case_audio_invalid_split():
+    stereo = se.encode_sound(se.sound_divided(), "stereo")
+    loud = [((i % 2) * 65535 - 32768, (i // 2 % 2) * 65535 - 32768) for i in range(384)]
+    third = se.encode_block(loud, "stereo")[0][0]
+    third = third[:3] + b"\x0a" + third[4:]
+    mono = silent_block(0, half=False)
+    half, = se.encode_block([(0, 0)] * 192, "stereo", half=True)[0]
+    for label, packet in (("mono second half", mono[:3] + b"\x01" + mono[4:]),
+                          ("24 kHz second half", half[:3] + b"\x01" + half[4:-1]),
+                          ("second half that needs a third", third)):
+        must_fail(label, lambda: sr.decode_sound(packet))
+    receiver = sr.AudioReceiver("wifi", keep_samples=384)
+    receiver.feed(stereo[0], 0)
+    receiver.feed(half, 0)
+    expect(receiver.rate_hz == 48000 and not receiver.mono, "a same-block packet changed the format")
+    receiver.feed(stereo[1], 0)
+    expect(receiver.snapshot().samples == 768, "the valid second packet did not close the block")
+
+
 def case_audio_lost_and_limits():
     """A half block that is lost after a longer gap, and a gap longer than the samples that are kept."""
     packets = se.encode_sound(se.sound_divided() * 6, "stereo")
@@ -724,6 +803,15 @@ def case_audio_unknown_format():
     feed_all(receiver, [packets[0], packets[1][:2] + bytes([0x30]) + b"\xff" * 5])
     expect(receiver.rate_hz == 24000 and len(receiver.samples) == 2 * 2 * 192,
            f"at 24 kHz: {receiver.rate_hz} Hz, {len(receiver.samples) // 2} pairs")
+
+
+def case_wrong_length_precedes_unknown_format():
+    receiver = sr.AudioReceiver("wifi")
+    for size in (4, 770, 1441):
+        receiver.feed(b"\x17\x00\x20" + bytes(size - 3), 0)
+    stats = receiver.snapshot()
+    expect((stats.malformed, stats.unknown_format, stats.sequence.last) == (3, 0, None),
+           f"{stats.malformed} malformed, {stats.unknown_format} unknown, last {stats.sequence.last}")
 
 
 def case_audio_malformed_and_wired():
@@ -1061,8 +1149,14 @@ CASES = (
     ("pictures of a recording are decoded in several processes", case_pictures_decode_after_the_recording),
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
     ("a picture that ended before its second line leaves the canvas", case_video_ended_before_its_second_line),
+    ("a zero-line picture repeats the frame number", case_zero_lines_repeat_the_frame_number),
     ("the canvas after a lost packet", case_video_canvas_after_a_lost_packet),
+    ("several short pictures leave the lower lines in place", case_video_canvas_after_several_early_ends),
     ("a packet past the end of a picture is malformed and completes nothing", case_video_packet_past_the_end),
+    ("a conflicting last packet cannot change the end of a picture", case_two_last_packets),
+    ("coded picture packets fit the format size limit", case_video_packet_index_limit),
+    ("a Wi-Fi video packet counter restart does not count as loss", case_video_packet_counter_restart),
+    ("frame numbers resume after a long pause", case_video_frames_after_a_long_pause),
     ("frame rate from arrival times and frame numbers", case_video_rates),
     ("malformed video packets are counted, not raised", case_video_malformed_is_counted),
     ("a picture that the device ended early is counted apart", case_video_early_end),
@@ -1077,9 +1171,11 @@ CASES = (
     ("Wi-Fi probe skips only unsupported features or link down", case_wifi_probe_errors),
     ("mono and stereo blocks in turn, at 48 and 24 kHz", case_audio_wifi_modes),
     ("a divided block and lost packets leave silence in their place", case_audio_wifi_divided_and_lost),
+    ("only stereo at 48 kHz can be split, into two packets", case_audio_invalid_split),
     ("lost halves of divided blocks and the limit of the kept samples", case_audio_lost_and_limits),
     ("block numbers: a gap up to 250 ahead, late up to 16 behind, a fresh start otherwise", case_audio_block_numbers),
     ("a sound packet of an unknown format is a block of silence", case_audio_unknown_format),
+    ("wrong lengths are dropped before checking the sound format", case_wrong_length_precedes_unknown_format),
     ("malformed Wi-Fi audio and wired audio", case_audio_malformed_and_wired),
     ("the socket thread feeds the receivers", case_udp_receiver),
     ("a packet has its time of arrival, not that of its reading", case_time_of_arrival),
@@ -1098,9 +1194,14 @@ CASES = (
 def main() -> int:
     cli.device_free_arguments(__doc__)
     try:
+        linux_sockets = {case_time_of_arrival: "SO_TIMESTAMPNS", case_packets_this_computer_drops: "SO_RXQ_OVFL"}
         for label, case in CASES:
-            with check(label):
-                case()
+            if sys.platform != "linux" and case in linux_sockets:
+                check_start(label)
+                check_skip(f"{linux_sockets[case]} requires Linux")
+            else:
+                with check(label):
+                    case()
     except Failure as exc:
         suite_fail(NAME, str(exc))
         return 1

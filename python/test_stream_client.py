@@ -87,6 +87,13 @@ class DecodeTests(unittest.TestCase):
                 stats.note(struct.pack("<H", number))
             self.assertEqual(stats.lost, lost, numbers)
 
+    def test_wifi_video_packet_counter_restart(self):
+        for last, expected in ((65000, 0), (1000, 0), (65535, 0), (65534, 1)):
+            stats = Stats()
+            for frame, number, height in ((1, last, 272), (2, 0, 240), (3, 1, 240)):
+                stats.note(se.picture_packets(b"code", frame, number, height)[0], wifi_video=True)
+            self.assertEqual((stats.lost, stats.last), (expected, 1), last)
+
     def test_coded_pictures_are_reassembled(self):
         code = bytes(range(256)) * 14
         packets = se.picture_packets(code, 7)
@@ -102,6 +109,30 @@ class DecodeTests(unittest.TestCase):
         early, = se.picture_packets(b"abcd", 8, 3, 100)
         self.assertEqual(v.feed(early), ("code", struct.pack("<H", 100) + b"abcd"))
         self.assertEqual(v.feed(early), ("code", None))
+
+    def test_zero_lines_do_not_replace_a_picture_with_the_same_number(self):
+        v = Video()
+        first, last = se.picture_packets(bytes(1441), 3, 10)
+        zero, = se.picture_packets(b"code", 3, 12, 0)
+        v.feed(first)
+        self.assertEqual(v.feed(zero), ("code", None))
+        self.assertEqual(v.feed(last), ("code", struct.pack("<H", 272) + bytes(1441)))
+
+    def test_a_second_last_packet_cannot_cut_a_picture_short(self):
+        first, middle, last = se.picture_packets(bytes(3000), 3, 0)
+        video = Video()
+        self.assertEqual(video.feed(last), ("code", None))
+        self.assertEqual(video.feed(last), ("code", None))
+        with self.assertRaises(ValueError):
+            video.feed(packet(3, 3, 0x8001, 120, middle[12:], 2))
+        self.assertEqual(video.feed(first), ("code", None))
+        self.assertEqual(video.feed(middle), ("code", struct.pack("<H", 272) + bytes(3000)))
+
+    def test_coded_picture_packet_index_is_bounded(self):
+        self.assertEqual(Video().feed(packet(1, 1, 0x8000 | 580, 136, bytes(388), 2)), ("code", None))
+        for index, size in ((580, 389), (581, 1), (32767, 1)):
+            with self.assertRaises(ValueError):
+                Video().feed(packet(1, 1, 0x8000 | index, 136, bytes(size), 2))
 
     def test_malformed_packets_are_refused(self):
         def header(line, count, width=384, bpp=4, encoding=0, size=192):
@@ -172,12 +203,23 @@ class DecodeTests(unittest.TestCase):
         v = Video()
         self.assertIsNotNone(v.feed(packet(0, 5000, 0x8000 | 239, 1, bytes(192)))[1])
         self.assertEqual(v.feed(packet(1, 4995, 0x8000 | 239, 1, bytes(192))), (None, None))
+        v.last_at -= 7
         _, frame = v.feed(packet(2, 0, 0x8000 | 239, 1, b"\x11" * 192))
         self.assertEqual(frame[-192:], b"\x11" * 192)
         stats = Stats()
         for number in (5000, 4999, 5001, 0, 1, 3):
             stats.note(struct.pack("<H", number))
         self.assertEqual((stats.lost, stats.last), (1, 3))
+
+    def test_late_pictures_after_a_long_pause(self):
+        v = Video()
+        with mock.patch("stream_client.time.monotonic", side_effect=[0, 660, 660.02, 660.08, 660.09, 660.10]):
+            def feed(frame):
+                return v.feed(se.picture_packets(b"code", frame)[0])
+            for frame in (10, 32778, 32779, 32799):
+                self.assertIsNotNone(feed(frame)[1])
+            self.assertEqual(feed(32780), (None, None))
+            self.assertIsNotNone(feed(32800)[1])
 
     def test_sound_agrees_with_the_receiver_library_of_the_device_tests(self):
         for source, mode, half in se.SOUNDS.values():
@@ -236,13 +278,20 @@ class DecodeTests(unittest.TestCase):
             return [None if r is None else fields(r)[2] // 384 for r in records][1:]
 
         for label, numbers, expected in (
-                ("250 ahead is a gap", (1000, 1250), [125]),     # a gap is filled up to one second
+                ("250 ahead is a gap", (1000, 1250), [249]),
                 ("251 ahead starts afresh", (1000, 1251), [0]),
                 ("16 behind is late", (1000, 984), [None]),
                 ("17 behind starts afresh", (1000, 983, 984), [0, 0]),
                 ("a restart late in a stream", (32769, 0, 1), [0, 0]),
                 ("a restart at the end of the numbers", (65000, 0), [0])):
             self.assertEqual(missing(*numbers), expected, label)
+
+    def test_a_gap_of_249_blocks_keeps_its_length(self):
+        for flags, size in ((0, 384), (8, 192)):
+            audio = Audio()
+            body = bytes((flags, 0)) + silent_block(flags, size)
+            audio.feed(b"\0\0" + body, True)
+            self.assertEqual(fields(audio.feed(struct.pack("<H", 250) + body, True))[2], 249 * size)
 
     def test_lost_halves_of_divided_blocks_count(self):
         packets = se.encode_sound(se.sound_divided() * 4, "stereo")
@@ -274,6 +323,16 @@ class DecodeTests(unittest.TestCase):
         self.assertIn("24000 with stereo is closer to the Ethernet sound than 48000 with mono",
                       " ".join(text.split()))
 
+    def test_the_second_packet_starts_where_the_first_ends(self):
+        first, second = se.encode_sound(se.sound_divided(), "stereo")
+        first_pair = 2 * second[3] + 2
+        short, = se.encode_sound([(0, 0)] * 384, "stereo")
+        other = short[:3] + bytes((first_pair // 2,)) + silent_block(0, 384 - first_pair)
+        audio = Audio()
+        audio.feed(first, True)
+        self.assertIsNone(audio.feed(other, True))
+        self.assertIsNotNone(audio.feed(second, True))
+
     def test_a_repeated_second_half_is_not_played_again(self):
         first, second = se.encode_sound(se.sound_divided(), "stereo")
         audio = Audio()
@@ -293,6 +352,14 @@ class DecodeTests(unittest.TestCase):
                 self.assertEqual((rate, missing, len(pairs)), (24000, 0, 192))
                 self.assertIsNone(audio.mono, "the page would still name a mode")
         self.assertEqual(out.getvalue().count("Unknown sound format 2"), 1)
+
+    def test_wrong_lengths_are_rejected_before_unknown_format(self):
+        audio = Audio()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            for size in (4, 770, 1441):
+                with self.assertRaises(ValueError):
+                    audio.feed(b"\x17\x00\x20" + bytes(size - 3), True)
+        self.assertEqual((out.getvalue(), audio.block, audio.unknown), ("", None, False))
 
     def test_unknown_sound_format_is_silence(self):
         first, third = se.encode_sound(se.sound_stereo() * 2, "stereo")[0:3:2]
@@ -473,6 +540,18 @@ class PageTests(unittest.TestCase):
         worker.onmessage({data: {lines: 272, colours: new Uint8Array(384 * 272)}});
         console.log(JSON.stringify([ethernet, early, first, posted.map(m => [m.lines, ...m.code])]));""")
         self.assertEqual(got, [[240, 240, 1, 2], [240, 100], [[272, 1]], [[272, 1], [272, 3]]])
+
+    def test_short_pictures_keep_the_full_picture_in_the_queues(self):
+        got = page("""
+        handle(67, Uint8Array.from([16, 1, 1]));
+        handle(67, Uint8Array.from([16, 1, 2]));
+        for (let i = 0; i < 4; i++) handle(67, Uint8Array.from([100, 0, 3]));
+        const picture = lines => ({data: {lines, colours: new Uint8Array(384 * 272)}});
+        worker.onmessage(picture(272));
+        for (let i = 0; i < 4; i++) worker.onmessage(picture(100));
+        for (let i = 0; i < 3; i++) tick();
+        console.log(JSON.stringify([posted.slice(0, 2).map(m => m.lines), images.map(im => im.height)]));""")
+        self.assertEqual(got, [[272, 272], [272, 100, 100]])
 
     def test_the_page_shows_the_statistics(self):
         report = ["wifi", 50.1, [3.2, 1], [1.1, 2], "stereo", 49.9]
@@ -795,6 +874,7 @@ class LocalTests(unittest.TestCase):
         client.stop()
         self.assertEqual((device.running, client.started), ({}, set()))
 
+    @unittest.skipIf(sys.platform == "darwin", "requires 127.0.0.x loopback aliases")
     def test_every_start_has_a_port_of_its_own(self):
         # The two interfaces can have the same address, one after the other or on separate networks.
         rnd = random.Random(599)
@@ -818,6 +898,13 @@ class LocalTests(unittest.TestCase):
             if port:
                 self.assertEqual([address[1] for address in used], [port + 10 * (n % 10) for n in range(11)])
             client.stop()
+
+    def test_short_pictures_keep_the_full_server_record(self):
+        with mock.patch.object(Client, "bind", return_value={}):
+            client = self.client("127.0.0.1", interface="wifi", no_audio=True)
+        for height in (272, 100, 100, 100, 100):
+            client.queue_picture("code", struct.pack("<H", height) + b"code")
+        self.assertEqual([struct.unpack_from("<H", item, 5)[0] for item in client.pictures], [272, 100, 100])
 
     def test_a_port_that_the_other_interface_still_sends_to_is_not_used(self):
         # A viewer that was killed has left its Wi-Fi stream running to the port of the first start.
@@ -843,6 +930,20 @@ class LocalTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(Path(__file__).with_name("stream_client.py")), "127.0.0.1:1",
                                      "--no-browser", "--audio-port", port], capture_output=True, text=True, timeout=30)
             self.assertEqual("65445" in result.stderr, port in ("65446", "-1"), result.stderr)
+
+    def test_a_failed_first_bind_leaves_the_original_sockets_open(self):
+        original, alternate = mock.Mock(), mock.Mock()
+        original.getsockname.return_value = ("127.0.0.1", 11000)
+        alternate.getsockname.return_value = ("127.0.0.1", 11010)
+        with mock.patch.object(Client, "bind", return_value={original: "video"}):
+            client = self.client("127.0.0.1", no_audio=True)
+        running = [{"stream": "video", "interface": "wifi", "ip": "127.0.0.1:11000"}]
+        with mock.patch.object(client, "bind", side_effect=[OSError("in use"), {alternate: "video"}]), \
+                mock.patch.object(client, "running", return_value=running):
+            with self.assertRaises(OSError):
+                client.switch("ethernet")
+            original.close.assert_not_called()
+            self.assertEqual(client.new_sockets(running, "ethernet"), {alternate: "video"})
 
     def test_a_port_that_is_taken_is_not_tried_again(self):
         device, port = self.device(), free_ports()
@@ -875,6 +976,7 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(device.running, {("video", "wifi"): "192.0.2.9:11000"})
         self.assertEqual((len(client.audio), client.senders), (0, {}))
 
+    @unittest.skipIf(sys.platform == "darwin", "requires 127.0.0.x loopback aliases")
     def test_a_changed_sender_address_is_named(self):
         device = self.device()
         client = self.client(device)
@@ -886,6 +988,7 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(len(client.audio), 0)
         self.assertIn("127.0.0.9", out.getvalue())
 
+    @unittest.skipIf(sys.platform == "darwin", "requires 127.0.0.x loopback aliases")
     def test_a_failed_switch_plays_nothing_of_the_old_stream(self):
         device = self.device()
         client = self.client(device)
@@ -1013,6 +1116,7 @@ class LocalTests(unittest.TestCase):
             self.client(device).switch("wifi")
         self.assertEqual(device.calls, [])
 
+    @unittest.skipIf(sys.platform == "darwin", "requires 127.0.0.x loopback aliases")
     def test_late_packets_of_the_other_interface_are_not_played(self):
         # Wi-Fi sound that is cut to 770 bytes is noise at full level as samples.
         wifi, = se.encode_block(se.sound_reserved(), "stereo")[0]
@@ -1054,6 +1158,7 @@ class LocalTests(unittest.TestCase):
         self.assertIn((b"A", b"old"), kinds[0])
         self.assertEqual([k for k in kinds[1] if k[0] in b"XA"], [(b"X", b""), (b"A", b"new")])
 
+    @unittest.skipIf(sys.platform == "darwin", "requires 127.0.0.x loopback aliases")
     def test_older_firmware_without_the_list(self):
         client = self.client(self.device(lists=False))
         client.switch("ethernet")

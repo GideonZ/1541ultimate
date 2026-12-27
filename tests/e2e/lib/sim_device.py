@@ -211,6 +211,7 @@ class SimBench(sb.Bench):
         self.sid_on = False
         self.gain = 4
         self.border = 14
+        self.clock_frames = (0.0, 0.0)         # (time, frame position) since the last rate change
         self.clock_pairs = (0.0, 0.0)          # (time, pair position) since the last rate change
         self.setups = [(0, (True, 0))]         # (pair position, (centred, gain))
         self.counter = 0
@@ -243,6 +244,10 @@ class SimBench(sb.Bench):
     @property
     def audio_rate(self) -> float:
         return ws.AUDIO_RATE_FULL[sb.MODE_FAMILY[self.standard]]
+
+    def frame_at(self, when: float) -> float:
+        at, position = self.clock_frames
+        return position + (when - at) * self.fps
 
     def pair_at(self, when: float) -> float:
         at, position = self.clock_pairs
@@ -348,12 +353,13 @@ class SimBench(sb.Bench):
         if self.display == "basic":
             return "basic", self.border
         if self.flip:
-            return "solid", ws.FLIP_COLOURS[int(self.time * self.fps) & 1]
+            return "solid", ws.FLIP_COLOURS[int(self.frame_at(self.time)) & 1]
         return "bars", self.shift
 
     def emit_video(self, stream: Stream) -> None:
-        frame = int(stream.next_at * self.fps + 0.5)
-        stream.next_at = (frame + 1) / self.fps
+        frame = int(self.frame_at(stream.next_at) + 0.5)
+        at, position = self.clock_frames
+        stream.next_at = at + (frame + 1 - position) / self.fps
         if frame % stream.interval:
             return
         lines = self.lines
@@ -723,6 +729,7 @@ class SimBench(sb.Bench):
 
     def change_standard(self, value: str) -> None:
         position = self.pair_at(self.time)
+        self.clock_frames = (self.time, self.frame_at(self.time))
         self.ram[ws.SYSTEM_MODE] = value
         self.clock_pairs = (self.time, position)
         if self.has("rate_stays"):      # Wi-Fi sound comes back at the full rate

@@ -54,7 +54,7 @@ SHOT_503 = ("The screenshot did not complete in time",
             "Every attempt of the screenshot ended early")
 
 # Video modes of "System Mode" (color_sel in u64_config.cc). Lines follow the cycles per line of
-# color_timings.cc: 63 cycles is a 312 line frame, 65 a 262 line one. MEASURE for the last four.
+# color_timings.cc: 63 cycles is a 312 line frame, 65 a 262 line one. The mixed modes use nominal rates.
 MODE_LINES = {"PAL": 272, "NTSC": 240, "PAL-60": 240, "NTSC-50": 272, "PAL-60/L": 240, "NTSC-50/L": 272}
 MODE_FPS = {"PAL": 50.1245, "NTSC": 59.8261, "PAL-60": 60.0, "NTSC-50": 50.0, "PAL-60/L": 60.0, "NTSC-50/L": 50.0}
 MODE_FAMILY = {name: ("PAL" if lines == 272 else "NTSC") for name, lines in MODE_LINES.items()}
@@ -64,12 +64,11 @@ MODE_FAMILY = {name: ("PAL" if lines == 272 else "NTSC") for name, lines in MODE
 DRAIN_S = 0.2
 OVERLAP_S = 2.0         # an access point can hold packets back for more than a second
 QUIET_S = 0.15
-RESTART_S = 1.0                 # the restart of the Wi-Fi video, with its ARP wait. MEASURE
-FIRST_PACKET_S = 4.0            # MEASURE: the longest a start needs to its first packets
+RESTART_S = 1.0                 # settling time for the Wi-Fi video restart and address resolution
+FIRST_PACKET_S = 4.0            # allowance for startup before the time to receive the requested pictures
 MAX_LOSS = 0.005                # DEFAULT_MAX_LOSS of wifi_stream_test.py
 LOSS_FLOOR = 2                  # packets a short recording may lose on a radio link
 REPEAT_S = 0.005                # a copy that the network made arrives this soon after the packet
-HEAP_TOLERANCE = 32768          # --heap-tolerance of the Wi-Fi stream soak
 REQUEST_S = 10.0
 SHIFTS = 4                      # the colour shifts the test picture cycles through
 BARS_ROWS = range(-40, 41, 8)
@@ -996,9 +995,9 @@ class Rig:
         if before is None:
             return
         deadline = self.bench.now() + 3.0       # the HTTP server frees the answer after it is sent
-        while (free := self.bench.heap()) < before - HEAP_TOLERANCE and self.bench.now() < deadline:
+        while (free := self.bench.heap()) < before - wl.HEAP_TOLERANCE and self.bench.now() < deadline:
             self.bench.sleep(0.2)
-        expect(free >= before - HEAP_TOLERANCE,
+        expect(free >= before - wl.HEAP_TOLERANCE,
                f"{what}: the free heap fell from {before} to {free} bytes")
 
 

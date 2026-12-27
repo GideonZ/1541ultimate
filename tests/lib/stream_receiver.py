@@ -51,6 +51,7 @@ ENCODING_RAW = 0
 ENCODING_CONTEXT = 2
 PICTURE_PAYLOAD = 1440          # code bytes of a full Wi-Fi video packet
 PAL_LINES = 272
+MAX_PICTURE_CODE = PIXELS_PER_LINE * PAL_LINES * 4 * 2 + 4
 NTSC_LINES = 240
 HEIGHTS = (NTSC_LINES, PAL_LINES)
 LAST_PACKET_FLAG = 0x8000
@@ -80,6 +81,7 @@ COUNTER_HALF = 0x8000
 # lost ones. A loss counted later than this after a pause has another cause.
 LOSS_AFTER_PAUSE_S = 1.0
 PAUSE_S = 0.1   # a wait for the next packet that counts as a pause
+FRAME_RESUME_S = 6.0   # longer than 255 frames at 50 Hz
 
 # Frames that may be part-assembled at once. A frame whose last packet was lost
 # never completes, so older ones are retired as partial when this is exceeded.
@@ -198,7 +200,7 @@ def decode_sound(data: bytes) -> tuple[int, list[tuple[int, int]], bool]:
     mono = bool(flags & SOUND_MONO)
     size = SOUND_PAIRS // 2 if flags & SOUND_HALF_RATE else SOUND_PAIRS
     first = 2 * data[3]
-    if first >= size:
+    if first and (first >= size or flags & (SOUND_MONO | SOUND_HALF_RATE)):
         raise StreamFormatError(f"Wi-Fi sound packet starts at pair {first} of {size}")
     channels = (0,) if mono else (0, 1)
     before = [0, 0]
@@ -239,6 +241,8 @@ def decode_sound(data: bytes) -> tuple[int, list[tuple[int, int]], bool]:
         out.append((values[0], values[0]) if mono else (values[0], values[0] + values[1]))
         if i & 1 and 8 * at - count >= limit:
             break
+    if first + len(out) != size and (first or flags & (SOUND_MONO | SOUND_HALF_RATE)):
+        raise StreamFormatError("only stereo at 48 kHz is divided, and into two packets")
     end = SOUND_HEADER_BYTES + (8 * at - count + 7) // 8
     if end == WIRED_AUDIO_PACKET_BYTES and data[-1] == 0:
         end += 1        # one more byte of 0, because this length is that of wired sound
@@ -307,6 +311,8 @@ def parse_video_packet(data: bytes) -> VideoPacket:
     if encoding == ENCODING_CONTEXT:
         if len(body) > PICTURE_PAYLOAD or (not last and len(body) != PICTURE_PAYLOAD):
             raise StreamFormatError(f"coded video packet {position} holds {len(body)} bytes of code")
+        if position * PICTURE_PAYLOAD + len(body) > MAX_PICTURE_CODE:
+            raise StreamFormatError(f"coded video packet {position} exceeds the picture size limit")
         if last and lines > PAL_LINES // 2:
             raise StreamFormatError(f"coded picture of {2 * lines} lines")
         return VideoPacket(number, frame, 0, last, 2 * lines if last else 0, encoding, len(data),
@@ -336,7 +342,7 @@ class AudioPacket:
 
 
 def parse_wifi_audio_packet(data: bytes) -> AudioPacket:
-    if len(data) < SOUND_HEADER_BYTES:
+    if not SOUND_HEADER_BYTES < len(data) <= SOUND_PACKET_LIMIT or len(data) == WIRED_AUDIO_PACKET_BYTES:
         raise StreamFormatError(f"Wi-Fi sound packet of {len(data)} bytes")
     number, flags = struct.unpack_from("<HB", data)
     if flags >> 4:
@@ -599,10 +605,10 @@ class VideoReceiver:
         self._stats = VideoStats()
         self._flight: OrderedDict[int, Frame] = OrderedDict()
         self._recent: OrderedDict[int, Frame] = OrderedDict()
-        self._ended: set[int] = set()
         self._keep = keep_frames
         self._last_new_frame: int | None = None
         self._unwrapped = 0
+        self._zero_picture: tuple[int, int] | None = None
         self._last_complete_at: float | None = None
         self._last_at: float | None = None
         self._resumed_at: float | None = None
@@ -655,27 +661,59 @@ class VideoReceiver:
 
     def _video(self, packet: VideoPacket, now: float) -> None:
         stats = self._stats
-        if self._last_at is not None and now - self._last_at > PAUSE_S:
+        pause = 0 if self._last_at is None else now - self._last_at
+        if pause > PAUSE_S:
             self._resumed_at = now
         self._last_at = now
+        step = 1 if self._last_new_frame is None else (packet.frame - self._last_new_frame) % COUNTER_MODULUS
+        if pause > FRAME_RESUME_S and (step == 0 or step >= COUNTER_HALF):
+            for frame in self._flight.values():
+                self._retire(frame)
+            self._flight.clear()
+            self._recent.pop(packet.frame, None)
+            self._zero_picture = None
+            self._last_new_frame = None
+            self._unwrapped += 1
+            stats.sequence.last = None
+            step = 1
         missing = stats.sequence.missing
+        if (packet.encoding == ENCODING_CONTEXT and packet.number == packet.index == 0
+                and 0 < step < COUNTER_HALF
+                and stats.sequence.last is not None and stats.sequence.last < COUNTER_MODULUS - 8):
+            stats.sequence.last = None
         stats.sequence.note(packet.number)
         if self._resumed_at is None or now - self._resumed_at > LOSS_AFTER_PAUSE_S:
             stats.unexplained_missing += stats.sequence.missing - missing
         stats.encodings[packet.encoding] += 1
+        if packet.encoding == ENCODING_CONTEXT:
+            if packet.last and packet.index == 0 and packet.lines == 0:
+                if step >= COUNTER_HALF:
+                    return
+                zero = packet.frame, packet.number
+                if zero != self._zero_picture:
+                    stats.frames_ended_early += 1
+                    self._zero_picture = zero
+                return
+            if self._zero_picture is not None and packet.frame == self._zero_picture[0]:
+                packet_step = (packet.number - self._zero_picture[1]) % COUNTER_MODULUS
+                if packet_step < COUNTER_HALF:
+                    return
         frame = self._flight.get(packet.frame)
         if frame is None:
-            if packet.frame in self._recent or packet.frame in self._ended:
-                return  # the frame has already closed
+            if step == 0 or step >= COUNTER_HALF:
+                return  # the frame has closed, or is late
             frame = Frame(packet.frame, now)
             self._flight[packet.frame] = frame
-            self._new_frame_number(packet.frame)
+            self._new_frame_number(packet.frame, step)
             frame.index = self._unwrapped
             while len(self._flight) > FRAMES_IN_FLIGHT:
                 self._retire(self._flight.popitem(last=False)[1])
         frame.packets += 1
         frame.last_seen = now
         if packet.encoding == ENCODING_CONTEXT:
+            if (packet.last and frame.last_index is not None
+                    and (packet.index, packet.lines) != (frame.last_index, frame.height)):
+                raise StreamFormatError(f"frame {packet.frame} has a conflicting last packet")
             if packet.index in frame.chunks:
                 return
             if frame.last_index is not None and packet.index > frame.last_index:
@@ -713,13 +751,24 @@ class VideoReceiver:
             if frame.coded and frame.height not in HEIGHTS:
                 # The device could not store all lines of this picture.
                 stats.frames_ended_early += 1
-                self._ended.add(packet.frame)
                 self._draw(frame)
                 return
             self._complete(frame, now)
 
     def _draw(self, frame: Frame) -> None:
-        self._not_drawn = [*self._not_drawn[-3:], frame]
+        if frame.complete:
+            self._not_drawn = [old for old in self._not_drawn
+                               if (PAL_LINES if old.height is None else old.height) > frame.height]
+        self._not_drawn.append(frame)
+        if len(self._not_drawn) > FRAMES_IN_FLIGHT:
+            self._paint(self._not_drawn.pop(0))
+
+    def _paint(self, frame: Frame) -> None:
+        lines = PAL_LINES if frame.height is None else frame.height
+        pixels, right = decode_picture(frame.code, lines)
+        if frame.complete:
+            right = lines
+        self._canvas[:right * BYTES_PER_LINE] = pack_indices(pixels[:right * PIXELS_PER_LINE])
 
     @property
     def canvas(self) -> bytearray:
@@ -728,11 +777,7 @@ class VideoReceiver:
         with self._lock:
             waiting = [frame for frame in self._flight.values() if frame.coded][-1:]
             for frame in [*self._not_drawn, *waiting]:
-                lines = PAL_LINES if frame.height is None else frame.height
-                pixels, right = decode_picture(frame.code, lines)
-                if frame.complete:
-                    right = lines
-                self._canvas[:right * BYTES_PER_LINE] = pack_indices(pixels[:right * PIXELS_PER_LINE])
+                self._paint(frame)
             self._not_drawn = []
             return self._canvas
 
@@ -746,20 +791,13 @@ class VideoReceiver:
         with self._lock:
             return next(reversed(self._flight.values())) if self._flight else self._partial
 
-    def _new_frame_number(self, number: int) -> None:
+    def _new_frame_number(self, number: int, step: int) -> None:
         stats = self._stats
         if self._last_new_frame is not None:
-            step = (number - self._last_new_frame) & (COUNTER_MODULUS - 1)
-            if 0 < step < COUNTER_HALF:
-                stats.frames_skipped += step - 1
-                stats.min_step = step if stats.min_step is None else min(stats.min_step, step)
-                stats.max_step = step if stats.max_step is None else max(stats.max_step, step)
-                self._unwrapped += step
-                for ended in list(self._ended):
-                    if ((number - ended) & (COUNTER_MODULUS - 1)) >= COUNTER_HALF:
-                        self._ended.remove(ended)
-            else:
-                return  # an older frame arriving late: not a new step
+            stats.frames_skipped += step - 1
+            stats.min_step = step if stats.min_step is None else min(stats.min_step, step)
+            stats.max_step = step if stats.max_step is None else max(stats.max_step, step)
+            self._unwrapped += step
         self._last_new_frame = number
 
     def _complete(self, frame: Frame, now: float) -> None:
@@ -796,7 +834,6 @@ class VideoReceiver:
 
     def _retire(self, frame: Frame) -> None:
         self._stats.frames_partial += 1
-        self._ended.add(frame.number)  # a late packet must not reopen it
         self._partial = frame
         if frame.coded:
             self._draw(frame)
@@ -970,11 +1007,10 @@ class AudioReceiver:
         sequence = self._stats.sequence
         if packet.unknown:
             self._stats.unknown_format += 1
-        else:
-            self.rate_hz, self.mono = packet.rate_hz, packet.mono
         size = packet.block or self._block or SOUND_PAIRS
         pairs = len(packet.samples) // 2
-        if packet.number == sequence.last and packet.first and packet.first == self._filled < self._block:
+        if (packet.number == sequence.last and packet.first and packet.first == self._filled < self._block
+                and (packet.block, packet.mono) == (self._block, self.mono)):
             self._filled += pairs   # the second packet of a divided block
             self._keep_samples(packet.samples)
             return
@@ -1000,6 +1036,7 @@ class AudioReceiver:
             self._silence(size)
             self._filled = size
             return
+        self.rate_hz, self.mono = packet.rate_hz, packet.mono
         self._filled = packet.first + pairs
         self._keep_samples(packet.samples)
 

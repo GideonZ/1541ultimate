@@ -339,7 +339,7 @@ def main() -> int:
     parser.add_argument("--cycles", type=int, default=15, help="start and stop cycles per iteration")
     parser.add_argument("--receiver", default=None, help="address of this host as the device reaches it over Wi-Fi")
     parser.add_argument("--max-loss", type=float, default=0.005)
-    parser.add_argument("--heap-tolerance", type=int, default=32768)
+    parser.add_argument("--heap-tolerance", type=int, default=wl.HEAP_TOLERANCE)
     parser.add_argument("--standard", choices=("both", "PAL", "NTSC"), default="both")
     parser.add_argument("--summary", default=None)
     args = parser.parse_args()

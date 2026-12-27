@@ -273,7 +273,12 @@ def case_loss() -> None:
     result = sc.compare_audio(wired_audio(source), blocks[:4] + blocks[6:], "stereo")
     result.check()
     expect("2 of 10 packets lost" in str(result), f"{result}")
+    found(sc.compare_audio(wired_audio(source), [*blocks[:4], blocks[9]], "stereo"), "5 of 10 packets lost")
     found(sc.compare_audio(wired_audio(source), [blocks[0], blocks[9]], "stereo"), "8 of 10 packets lost")
+    source = se.sound_divided() * 5
+    divided = se.encode_sound(source, "stereo")
+    result = sc.compare_audio(wired_audio(source), divided[:3] + divided[4:], "stereo")
+    expect((result.sent, result.lost) == (10, 1), f"lost second half: {result}")
     wired, wifi = wired_video(range(10, 22)), [wifi_video((n,), 0) for n in range(10, 22)]
     numbered = [struct.pack("<H", at) + packet[2:] for at, packet in enumerate(compare_packets(wifi))]
     result = sc.compare_video(wired, numbered[:3] + numbered[4:])

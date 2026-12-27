@@ -25,6 +25,7 @@ from report import Failure, format_exception
 TRANSFER_BYTES = 512 * 1024
 TRANSFER_DIRECTORY = "Temp"
 REST_PERIOD_S = 0.25
+HEAP_TOLERANCE = 32768          # allowance for heap variation between stream phases
 
 
 def percentile(values: list[float], fraction: float) -> float:

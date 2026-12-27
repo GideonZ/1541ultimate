@@ -48,7 +48,7 @@ therefore:
 | Frame number | Video | Counts the frames of the C64, from any start value. It continues when a stream is stopped and started. |
 
 A WiFi stream starts with packet number or block number 0. A change between PAL and NTSC sets the packet number of
-WiFi video back to 0. The block number of the audio continues.
+WiFi video back to 0 without implying loss. The block number of the audio continues.
 
 ## Video packets
 
@@ -68,6 +68,9 @@ A picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC. A pixel is a VIC co
 
 Drop a packet with another encoding. Encoding 1 is a [palette packet](#palette-packets).
 
+A frame number 32,768 or more ahead of the newest one modulo 65,536 is late. After a long pause, use the next
+frame as a fresh reference if the order is ambiguous.
+
 ### Ethernet
 
 A packet has 780 bytes and holds 4 complete lines of 192 bytes, from top to bottom. A byte holds two pixels, the left
@@ -80,7 +83,8 @@ lost, the next frame number marks the end of the picture.
 
 The code of a picture is cut into pieces of 1,440 bytes. Only the last piece can be shorter. Packet `n` holds the code
 from byte 1,440 * `n`. A picture is complete when the packets from 0 to the last one have arrived. A picture of random
-pixels takes about 54,000 bytes.
+pixels takes about 54,000 bytes. The code is at most 835,588 bytes, in at most 581 packets (indices 0 to 580).
+While assembling a picture, keep the first end marker. Drop a conflicting end marker or a packet past the end.
 
 **Number of lines.** The picture has 2 * byte 8 lines, with byte 8 of the last packet:
 
@@ -90,7 +94,7 @@ pixels takes about 54,000 bytes.
 | 120 | Complete in NTSC, or ended early in PAL |
 | Any other value | Ended early, because the device could not store all lines in time. Keep the old content of the missing lines. |
 
-Byte 8 can be 0. Such a picture repeats the frame number of the one before.
+Byte 8 can be 0. This single packet repeats the frame number of the picture before and leaves its lines in place.
 
 No field names PAL or NTSC. After a picture of more than 240 lines, a receiver can assume PAL until the packet
 numbers start at 0 again (not counting the wrap after 65535).
@@ -126,7 +130,7 @@ The length tells the format:
 | Length | Format |
 | --- | --- |
 | 770 bytes | Ethernet: samples |
-| Any other length | WiFi: code |
+| 5 to 1,440 bytes, except 770 | WiFi: code |
 
 Code that is played as samples is loud noise. Packets of the other interface or of an earlier stream can still arrive
 after a change. A receiver therefore:
@@ -168,7 +172,7 @@ is too long. Every packet can be decoded alone and has at most 1,440 bytes.
 
 If a packet would have 770 bytes, a byte of 0 is added at its end.
 
-**Unknown format.** Check bits 4-7 first. If they are not 0, drop the packet, play 8 ms of silence and report an
+**Unknown format.** After checking the length, check bits 4-7. If they are not 0, play 8 ms of silence and report an
 unknown format. Only bytes 0-1 and these bits have a known meaning then.
 
 **Channels.**
@@ -311,7 +315,7 @@ is mono. It raises `ValueError` for a packet that must not be played:
 
 ```python
 def decode_sound(packet):
-    if not 4 < len(packet) <= 1440:
+    if not 4 < len(packet) <= 1440 or len(packet) == 770:
         raise ValueError("wrong length")
     flags = packet[2]
     if flags >> 4:

@@ -37,7 +37,7 @@ for _directory in (bootstrap.directory("e2e", "av"), bootstrap.directory("e2e", 
 
 import sim_device  # noqa: E402
 import stream_bench as sb  # noqa: E402
-from report import check, detail, format_exception, suite_fail, suite_ok  # noqa: E402
+from report import check, check_skip, check_start, detail, format_exception, suite_fail, suite_ok  # noqa: E402
 
 SUITE = "e2e_streams_sim_test"
 MODULES = {"core": "stream_core_test", "states": "stream_states_test", "hammer": "screenshot_hammer_test",
@@ -345,6 +345,9 @@ def device_bench_parts() -> None:
         pass
     else:
         raise sb.Failure("a failed read is taken for a setting that does not exist")
+
+
+def receiver_bindings() -> None:
     for interface, group in ((sb.WIFI, ""), (sb.ETHERNET, "239.0.1.64")):
         sink = sb.Sink("", interface)
         receiver = sb.Receiver(sink, interface, 0, group or "239.0.1.64", interface)
@@ -397,11 +400,18 @@ def main() -> int:
                 after_an_interrupt()
             with check("a setting that cannot be read, and a start that always answers 503"):
                 failed_read_and_busy_start()
-            with check("settings are read and receivers bound as they have to be"):
+            with check("settings are read as they have to be"):
                 device_bench_parts()
                 netmasks()
                 repeated_packets()
                 two_restarts()
+            label = "receivers bind to the right address and multicast group"
+            if sys.platform != "linux":
+                check_start(label)
+                check_skip("IP_MULTICAST_ALL requires Linux")
+            else:
+                with check(label):
+                    receiver_bindings()
             with check("a packet that was on its way when its stream stopped"):
                 packet_under_way_at_a_stop()
             if deep:

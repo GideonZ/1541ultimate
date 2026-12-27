@@ -30,6 +30,7 @@ SUITE = "wifi_stream_equal_test"
 
 VIDEO_SECONDS = 2.0
 AUDIO_SECONDS = 2.0
+MAX_LOSS = 0.005                # the Wi-Fi stream loss limit
 # The wired stream starts before the Wi-Fi one and stops after it, so that it holds all of it.
 MARGIN_SECONDS = 0.3
 
@@ -62,6 +63,10 @@ def judge(result: sc.Comparison, limit: Callable[[object, str], None]) -> None:
         if result.wrong:
             raise
         limit(False, str(exc))
+        return
+    limit(result.lost <= MAX_LOSS * result.sent,
+          f"{result.what}: {result.lost} of {result.sent} packets lost, "
+          f"limit {MAX_LOSS:.1%}")
 
 
 def pictures(api: UltimateApi, address: str, standard: str) -> None:

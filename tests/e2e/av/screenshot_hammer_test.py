@@ -38,11 +38,11 @@ LOADS = {"no stream": (), "Wi-Fi sound": ((sb.AUDIO, sb.WIFI),), "Wi-Fi video": 
          "both Wi-Fi streams": ((sb.VIDEO, sb.WIFI), (sb.AUDIO, sb.WIFI)),
          "both Ethernet streams": ((sb.VIDEO, sb.ETHERNET), (sb.AUDIO, sb.ETHERNET)), "all four streams": sb.FOUR}
 STANDARD_LOADS = ("Wi-Fi sound", "both Wi-Fi streams", "all four streams")
-MIN_FPS = 5.0 * 0.9             # MIN_FPS_LINK_BOUND of wifi_stream_test.py; MEASURE under 12 clients
+MIN_FPS = 5.0 * 0.9             # 90% of the Wi-Fi video floor
 MAX_FRAME_GAP_S = 1.0           # as screenshot_test.py
 MAX_SOUND_GAP_S = 0.25          # as screenshot_test.py
-REST_DURING_S = 5.0             # MEASURE: a REST call while 12 clients wait for screenshots
-REST_AFTER_S = 1.0              # MEASURE
+REST_DURING_S = 5.0             # half the budget for a REST reply and picture change under load
+REST_AFTER_S = 1.0              # budget for a REST reply once the screenshot load ends
 # The HTTP server takes its 4 connections one request at a time (httpd.cc) and a screenshot waits for its
 # lock, so more clients are no reason for a 503; only a grab that fails is. Up to 4 clients, on two devices: 0 of 66.
 MAX_503_SHARE = 0.05

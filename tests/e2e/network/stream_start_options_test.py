@@ -170,7 +170,7 @@ def palette_packets(rig: sb.Rig, level: sb.Level) -> None:
             for key in keys:
                 sink = rig.sink_of(rig.model[key])
                 rig.bench.wait(lambda s=sink: any(sb.sr.is_palette_datagram(d) and bytes(colour) in d
-                                                  for d in s.datagrams(mark)), 0.5,     # MEASURE
+                                                  for d in s.datagrams(mark)), 0.5 * PALETTE_PERIOD_S,
                                f"the new colour in a palette packet of {sb.NAMES[key]}")
     except sb.Unsupported as exc:
         rig.skips.append(("a changed colour in the palette packets", str(exc)))

@@ -30,6 +30,10 @@ PALETTE = bytes.fromhex("000000 efefef 8d2f34 6ad4cd 9835a4 4cb442 2c29b1 efef5d
 REORDER = 8
 # A larger step forward is a restarted stream: Wi-Fi video begins at packet 0 after a PAL/NTSC change.
 RESTART = 1000
+FRAME_RESUME_S = 6.0   # longer than 255 frames at 50 Hz
+
+PICTURE_PAYLOAD = 1440
+MAX_PICTURE_CODE = 384 * 272 * 4 * 2 + 4
 
 # Over Wi-Fi a block of 8 ms has this many pairs at 48 kHz, half of it at 24 kHz. A packet with SOUND_FULL
 # complete bytes ends after an even number of pairs, and the block goes on in a second packet.
@@ -120,7 +124,7 @@ class Audio:
                 return None         # repeated or late
             self.block, self.mono = number, False
             return audio_record(48000, False, 0, data[2:])
-        if len(data) < 4:
+        if not 4 < len(data) <= 1440 or len(data) == 770:
             raise ValueError("Invalid audio packet")
         number, flags = struct.unpack_from("<HB", data)
         # Of a packet in an unknown format only the number and the format mean anything.
@@ -136,10 +140,8 @@ class Audio:
             rate = 24000 if flags & 8 else 48000
         missing = 0
         if number == self.block:
-            if not first or first < self.filled or (size, mono) != (self.size, self.mono):
+            if not first or first != self.filled or (size, mono) != (self.size, self.mono):
                 return None     # a repeated packet, or one of a stream that ran before
-            missing = first - self.filled
-            self.lost += missing > 0
         elif self.block is not None:
             step = (number - self.block) % 65536
             if step >= 65536 - BLOCKS_BEHIND:
@@ -154,8 +156,7 @@ class Audio:
         if unknown:
             pcm = bytes(4 * size)
         self.filled = first + len(pcm) // 4
-        # A gap of more than a second is not worth filling.
-        return audio_record(rate, mono, min(missing, rate), pcm)
+        return audio_record(rate, mono, missing, pcm)
 
 class Video:
     def __init__(self):
@@ -167,6 +168,7 @@ class Video:
         self.extent = 0
         self.chunks = {}
         self.last = None
+        self.last_at = None
     def feed(self, data):
         """("palette", RGB), ("frame", packed pixels or None) for Ethernet, ("code", record or None) for Wi-Fi."""
         if len(data) <= 12:
@@ -182,15 +184,22 @@ class Video:
         last, position = bool(line & 0x8000), line & 0x7fff
         body = data[12:]
         if encoding == 2:
-            if len(body) > 1440 or (not last and len(body) != 1440) or (last and count > 136):
+            if (len(body) > PICTURE_PAYLOAD or (not last and len(body) != PICTURE_PAYLOAD)
+                    or position * PICTURE_PAYLOAD + len(body) > MAX_PICTURE_CODE or (last and count > 136)):
                 raise ValueError("Invalid video code")
         elif not count or position + count > 272 or len(body) != count * 192:
             raise ValueError("Invalid video lines")
         result = "code" if encoding == 2 else "frame"
         frame = None
-        if number != self.number:
-            if self.number is not None and (self.number - number) % 65536 <= REORDER:
-                return None, None
+        now = time.monotonic()
+        step = 1 if self.number is None else (number - self.number) % 65536
+        resumed = self.last_at is not None and now - self.last_at > FRAME_RESUME_S
+        if step >= 32768 and not resumed:
+            return None, None
+        self.last_at = now
+        if encoding == 2 and last and position == 0 and count == 0:
+            return result, None
+        if step or resumed:
             if self.number is not None and not self.ended and encoding == 0:
                 frame = self.picture()
             self.number, self.ended, self.extent = number, False, 0
@@ -198,9 +207,15 @@ class Video:
         if self.ended:
             return result, frame
         if encoding == 2:
+            if self.last is not None and (position > self.last
+                                          or last and (position, 2 * count) != (self.last, self.extent)):
+                raise ValueError("Packet conflicts with the end of the picture")
+            if position in self.chunks:
+                return result, frame
             self.chunks[position] = body
             if last:
                 self.last, self.extent = position, 2 * count
+                self.chunks = {index: chunk for index, chunk in self.chunks.items() if index <= position}
             # A picture needs all its packets; with one missing, the page keeps the previous picture.
             if self.last is not None and all(i in self.chunks for i in range(self.last + 1)):
                 self.ended = True
@@ -220,11 +235,17 @@ class Video:
 
 class Stats:
     def __init__(self):
-        self.last = None
+        self.last = self.frame = None
         self.lost = self.octets = 0
-    def note(self, data):
+    def note(self, data, wifi_video=False):
         number = int.from_bytes(data[:2], "little")
         step = 1 if self.last is None else (number - self.last) % 65536
+        if wifi_video:
+            frame = int.from_bytes(data[2:4], "little")
+            if (frame != self.frame and number == 0 and int.from_bytes(data[4:6], "little") & 0x7fff == 0
+                    and self.last is not None and self.last < 65536 - REORDER):
+                step = 1
+            self.frame = frame
         if step and 65536 - step > REORDER:
             if step <= RESTART:
                 self.lost += step - 1
@@ -304,8 +325,9 @@ class Client:
             own = {"{}:{}".format(self.ip, sock.getsockname()[1]) for sock in sockets}
             if not any(item["ip"] in own and item["interface"] != interface for item in running or ()):
                 break
-            for sock in sockets:
-                sock.close()
+            if sockets is not self.sockets:
+                for sock in sockets:
+                    sock.close()
             sockets = self.bind()
         return sockets
     def reset(self, interface):
@@ -316,7 +338,7 @@ class Client:
         self.senders, self.other = {}, None
         self.streams += 1
         self.sound = Audio()
-        self.pictures, self.audio = deque(maxlen=3), deque(maxlen=40)   # records for the page
+        self.pictures, self.audio = [], deque(maxlen=40)   # records for the page
         self.report, self.frames, self.drawn = b"", 0, 0
         self.since = self.last_packet = time.monotonic()
         self.hinted = False
@@ -432,6 +454,19 @@ class Client:
             except BaseException:
                 self.stop()
                 raise
+    def queue_picture(self, name, frame):
+        kind = b"C" if name == "code" else b"F"
+        self.pictures.append(record(kind, frame))
+        if len(self.pictures) > 3:
+            # A short picture replaces only its top lines. Keep any lower lines it still needs.
+            lines = [int.from_bytes(item[5:7], "little") if item[4:5] == b"C" else (len(item) - 5) // 192
+                     for item in self.pictures]
+            while len(lines) > 3:
+                i = next((i for i, height in enumerate(lines[:-1]) if height <= max(lines[i + 1:])), None)
+                if i is None:
+                    break
+                del lines[i], self.pictures[i]
+
     def receive(self):
         try:
             ready = select.select(list(self.sockets), [], [], 0.05)[0]
@@ -453,14 +488,15 @@ class Client:
                         if name == "palette":
                             continue
                         if frame is not None:
-                            self.pictures.append(record(b"C" if name == "code" else b"F", frame))
+                            self.queue_picture(name, frame)
                             self.frames += 1
                     else:
                         item = self.sound.feed(data, self.interface == "wifi")
                         self.senders[kind] = sender
                         if item is not None:
                             self.audio.append(item)
-                    self.stats[kind].note(data)
+                    self.stats[kind].note(data, wifi_video=kind == "video" and self.interface == "wifi"
+                                          and name is not None)
                     if kind == "audio" and self.interface == "wifi":
                         self.stats[kind].lost = self.sound.lost     # a half of a block has no number of its own
                     self.last_packet = time.monotonic()
@@ -681,8 +717,15 @@ const stats=document.querySelector('#stats'), sound=document.querySelector('#sou
 let palette=new Uint8Array(48), audio, next=0, gain, frames=[], waiting=[], busy=false, history=new Int16Array(0), playedRate=0, playing=new Set();
 const worker=new Worker(URL.createObjectURL(new Blob([document.querySelector('#decoder').textContent],
  {type:'text/javascript'})));
-// Pictures arrive unevenly, so the newest three wait, and a page that is too slow skips the others.
-function queue(list,picture){list.push(picture);if(list.length>3)list.shift();}
+// Skip older pictures when the queue grows, keeping lines that the newer pictures do not cover.
+function queue(list,picture){
+ list.push(picture);
+ while(list.length>3){
+  const i=list.findIndex((p,i)=>list.slice(i+1).some(q=>q.lines>=p.lines));
+  if(i<0)break;
+  list.splice(i,1);
+ }
+}
 function decodeNext(){if(!busy&&waiting.length){worker.postMessage(waiting.shift());busy=true;}}
 worker.onmessage=e=>{busy=false;queue(frames,e.data);decodeNext();};
 let drawn=0;

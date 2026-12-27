@@ -69,8 +69,8 @@ class Comparison:
                           + "; ".join(self.reports))
         if not self.compared:
             raise Failure(f"{self.what}: nothing was compared")
-        if self.sent - self.lost < ARRIVED_NEEDED * self.sent:
-            raise Failure(f"{self.what}: only {self}, at least {ARRIVED_NEEDED:.0%} have to arrive")
+        if self.sent and self.sent - self.lost <= ARRIVED_NEEDED * self.sent:
+            raise Failure(f"{self.what}: only {self}, more than {ARRIVED_NEEDED:.0%} have to arrive")
         if self.compared < self.needed * self.received:
             raise Failure(f"{self.what}: only {self}, at least {self.needed:.0%} are needed")
 
@@ -213,9 +213,21 @@ def compare_audio(wired: list[bytes], wifi: list[bytes], channel_mode: str = "au
     result = Comparison(f"{channel_mode} sound at {sample_rate} Hz")
     half = sample_rate == 24000
     step = 2 if half else 1
+    size = sr.SOUND_PAIRS // step
     pieces = sound_pieces(wifi, result, channel_mode, half)
     result.received = sum(len(piece.pairs) for piece in pieces)
     result.count_lost(wifi)
+    split: dict[int, set[bool]] = {}
+    for piece in pieces:
+        if len(piece.pairs) < size:
+            split.setdefault(piece.block, set()).add(piece.first % size != 0)
+    if split:
+        first, last = min(p.block for p in pieces), max(p.block for p in pieces)
+        for block, parts in split.items():
+            # Both parts are packets. A capture can begin or end partway through a block.
+            if len(parts) == 2 or first < block < last:
+                result.sent += 1
+                result.lost += len(parts) == 1
     reference = wired_pairs(wired)
     if half:
         reference = half_rate_at_every_pair(reference)
@@ -276,7 +288,6 @@ def compare_audio(wired: list[bytes], wifi: list[bytes], channel_mode: str = "au
             result.compared += 1
             if not differs(got, piece.mono, expected):
                 continue
-            size = sr.SOUND_PAIRS // step
             pair = piece.first + i - piece.block * size
             channel = "mono" if piece.mono else "left" if got[0] != expected[0] else "right"
             result.note(f"block {piece.block & 0xFFFF} pair {pair} {channel}: {got}, wired {expected}")

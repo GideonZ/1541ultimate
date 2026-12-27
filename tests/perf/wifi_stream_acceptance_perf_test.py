@@ -57,7 +57,7 @@ import wifi_load as wl  # noqa: E402
 import wifi_stream as ws  # noqa: E402
 from wifi_stream import expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
-from report import (Failure, check, detail, format_exception, progress,  # noqa: E402
+from report import (Failure, check, check_skip, check_start, detail, format_exception, progress,  # noqa: E402
                     progress_done, suite_fail, suite_ok, suite_skip)
 
 SUITE = "wifi_stream_acceptance_perf_test"
@@ -137,6 +137,13 @@ def judge(summary: dict, args) -> None:
             expect(phase["ftp"]["uploads"] > 0 and phase["rest"]["replies"] > 0,
                    f"{phase['label']}: nothing was transferred or timed")
 
+    def heap_recovers() -> None:
+        for phase in (base, audio, video, floor, *modes):
+            before, after = phase["heap_free_before"], phase["heap_free_after"]
+            if before is not None and after is not None:
+                expect(after >= before - wl.HEAP_TOLERANCE,
+                       f"{phase['label']}: free heap fell from {before} to {after} bytes")
+
     def audio_count(phase: dict) -> None:
         expected = phase["elapsed_s"] * ws.block_rate(summary["standard"])
         blocks = phase["audio"]["packets"]
@@ -213,6 +220,13 @@ def judge(summary: dict, args) -> None:
                f"longest pause {timeline['longest_stall_s'] * 1000:.0f} ms, {timeline['audio_missing']} audio packets "
                f"missing, {timeline['unexplained_audio_missing']} of them outside stalls")
     criterion("the file transfer and the REST probe ran without error in every phase", loads)
+    heap_check = f"free heap recovers within {wl.HEAP_TOLERANCE} bytes after each phase"
+    if any(phase["heap_free_before"] is not None and phase["heap_free_after"] is not None
+           for phase in (base, audio, video, floor, *modes)):
+        criterion(heap_check, heap_recovers)
+    else:
+        check_start(heap_check)
+        check_skip("machine:heap did not provide a pair of readings")
     criterion(f"audio: no more than single packets missing outside radio stalls for {audio['seconds'] / 60:.0f} min "
               f"while files are transferred",
               audio_gap)

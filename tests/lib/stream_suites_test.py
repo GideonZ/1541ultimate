@@ -16,11 +16,14 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
 
-for where in (("e2e", "lib"), ("e2e", "network"), ("soak", "network"), ("e2e", "av")):
+for where in (("e2e", "lib"), ("e2e", "network"), ("soak", "network"), ("e2e", "av"), ("perf",)):
     sys.path.insert(0, bootstrap.directory(*where))
 
+import stream_compare as sc  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import stream_routing_test as routing  # noqa: E402
+import wifi_stream_acceptance_perf_test as acceptance  # noqa: E402
+import wifi_stream_equal_test as equal  # noqa: E402
 import wifi_stream_menu_test as menu  # noqa: E402
 import wifi_stream_test as streams  # noqa: E402
 from report import Failure, check, suite_fail, suite_ok  # noqa: E402
@@ -271,6 +274,41 @@ def case_repeat_once() -> None:
     expect(len(taken) == 1, f"a wrong sample was measured {len(taken)} times")
 
 
+def case_equal_loss_limit() -> None:
+    for lost, should_pass in ((1, True), (2, False), (100, False)):
+        result = sc.Comparison("pictures", compared=200 - lost, received=200 - lost, sent=200, lost=lost)
+        failures = []
+        equal.judge(result, lambda ok, reason: None if ok else failures.append(reason))
+        expect((not failures) == should_pass, f"{lost} of 200 packets lost: {failures}")
+
+
+def case_acceptance_heap() -> None:
+    phase = {
+        "label": "test", "seconds": 1, "elapsed_s": 1, "heap_free_before": 100000, "heap_free_after": 67000,
+        "ftp": {"errors": [], "uploads": 1, "upload_bytes_per_s": 1, "download_bytes_per_s": 1},
+        "rest": {"errors": [], "replies": 1, "median_ms": 1, "p95_ms": 1, "max_ms": 1},
+        "audio": {"packets": 125, "packet_loss": 0, "malformed": 0, "longest_wait_s": 0, "packets_missing": 0,
+                  "gap_events": 0, "rate": ""},
+        "video": {"vic_share": 1, "vic_rate": 50, "fps": 50, "packet_loss": 0, "malformed": 0,
+                  "frames_ended_early": 0, "frames_partial": 0, "frames_complete": 50, "bytes_per_frame": 1000,
+                  "packets_missing": 0, "packets": 50, "gap_events": 0, "rate": ""},
+        "timeline": dict.fromkeys(("stalled_windows", "windows", "longest_stall_s", "audio_missing",
+                                   "unexplained_audio_missing"), 0),
+        "format_fault": None,
+    }
+    phase["timeline"]["min_running_fps"] = 50
+    summary = {name: dict(phase) for name in ("baseline", "audio", "video", "floor", *acceptance.MODE_PHASES)}
+    summary["standard"] = "PAL"
+    with patched(acceptance.wl, stall_fault=lambda _: None), contextlib.redirect_stdout(io.StringIO()):
+        with patched(acceptance, check=contextlib.nullcontext, detail=lambda _: None):
+            try:
+                acceptance.judge(summary, SimpleNamespace(max_loss=0.005))
+            except Failure as exc:
+                expect("67000" in str(exc) and len(summary["criteria_failed"]) == 1, str(exc))
+            else:
+                raise Failure("a loss of 33000 bytes passed acceptance")
+
+
 def video_stats(frames: int, missing: int = 0, uncounted: int = 0) -> sr.VideoStats:
     """A flat picture, one packet a frame. `uncounted`: every so many frames the device leaves one out
     and does not count it."""
@@ -317,6 +355,8 @@ CASES = (
     ("the System Mode is read as it is", case_system_mode),
     ("a failed stop fails the suite and stops nothing less", case_failed_stop),
     ("a limit a radio pause can break is judged twice, a wrong sample once", case_repeat_once),
+    ("stream equality limits loss even when the content matches", case_equal_loss_limit),
+    ("stream acceptance checks that the heap recovers", case_acceptance_heap),
     ("a frame left out uncounted and a small steady loss are found", case_small_faults),
 )
 

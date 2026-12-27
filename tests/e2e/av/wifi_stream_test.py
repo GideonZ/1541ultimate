@@ -614,7 +614,7 @@ def case_options(ctx: Context) -> None:
         before = second.snapshot().datagrams
         collect(0.8)
         expect(second.snapshot().datagrams == before, "Wi-Fi audio kept arriving after the stop")
-    with check("a stream restarts with the same counters after a stop"), ws.Run(ctx.api, ctx.address) as run:
+    with check("Wi-Fi audio restarts with a fresh block counter after a stop"), ws.Run(ctx.api, ctx.address) as run:
         audio = run.audio()
         collect(0.8)
         ws.stop_stream(ctx.api, "audio")
@@ -622,11 +622,13 @@ def case_options(ctx: Context) -> None:
         audio2 = run.audio(name="again")
         collect(0.8)
         stats = audio2.snapshot()
-        expect(stats.datagrams > 0 and stats.sequence.missing == 0 and audio.snapshot().datagrams > 0,
-               f"restarted Wi-Fi audio: {stats.datagrams} packets, {stats.sequence.missing} missing")
+        expect(stats.sequence.first is not None and stats.sequence.first < RESTART_NEAR
+               and stats.sequence.missing == 0 and audio.snapshot().datagrams > 0,
+               f"restarted Wi-Fi audio: first block {stats.sequence.first}, {stats.datagrams} packets, "
+               f"{stats.sequence.missing} missing")
     standards = ws.standards(ctx.api, "both")
-    check_start("a change of video standard during a Wi-Fi video stream")
     if len(standards) < 2:
+        check_start("a change of video standard during a Wi-Fi video stream")
         check_skip("the device cannot switch between PAL and NTSC")
         return
     with check("a change of video standard during a Wi-Fi video stream"):
