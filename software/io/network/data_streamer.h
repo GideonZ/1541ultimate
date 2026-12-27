@@ -83,6 +83,7 @@ class DataStreamer : public ObjectWithMenu
     SubsysResultCode_e resolveDestination(SubsysCommand *cmd, int streamID, int setting, NetworkInterface *intf,
                                           const uint32_t ip[3], bool singleHost, stream_config_t &next);
     SubsysResultCode_e startWifiStream(SubsysCommand *cmd, int streamID);
+    void clearWifiStream(int streamID);
     wstr_result_t stopWifiStream(int streamID);
     void wifiTask();
     void notifyWifiTask(uint32_t events);

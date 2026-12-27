@@ -485,7 +485,7 @@ TEST(WifiStreamerTest, AudioBusyTimeoutLeavesTemplateAlone)
     EXPECT_EQ((int)second[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
 }
 
-TEST(WifiStreamerTest, TemplateWriteRefusedWhileStreamOn)
+TEST(WifiStreamerTest, OnlyAudioRefusesRestartWhileOn)
 {
     Bench b;
     uint8_t first[WSTR_TEMPLATE_SIZE], second[WSTR_TEMPLATE_SIZE];
@@ -493,10 +493,10 @@ TEST(WifiStreamerTest, TemplateWriteRefusedWhileStreamOn)
     header_of(second, 0x90);
     ASSERT_EQ(WSTR_OK, b.streamer.start_video(first, 1));
     ASSERT_EQ(WSTR_OK, b.streamer.start_audio(first, WSTR_CHANNELS_AUTO, false));
-    EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_video(second, 1));
+    EXPECT_EQ(WSTR_OK, b.streamer.start_video(second, 1));
     EXPECT_EQ(WSTR_ERR_ACTIVE, b.streamer.start_audio(second, WSTR_CHANNELS_AUTO, false));
     EXPECT_EQ(0, b.block.template_writes_while_on);
-    EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_VIDEO_TEMPLATE]);
+    EXPECT_EQ((int)second[0], (int)b.block.regs[WSTR_VIDEO_TEMPLATE]);
     EXPECT_EQ((int)first[0], (int)b.block.regs[WSTR_AUDIO_TEMPLATE]);
     EXPECT_EQ(1, b.block.count("alloc"));
     EXPECT_EQ(0, b.block.stream_address_writes_while_busy);
@@ -553,9 +553,30 @@ TEST(WifiStreamerTest, StopTimeoutKeepsBufferUntilHardwareLetsGo)
 
     b.block.busy_countdown = 2;
     ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
-    EXPECT_EQ(1, b.block.count("free"));
+    EXPECT_EQ(0, b.block.count("free"));
+    EXPECT_EQ(1, b.block.count("alloc"));
     EXPECT_EQ(1u, b.block.rings.size());
     EXPECT_EQ(0, b.block.frees_while_held);
+}
+
+TEST(WifiStreamerTest, StartOfARunningVideoStreamKeepsItsRing)
+{
+    Bench b;
+    uint8_t header[WSTR_TEMPLATE_SIZE], other[WSTR_TEMPLATE_SIZE];
+    header_of(header, 1);
+    header_of(other, 77);
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(header, 1));
+    const uint32_t ring = b.block.reg32(WSTR_STREAM_BUFFER);
+
+    b.block.fail_alloc = true; // no other memory is left
+    ASSERT_EQ(WSTR_OK, b.streamer.start_video(other, 2));
+    EXPECT_TRUE(b.block.video_on());
+    EXPECT_EQ(ring, b.block.reg32(WSTR_STREAM_BUFFER));
+    EXPECT_EQ(0, memcmp(other, b.block.regs + WSTR_VIDEO_TEMPLATE, WSTR_TEMPLATE_SIZE));
+    EXPECT_EQ(2, (int)b.block.regs[WSTR_INTERVAL]);
+    EXPECT_EQ(0, b.block.template_writes_while_on);
+    EXPECT_EQ(0, b.block.stream_address_writes_while_busy);
+    EXPECT_EQ(0, b.block.count("free"));
 }
 
 TEST(WifiStreamerTest, AllocationFailureLeavesStreamOff)

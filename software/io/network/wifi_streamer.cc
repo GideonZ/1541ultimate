@@ -80,16 +80,19 @@ bool WifiStreamer::init()
     return idle;
 }
 
+// Keep the ring across a restart so another task cannot take its memory.
 wstr_result_t WifiStreamer::start_video(const uint8_t header[WSTR_TEMPLATE_SIZE], int interval)
 {
     wstr_result_t result = WSTR_OK;
     xSemaphoreTake(stream_lock, portMAX_DELAY);
-    const uint8_t control = hw->read(WSTR_CONTROL);
+    uint8_t control = hw->read(WSTR_CONTROL);
     if (control & WSTR_CTRL_VIDEO_ON) {
-        result = WSTR_ERR_ACTIVE;
-    } else if (!release_video_ring()) {
+        control &= ~WSTR_CTRL_VIDEO_ON;
+        hw->write(WSTR_CONTROL, control);
+    }
+    if (!wait_clear(WSTR_STATUS, WSTR_STAT_VIDEO_BUSY, release_timeout_ms)) {
         result = WSTR_ERR_BUSY;
-    } else if (!(video_ring = hw->alloc_ring(WSTR_RING_SIZE + WSTR_RING_ALIGN))) {
+    } else if (!video_ring && !(video_ring = hw->alloc_ring(WSTR_RING_SIZE + WSTR_RING_ALIGN))) {
         result = WSTR_ERR_NO_MEMORY;
     } else {
         for (int i = 0; i < WSTR_TEMPLATE_SIZE; i++) {
@@ -111,8 +114,7 @@ wstr_result_t WifiStreamer::stop_video()
     if (control & WSTR_CTRL_VIDEO_ON) {
         hw->write(WSTR_CONTROL, control & ~WSTR_CTRL_VIDEO_ON);
     }
-    // The hardware ends with a complete frame. A ring it still holds after the time limit
-    // stays allocated, and the next start or stop frees it once the hardware lets go.
+    // The hardware needs the ring until it finishes the frame, even after a timeout.
     const bool released = release_video_ring();
     xSemaphoreGive(stream_lock);
     return released ? WSTR_OK : WSTR_ERR_BUSY;

@@ -3751,7 +3751,7 @@ paths:
       description: |2-
         Sends the named stream to a listening host over UDP. `video` carries the VIC output, `audio` the sound, and `debug` a trace of the cartridge bus.
 
-        `ip` may be an address or a host name, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video, 11001 for audio and 11002 for debug. A multicast group from 232.0.0.0 to 239.255.255.255 is accepted in place of a single host, in which case every listener that joined the group receives the stream.
+        `ip` may be an address or a host name, and may carry a port as `address:port`. Without a port the stream goes to 11000 for video, 11001 for audio and 11002 for debug. A multicast group from 224.0.0.0 to 239.255.255.255 is accepted in place of a single host, in which case every listener that joined the group receives the stream.
 
         To send to a single host the device looks up that host's hardware address on the wired port, or the gateway's when the host is on another subnet. When name resolution or the hardware-address lookup fails, the call fails with 404.
 
@@ -3928,6 +3928,17 @@ paths:
                   value:
                     errors:
                       - 'Unrecognized stream name ''screen'''
+        '501':
+          description: Not implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The FPGA has no WiFi stream block:
+                  value:
+                    errors:
+                      - The FPGA has no WiFi stream block
   /v1/version:
     get:
       tags:

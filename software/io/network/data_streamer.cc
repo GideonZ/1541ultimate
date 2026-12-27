@@ -109,7 +109,7 @@ DataStreamer :: DataStreamer()
     if (getFpgaCapabilities() & CAPAB_WIFI_STREAM) {
         wifiStreamer = new WifiStreamer(new WifiStreamerRegisters((volatile uint8_t *)WIFI_STREAMER_BASE));
         if (!wifiStreamer->init()) {
-            puts("WiFi stream block still holds a buffer; it is freed at the next start");
+            puts("WiFi stream block still holds a buffer");
         }
         wifi_lock = xSemaphoreCreateMutex();
         if (!wifi_lock || xTaskCreate(DataStreamer :: S_wifi_task, "WiFi Streams", configMINIMAL_STACK_SIZE,
@@ -244,8 +244,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         uint8_t ipaddr[12];
     } ip;
 
-    uint8_t his_mac[6];
-    memset(his_mac, 0, 6);
     uint8_t source_mac[6];
     intf->getIpAddr(ip.ipaddr);
     intf->getMacAddr(source_mac);
@@ -481,11 +479,12 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
 
     xSemaphoreTake(wifi_lock, portMAX_DELAY);
     // A template is written only while its stream is off, so a running stream stops first.
-    wstr_result_t result = stopWifiStream(streamID);
-    if (result == WSTR_OK) {
-        if (streamID == STREAM_ID_VIDEO) {
-            result = wifiStreamer->start_video(header, stream_mode_interval(mode));
-        } else {
+    wstr_result_t result;
+    if (streamID == STREAM_ID_VIDEO) {
+        result = wifiStreamer->start_video(header, stream_mode_interval(mode));
+    } else {
+        result = stopWifiStream(streamID);
+        if (result == WSTR_OK) {
             result = wifiStreamer->start_audio(header, (wstr_channels_t)stream_sound_channels(mode), (mode & STREAM_MODE_HALF_RATE) != 0);
         }
     }
@@ -499,11 +498,13 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
             wifi_palette_requested = (mode & STREAM_MODE_PALETTE) != 0;
         }
         taskEXIT_CRITICAL();
+    } else if (streamID == STREAM_ID_VIDEO) {
+        clearWifiStream(streamID);
     }
     xSemaphoreGive(wifi_lock);
     // The link or the address may have changed while the destination was resolved.
     notifyWifiTask(WIFI_EVENT_NETWORK);
-    if (streamID == STREAM_ID_VIDEO) {
+    if (streamID == STREAM_ID_VIDEO && result == WSTR_OK) {
         wakePaletteTask();
     }
     const SubsysResultCode_e outcome = wifi_stream_result(result);
@@ -511,7 +512,7 @@ SubsysResultCode_e DataStreamer :: startWifiStream(SubsysCommand *cmd, int strea
 }
 
 // Called with wifi_lock taken.
-wstr_result_t DataStreamer :: stopWifiStream(int streamID)
+void DataStreamer :: clearWifiStream(int streamID)
 {
     taskENTER_CRITICAL();
     wifi_streams[streamID].dest.enable = 0;
@@ -522,6 +523,11 @@ wstr_result_t DataStreamer :: stopWifiStream(int streamID)
     if (streamID == STREAM_ID_VIDEO) {
         wakePaletteTask();
     }
+}
+
+wstr_result_t DataStreamer :: stopWifiStream(int streamID)
+{
+    clearWifiStream(streamID);
     return (streamID == STREAM_ID_VIDEO) ? wifiStreamer->stop_video() : wifiStreamer->stop_audio();
 }
 
@@ -583,13 +589,10 @@ void DataStreamer :: wifiTask()
         }
         if (actions[STREAM_ID_VIDEO] == WIFI_STREAM_RESTART) {
             const wifi_stream_t *video = &wifi_streams[STREAM_ID_VIDEO];
-            wstr_result_t result = wifiStreamer->stop_video();
-            if (result == WSTR_OK) {
-                result = wifiStreamer->start_video(video->header, stream_mode_interval(video->mode));
-            }
+            wstr_result_t result = wifiStreamer->start_video(video->header, stream_mode_interval(video->mode));
             if (result != WSTR_OK) {
                 printf("WiFi video stream could not restart after a change of the video standard (%d)\n", (int)result);
-                stopWifiStream(STREAM_ID_VIDEO);
+                clearWifiStream(STREAM_ID_VIDEO);
             }
         }
         xSemaphoreGive(wifi_lock);
@@ -602,13 +605,19 @@ SubsysResultCode_e DataStreamer :: stopStream(SubsysCommand *cmd)
     if ((streamID < 0) || (streamID > 3)) {
         return SSRET_INVALID_PARAMETER;
     }
-    const bool wifi = (cmd->mode & STREAM_MODE_WIFI) != 0;
-    if (!wifi) {
+    if (!(cmd->mode & STREAM_MODE_WIFI)) {
         stopWiredStream(streamID);
+        return SSRET_OK;
+    }
+    if (streamID > STREAM_ID_AUDIO) {
+        return SSRET_INVALID_PARAMETER;
+    }
+    if (!wifiStreamer) {
+        return SSRET_NOT_IMPLEMENTED;
     }
     // A stop answers once the stream bit is clear. A buffer the hardware still holds after
     // the time limit stays allocated until the hardware lets go of it.
-    if (wifi && wifiStreamer && wifi_lock && (streamID <= STREAM_ID_AUDIO)) {
+    if (wifi_lock) {
         xSemaphoreTake(wifi_lock, portMAX_DELAY);
         stopWifiStream(streamID);
         xSemaphoreGive(wifi_lock);

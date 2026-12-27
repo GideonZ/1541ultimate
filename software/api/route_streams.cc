@@ -73,7 +73,7 @@ API_DOC(PUT, streams, start,
                 "\n"
                 "`ip` may be an address or a host name, and may carry a port as `address:port`. "
                 "Without a port the stream goes to 11000 for video, 11001 for audio and 11002 for "
-                "debug. A multicast group from 232.0.0.0 to 239.255.255.255 is accepted in place "
+                "debug. A multicast group from 224.0.0.0 to 239.255.255.255 is accepted in place "
                 "of a single host, in which case every listener that joined the group receives "
                 "the stream.\n"
                 "\n"
@@ -230,6 +230,7 @@ API_DOC(PUT, streams, stop_wifi,
     RESPONSE("200", "application/json", "ErrorResponse", "The stream is stopped.", "")
     RESPONSE_ERROR("400", "The debug stream is sent over Ethernet only", "")
     RESPONSE_ERROR("404", "Unrecognized stream name 'screen'", "")
+    RESPONSE_ERROR("501", "The FPGA has no WiFi stream block", "")
 )
 API_CALL(PUT, streams, stop_wifi, NULL, ARRAY ( { } ))
 {
@@ -242,6 +243,9 @@ API_CALL(PUT, streams, stop_wifi, NULL, ARRAY ( { } ))
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
-    stream_command(DataStreamer :: S_stopStream, streamIndex | STREAM_MODE_WIFI, "");
-    resp->json_response(HTTP_OK);
+    SubsysResultCode_t retval = stream_command(DataStreamer :: S_stopStream, streamIndex | STREAM_MODE_WIFI, "");
+    if (retval.status == SSRET_NOT_IMPLEMENTED) {
+        resp->error("The FPGA has no WiFi stream block");
+    }
+    resp->json_response(SubsysCommand::http_response_map(retval.status));
 }
