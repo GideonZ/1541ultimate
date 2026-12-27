@@ -110,6 +110,21 @@ class SuiteRunner(TempSettingsSuite):
             self.fail(f"$0801 holds {loaded[:8].hex()}, expected {PRG_BYTES[2:10].hex()}")
             return
         check_ok()
+        self.check_load_parameters(P00_CBM_NAME)
+
+    def check_load_parameters(self, name):
+        """The zero page holds what LOAD"NAME",8,1 leaves there: FNLEN, LA, SA and FNADR.
+
+        A program that loads its next part with only a new name needs the secondary address.
+        """
+        check_start("the zero page describes the load as the KERNAL does")
+        zero_page = self.device.machine.readmem(0x00B7, 6)
+        name_address = zero_page[4] | (zero_page[5] << 8)
+        found = self.device.machine.readmem(name_address, len(name)).decode("latin-1")
+        if zero_page[:3] != bytes([len(name), 1, 0x60]) or found != name:
+            self.fail(f"$B7-$BC hold {zero_page.hex()}, the name there is {found!r}")
+            return
+        check_ok()
 
     def upload_put_fixture(self):
         check_start(f"upload PUT fixture {posixpath.basename(self.args.remote_file)}")
