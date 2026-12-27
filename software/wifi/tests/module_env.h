@@ -155,6 +155,9 @@ int radio_start(void);
 int radio_stop(void);
 int my_uart_get_buffer(int uart, command_buf_t **buf, int ticks);
 BaseType_t my_uart_transmit_packet(uint8_t uart_num, command_buf_t *buf);
+esp_err_t esp_netif_transmit(esp_netif_t *netif, void *data, size_t len);
+BaseType_t my_uart_free_buffer(uint8_t uart_num, command_buf_t *buf);
+void vTaskDelay(TickType_t ticks);
 
 // The rest of wifi_modem.c that the connector calls but this test does not cut out
 esp_err_t wifi_connect_to_last(void);

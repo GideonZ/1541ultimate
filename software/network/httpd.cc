@@ -7,6 +7,8 @@
 #include "httpd.h"
 #include "init_function.h"
 
+#define HTTP_LISTEN_BACKLOG 8
+
 extern "C" {
     #include "server.h" // from MicroHTTPServer
     #include "middleware.h" // from MicroHTTPServer
@@ -59,6 +61,8 @@ void HTTPDaemon::http_listen_task(void *a)
             vTaskDelay(2000 / portTICK_PERIOD_MS);
             continue;
         }
+        // MicroHttpServer's own backlog is 2; lwIP takes a new one from a second listen().
+        listen(srv.sock, HTTP_LISTEN_BACKLOG);
         printf("Run HTTP Server Loop.\n");
         bool accepting = true;
         while ((daemon->enabled && accepting) || srv.available_connections < MAX_HTTP_CLIENT) {

@@ -28,6 +28,17 @@
 #define BORD_UPPER_RIGHT_CORNER  CHR_UPPER_RIGHT_CORNER  
 #define BORD_UPPER_LEFT_CORNER   CHR_UPPER_LEFT_CORNER   
 
+// What a Telnet screen sends for box lines ("Telnet Line Drawing" in the User
+// Interface Settings). VT100: the DEC Special Graphics set (ESC ( 0), which
+// some terminals lack. UTF-8: the Unicode box drawing characters. ASCII: + - |.
+// CP437: the box characters of the DOS code page, one byte each, for Windows'
+// telnet.exe, which shows bytes in the console's code page (437 or 850; both
+// have the single-line box characters at the same codes).
+#define LINE_DRAWING_VT100 0
+#define LINE_DRAWING_UTF8  1
+#define LINE_DRAWING_ASCII 2
+#define LINE_DRAWING_CP437 3
+
 class Screen
 {
 public:
@@ -63,6 +74,12 @@ public:
     // for character mapped screens. Does not work for VT100.
     virtual void backup(void) { }
     virtual bool prefers_full_refresh(void) { return false; }
+    // How a terminal screen sends box lines: one of LINE_DRAWING_* (above).
+    // set_ may be called from any task and only notes the mode. apply_ makes it
+    // the current one; only the task that draws on the screen may call it,
+    // between redraws, as it can write to the terminal.
+    virtual void set_line_drawing(int mode) { }
+    virtual void apply_line_drawing(void) { }
     virtual void restore(void) { }
 
     // Static

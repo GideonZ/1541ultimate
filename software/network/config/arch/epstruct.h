@@ -1,1 +1,2 @@
-#pragma pack(4)
+#pragma pack(pop)
+#include "pack_guard.h"

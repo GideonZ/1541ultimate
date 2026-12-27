@@ -20,6 +20,7 @@ ContextMenu :: ContextMenu(UserInterface *ui, TreeBrowserState *state, int initi
     screen = NULL;
     keyb = NULL;
     window = NULL;
+    win_x = win_y = win_w = win_h = 0;
     y_offs = y-1;
     corner = y;
     first = 0;
@@ -107,9 +108,31 @@ void ContextMenu :: init(Window *parwin, Keyboard *key)
     }        
 
     this->screen = scr;
-    window = new Window(scr, ox + parwin->get_size_x()-2-max_len, y_offs, max_len+2, rows);
+    create_window(ox + parwin->get_size_x()-2-max_len, y_offs, max_len+2, rows);
     context_state = e_active;
     redraw();
+}
+
+void ContextMenu :: create_window(int x, int y, int w, int h)
+{
+    win_x = x;
+    win_y = y;
+    win_w = w;
+    win_h = h;
+    window = new Window(screen, x, y, w, h);
+}
+
+// Closing the UI deletes the windows of everything that is open in it (deinit), and
+// UserInterface::appear() calls this when it opens again. Without a window, the next
+// key would draw through a null pointer.
+void ContextMenu :: init(void)
+{
+    if (window || context_state != e_active) {
+        return;
+    }
+    screen = user_interface->get_screen();
+    keyb = user_interface->get_keyboard();
+    create_window(win_x, win_y, win_w, win_h);
 }
 
 void ContextMenu :: deinit()
@@ -381,7 +404,9 @@ void ContextMenu :: redraw()
     int oy = y_offs - hook_y;
 
     window->draw_border();
-    if((corner == oy)||(corner == (oy+rows-1))) {
+    if((corner < oy)||(corner >= (oy+rows))) {
+        // the window is not next to the selected line (TaskMenu), so there is no hook
+    } else if((corner == oy)||(corner == (oy+rows-1))) {
         window->set_char(0, corner-oy, CHR_HORIZONTAL_LINE);
     } else if(corner == 0) {
         window->set_char(0, corner-oy, CHR_COLUMN_BAR_TOP);

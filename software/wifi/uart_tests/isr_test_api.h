@@ -20,6 +20,11 @@ int isr_reply(int size);            // a reply of this size from the dispatcher 
 int isr_tx_settle(int max_rounds);  // drain + service until every queued frame is out; returns the rounds (max_rounds: never)
 int isr_tx_pending(void);           // frames not yet sent whole
 int isr_event(void);                // a frame from the dispatcher (my_uart_get_buffer, then sent): 1 if it got a buffer
+int isr_rx_left(void);
+int isr_rx_enabled(void);
+void isr_clear_rx_status(void);
+int isr_reply_received(void);
+int isr_read_received(uint8_t *data, int capacity);
 #ifdef __cplusplus
 }
 #endif

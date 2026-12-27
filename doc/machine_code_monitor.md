@@ -195,7 +195,7 @@ Rows are decoded forward from the top row. The address you last jumped to always
 
 The tag at the right end of each row names the memory source the byte was read from: `[RAM]`, `[BAS]`, `[KRN]`, `[CHR]`, or `[I/O]`. The tag is three characters inside the brackets, so the column stays aligned across a bank boundary.
 
-On the U2+ cartridge the monitor reads through the CPU-visible aperture, so it can only name a source once it knows the 6510's port. Until then every row is tagged `[CPU]`.
+On the U2+ cartridge the monitor reads through the CPU-visible aperture, so it can only name a source once it knows the 6510's port, which the debugger reads when the program stops. Until then every row is tagged `[CPU]`.
 
 `$D000-$DFFF` is shown as `DATA` rows of two bytes each while I/O or character ROM is banked in. An I/O read returns a live register, so a decoded instruction length there would change on every redraw, and character ROM holds bitmaps that never were code. With RAM banked in, the same addresses are disassembled normally, so the rule follows the banked source rather than the address range. `DATA` rows are grouped from the start of the region, so where a row begins does not depend on how the view arrived there.
 
@@ -908,7 +908,7 @@ There are 10 breakpoints, numbered `0` to `9`.
 
 At `$A000-$BFFF`, `$D000-$DFFF` and `$E000-$FFFF`, a breakpoint belongs to the memory selected with `O` when you set it, as shown by the memory tag. `$E000` in KERNAL and `$E000` in RAM are separate breakpoints. A breakpoint stops the program only while the program has that memory banked in. A breakpoint in I/O is refused with `PATCH FAILED` when the program is run.
 
-An Ultimate II+ or II+L cartridge has no `O` selection: at `$A000-$BFFF` and `$E000-$FFFF`, a breakpoint belongs to the memory the CPU has banked in when you set it. A breakpoint in RAM there is also refused with `PATCH FAILED` if the program is run while ROM is banked in. RAM under I/O cannot have a breakpoint on a cartridge.
+An Ultimate II+ or II+L cartridge has no `O` selection: at `$A000-$BFFF` and `$E000-$FFFF`, a breakpoint belongs to the memory the CPU has banked in when you set it. Until the program has stopped in the debugger, this is taken to be ROM; to debug code in RAM there, first stop at a breakpoint below `$A000`. A breakpoint in RAM there is also refused with `PATCH FAILED` if the program is run while ROM is banked in. RAM under I/O cannot have a breakpoint on a cartridge.
 
 If it is not banked in when you set the breakpoint, the monitor shows `BRK <memory>, CPU <memory>; not mapped now`: the memory of the breakpoint, then the memory the CPU has at that address.
 
@@ -1009,7 +1009,7 @@ The monitor is built into the Ultimate II+, the Ultimate II+L, the Ultimate 64 a
 | `G` jump to address                               | Yes                            | Yes                                                          |
 | Stepping and breakpoints in C64 RAM               | Yes                            | Yes                                                          |
 | Stepping and breakpoints in BASIC / KERNAL ROM             | Yes                   | No, the cartridge cannot change the C64's ROM                |
-| Memory tag per row (`[KRN]`, `[RAM]`, ...)        | Yes                            | Yes, once the monitor has read `$01`; `[CPU]` until then      |
+| Memory tag per row (`[KRN]`, `[RAM]`, ...)        | Yes                            | Yes, once the debugger has stopped the program; `[CPU]` until then |
 | CPU bank selection with `O`                       | Yes                            | No; the footer shows the CPU's banking instead               |
 | VIC bank selection with `SH+O`                    | Yes                            | Yes                                                          |
 | Freeze toggle (`Z`)                               | Yes                            | No                                                           |

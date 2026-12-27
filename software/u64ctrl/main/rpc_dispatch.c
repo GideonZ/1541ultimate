@@ -174,7 +174,17 @@ extern esp_netif_t *my_sta_netif;
 void cmd_send_eth_packet(command_buf_t *buf)
 {
     rpc_send_eth_req *param = (rpc_send_eth_req *)buf->data;
-    err_t _err = esp_netif_transmit(my_sta_netif, &param->data, param->length);
+    // Allow nine ticks of retries per run of failed transmissions so commands
+    // can still run during prolonged radio stalls.
+    static TickType_t retries_left = pdMS_TO_TICKS(90);
+    esp_err_t err;
+    while ((err = esp_netif_transmit(my_sta_netif, &param->data, param->length)) == ESP_ERR_NO_MEM && retries_left) {
+        retries_left--;
+        vTaskDelay(1);
+    }
+    if (err == ESP_OK) {
+        retries_left = pdMS_TO_TICKS(90);
+    }
     my_uart_free_buffer(UART_CHAN, buf);
 }
 

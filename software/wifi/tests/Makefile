@@ -12,6 +12,7 @@
 #
 # The cases are the C++ files picked up by name, so that a case file is added without touching
 # this file:  module_*_test.cpp  run against each module,  radio_*test.cpp  against wifi/common.
+# log_test.c runs against each module as a program of its own.
 #
 PATH_SW  := ../..
 EXTRACT  := awk -f $(PATH_SW)/io/wifi/tests/extract.awk
@@ -40,10 +41,10 @@ INCLUDES  = -I. -Istub -I$(DIR_$(M)) -I$(PATH_SW)/io/uart $(INC_$(M))
 FUNCS_MODEM := wifi_start_at_boot wifi_record_netif_defaults enable_hook disable_hook send_event wifi_event_handler wifi_note_identify wifi_send_connected_event attempt_connect \
                wifi_connect_to_scanned store_wifi_enabled enable_wifi_if_needed wifi_report_disabled handle_connect_command \
                connector_boot_state connect_thread
-FUNCS_RPC   := cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connection
+FUNCS_RPC   := cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connection cmd_send_eth_packet
 # ... and what every module must have
 NEEDED      := send_event wifi_event_handler attempt_connect wifi_connect_to_scanned enable_wifi_if_needed \
-               handle_connect_command connect_thread cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connection
+               handle_connect_command connect_thread cmd_identify cmd_wifi_connect cmd_wifi_endisable cmd_get_connection cmd_send_eth_packet
 
 .PHONY: all test clean radio
 
@@ -83,6 +84,9 @@ run:
 	$(call EXTRACTED,$(OUT)/$(M))
 	$(call BUILD,$(OUT)/$(M))
 	@echo "== $(M)"; $(OUT)/$(M)/wifi_module_test
+	@for f in attempt_connect wifi_list_aps; do $(EXTRACT) -v f=$$f $(DIR_$(M))/wifi_modem.c; done > $(OUT)/$(M)/log_code.in
+	$(CC) $(CFLAGS) $(INCLUDES) -I$(OUT)/$(M) -D$(DEF) -o $(OUT)/$(M)/wifi_log_test log_test.c
+	@$(OUT)/$(M)/wifi_log_test
 
 # --- the radio switch: wifi_radio.c and radio_boot.c against a chip stub ---------------------
 

@@ -24,8 +24,9 @@ the gate and the evidence behind that reason, printed by `--list-plan` and
 written into the artifact directory. The full derivation is in
 `tests/e2e/doc/machine-code-monitor-regression.md`.
 
-The one check it adds is a ROM-image fence, because nothing else asserts it:
-see `RomImageFence` below.
+It adds two checks, because nothing else makes them: a ROM-image fence, see
+`RomImageFence`, and whether the overlay cells run on the HDMI overlay at all,
+see `check_overlay_is_drawn`.
 
 Run it directly the same way as its siblings:
 
@@ -62,6 +63,7 @@ sys.path.insert(0, bootstrap.directory("e2e", "monitor"))
 
 import monitor_debug_matrix_test as matrix  # noqa: E402
 import mcm_localui as L  # noqa: E402
+import overlay_lifecycle  # noqa: E402
 import report as R  # noqa: E402
 
 MCM_DIR = Path(__file__).resolve().parent
@@ -310,10 +312,6 @@ SPLIT_FOCUS_SCOPES: tuple[tuple[str, str], ...] = (
      "Five CPU-port states resolved to their visible sources, including the "
      "CPU0/CPU4 pair that expose the same map and so prove CHAREN itself was "
      "captured rather than inferred from the ROM signatures."),
-    ("entry-footer",
-     "Six CPU-port states x four VIC banks, asserted on the monitor's first "
-     "frame. A footer that is only correct after a step is a footer that "
-     "reported the debugger's banking instead of the program's."),
 )
 
 # What this gate does not cover, so a reader is never left inferring it from
@@ -565,6 +563,33 @@ def focus_argv(args: argparse.Namespace, focus: str,
     if args.c64_host:
         argv += ["--c64-host", args.c64_host]
     return argv
+
+
+def check_overlay_is_drawn(margs: argparse.Namespace) -> bool:
+    """Say whether the overlay cells run on the HDMI overlay.
+
+    Without an HDMI display the firmware opens the freeze UI for "Overlay on
+    HDMI". The overlay cells then pass or fail on the freeze path, so the run
+    must not read as evidence for the overlay.
+    """
+    R.check_start("The overlay cells run on the HDMI overlay")
+    rest = matrix.make_rest(margs)
+    try:
+        overlay_lifecycle.set_interface_type(rest, "Overlay on HDMI")
+        if not L.ensure_menu_open(rest):
+            raise R.Failure("the menu did not open")
+        drawn = rest.api.machine.cpu_runs()
+        if not L.ensure_menu_closed(rest):
+            raise R.Failure("the menu did not close")
+    except R.Failure as exc:
+        R.check_fail(str(exc))
+        return False
+    if drawn:
+        R.check_ok()
+    else:
+        R.check_skip("the open menu stops the C64, so this device has no HDMI "
+                     "display and the overlay cells run on the freeze UI")
+    return True
 
 
 def run_matrix_cells(args: argparse.Namespace, cells: Sequence[Cell],
@@ -826,6 +851,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.skip_cells:
             R.section("Selected debugger lanes")
+            if not split:
+                ok = check_overlay_is_drawn(margs) and ok
             ok = run_matrix_cells(args, cells, artifact_dir / "cells") and ok
         if not args.skip_groups:
             ok = run_debug_groups(args, groups,

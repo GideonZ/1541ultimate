@@ -103,7 +103,7 @@ void NetworkLWIP_WiFi :: getDisplayString(int index, char *buffer, int width)
 
 void NetworkLWIP_WiFi :: getSubItems(Browsable *parent, IndexedList<Browsable *> &list, int &error)
 {
-    if (wifi.getAccessPointItems(parent, list) == 0) {
+    if ((wifi.getAccessPointItems(parent, list) == 0) && (wifi.getState() != eWifi_Scanning)) {
         wifi.sendEvent(EVENT_RESCAN);
     }
     error = 0;

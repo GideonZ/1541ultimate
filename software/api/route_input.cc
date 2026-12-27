@@ -862,7 +862,8 @@ API_CALL(POST, machine, input, &input_json_writer, ARRAY( { }))
         return;
     }
 
-    int tokens = convert_text_to_json_objects(text, text_size, INPUT_API_MAX_JSON_TOKENS, &obj);
+    int tokens = convert_text_to_json_objects(text, text_size, INPUT_API_MAX_JSON_TOKENS, &obj,
+        JSON_VALID_ONLY | JSON_EXACT_INTEGERS);
     if (tokens == JSON_ALLOC_FAILED) {
         resp->error("Could not allocate JSON buffer.");
         resp->json_response(HTTP_INTERNAL_SERVER_ERROR);

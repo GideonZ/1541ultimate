@@ -4,13 +4,17 @@ RTOS := ../../command_interface/tests/host_rtos
 FLAGS := -std=c++11 -g -Wall -fpermissive -fno-access-control -Ihost_modem -I$(RTOS) -I.. -I../../../components -I../../../system -I../../../infra \
 	-I../../../io/stream -w -Wno-unused-variable -Wno-unused-but-set-variable
 
-all: dial
+all: dial command
 
 dial:
 	$(CXX) $(FLAGS) modem_dial_test.cpp -lpthread -o modemDialTest
 	./modemDialTest
 
-clean:
-	rm -f modemDialTest
+command:
+	$(CXX) $(FLAGS) modem_command_test.cpp -lpthread -o modemCommandTest
+	./modemCommandTest
 
-.PHONY: all dial clean
+clean:
+	rm -f modemDialTest modemCommandTest
+
+.PHONY: all dial command clean

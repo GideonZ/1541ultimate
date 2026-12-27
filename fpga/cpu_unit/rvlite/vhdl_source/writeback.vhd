@@ -19,6 +19,7 @@ port
     exec_i      : in  t_execute_out;
     dmem_i      : in  t_dmem_resp;
     rdy_o       : out std_logic;
+    fwd_o       : out std_logic_vector(31 downto 0); -- result for forwarding; loads excluded
     wb_o        : out t_writeback
 );
 end entity;
@@ -36,6 +37,16 @@ begin
         exec_i.mul_result(31 downto 0) when WB_MUL_L,
         exec_i.mul_result(63 downto 32) when WB_MUL_H,
         X"00000000" when others;
+
+    -- Same selection without the load data, so that forwarding does not extend the
+    -- path from the data bus. A load in writeback is never forwarded (load-use stall).
+    with exec_i.reg_write_sel select fwd_o <=
+        exec_i.csr_data    when WB_CSR,
+        exec_i.pc_plus4    when WB_PC4,
+        exec_i.rel_address when WB_REL,
+        exec_i.mul_result(31 downto 0) when WB_MUL_L,
+        exec_i.mul_result(63 downto 32) when WB_MUL_H,
+        exec_i.alu_result  when others;
 
     wb_o.reg     <= exec_i.reg_rd;
     wb_o.write   <= exec_i.reg_write;

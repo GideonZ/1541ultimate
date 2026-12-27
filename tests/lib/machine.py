@@ -149,6 +149,13 @@ IDENT_SWITCHES_LIVE = _fix(
     "firmware restart",
     (U2,))
 
+# What tests/e2e/network/tcp_port_reuse_test.py asserts. Not measured on a C64
+# Ultimate: listed because its releases predate the fix. Delete once it has it.
+TCP_PORT_REUSE = _fix(
+    "tcp-port-reuse",
+    "a new connection from a client port that was used a moment ago comes up at once",
+    (C64U,))
+
 # Measured with the argument sweep of tests/e2e/monitor/monitor_test.py, which
 # types a command argument character by character and reads the field back
 # with nothing re-sent, and an outstanding defect rather than a lagging
@@ -201,6 +208,30 @@ JOYSTICK_RELEASE_AFTER_TAP_IN_ONE_BATCH_WINS = _fix(
 REST_MOUSE_INPUT = _fix(
     "rest-mouse-input",
     "machine:input accepts mouse events and reports the mouse's state",
+    (C64U,))
+
+# What the Paddle Override check of tests/e2e/api/input_test.py asserts (#1215).
+# Before the fix the setting was read from a store that does not hold it, and
+# the override was always on. Not measured on a C64 Ultimate: listed because its
+# releases predate the fix. Served by the input machine. Delete once the C64
+# Ultimate carries it.
+PADDLE_OVERRIDE_SWITCHES = _fix(
+    "paddle-override-switches",
+    "with Paddle Override disabled, the POT registers of a SID in a socket are "
+    "read from that chip rather than from the machine's own paddle values",
+    (C64U,))
+
+# The strict JSON reading of GideonZ/1541ultimate#1193, which the "almost
+# valid" and "1.0 or 1e0" checks of tests/e2e/api/input_test.py and the
+# malformed-body case of tests/e2e/api/rest_api_coverage_test.py assert. The
+# C64 Ultimate lineage still reads a request with the lenient parser and
+# accepts `1abc` as 1. machine:input is served by the input machine, so a
+# cartridge target reports its computer's gap; /v1/configs is served by the
+# device under test. Delete once the C64 Ultimate carries it.
+STRICT_REST_JSON = _fix(
+    "strict-rest-json",
+    "a REST request body that is not exactly valid JSON, or holds a value of "
+    "the wrong type, is refused with HTTP 400",
     (C64U,))
 
 # UCI_COMPLETES_AN_REU_COMMAND (issue #740) is closed: measured on an
@@ -310,6 +341,16 @@ MAGIC_DESK_PLUS_MAPPER = _fix(
     "a Magic Desk Plus cartridge banks with seven bits at $DE00 and serves its "
     "store through the $DF00 window, rather than behaving as a plain Magic Desk",
     (U64, U2, C64U))
+
+# What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
+# FPGA core rather than in the firmware. Measured by the reporter on a C64
+# Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge
+# target reports its computer's gap. Delete once the C64 Ultimate carries it.
+CPU_PORT_WRITE_REACHES_RAM = _fix(
+    "cpu-port-write-reaches-ram",
+    "a CPU write to $00 or $01 stores the byte the VIC-II fetched in that "
+    "cycle in the RAM underneath",
+    (C64U,))
 
 # Every fix at once, for a sweep that asks whether the lagging line has caught
 # up rather than about one behaviour.

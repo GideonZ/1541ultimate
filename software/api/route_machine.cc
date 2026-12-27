@@ -363,17 +363,28 @@ API_DOC(GET, machine, readmem,
                 "What comes back for an address that a ROM or an I/O register also occupies "
                 "depends on the bank configuration at the moment of the read, so a read at $E000 "
                 "returns the KERNAL or the RAM underneath it depending on the processor port. "
-                "Pause the machine first if the values have to be consistent with each other.")
+                "Pause the machine first if the values have to be consistent with each other. On the U64, "
+                "U64-II and C64U a running machine is read without stopping the processor, so the bytes "
+                "are not a snapshot, and a 4 KB read takes about 150 ms instead of about 16 ms. A "
+                "multi-byte value (a pointer, a counter) can be read mid-update, because the bytes "
+                "are read about 35 us apart.\n"
+                "\n"
+                "mode=stop stops the processor for one copy, which is much faster for large reads on those "
+                "machines but can break an IEC transfer or a print job in progress. The other products "
+                "stop the processor in either mode.")
     PATH("/v1/machine:readmem", "readMemory", "")
     PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "D020")
     PARAM("length", "integer(1..65536)", "Number of bytes to read.", "256", "2")
+    PARAM("mode", "string", "live reads while the processor runs, where the product can; stop stops it "
+          "for the copy.", "live", "stop")
     RESPONSE("200", "application/octet-stream", "", "The bytes read.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Invalid length", "")
+    RESPONSE_ERROR("400", "Invalid mode", "")
     RESPONSE_ERROR("400", "Memory read exceeds location $FFFF", "")
     RESPONSE_ERROR("500", "Out of memory", "")
 )
-API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length", P_OPTIONAL} }))
+API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length", P_OPTIONAL}, {"mode", P_OPTIONAL} }))
 {
     int address;
     if (!parse_hex(args["address"], 0xFFFF, address)) {
@@ -395,6 +406,16 @@ API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length
         return;
     }
 
+    const char *mode = args.get_or("mode", "live");
+    int command = C64_DMA_RAW_READ;
+    if (strcmp(mode, "stop") == 0) {
+        command = C64_DMA_RAW_READ_STOPPED;
+    } else if (strcmp(mode, "live") != 0) {
+        resp->error("Invalid mode");
+        resp->json_response(HTTP_BAD_REQUEST);
+        return;
+    }
+
     // Use malloc (not new): operator new panics and spins forever on OOM, so a
     // new[] result can never be NULL. malloc returns NULL, so this caller-sized
     // request can fail cleanly with HTTP 500 instead of hanging the device.
@@ -405,7 +426,7 @@ API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length
         return;
     }
 
-    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, C64_DMA_RAW_READ, address, buffer, datalen);
+    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, command, address, buffer, datalen);
     SubsysResultCode_t retval = cmd->execute();
     if (retval.status == SSRET_OK) {
         // output result in JSON format

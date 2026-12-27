@@ -37,17 +37,8 @@ public:
     bool resolved_cpu_port(uint8_t *out) const;
     virtual bool live_cpu_port_known(void) const
     { return resolved_cpu_port(0); }
-    // Only the BRK capture, deliberately not the NMI one. The NMI capture asks
-    // this to decide whether it can skip its round trip, so answering with any
-    // known port would let one stale value keep refusing its own replacement.
-    virtual bool has_debug_observed_cpu_port(void) const
-    { return observed_cpu_port_valid; }
     void set_observed_cpu_port(uint8_t cpu_port);
     virtual void invalidate_live_cpu_port_cache(void);
-    // Opening the monitor takes one CPU-port reading, so the banking is on the
-    // footer from the first redraw instead of after the user freezes. On a
-    // running machine that reading is a sample: it is dropped again whenever
-    // the debugger lets the program run, because the program can rewrite $01.
     virtual void begin_session(void);
     virtual void begin_redraw(void);
     virtual void end_redraw(void);
