@@ -13,7 +13,8 @@ use work.io_bus_pkg.all;
 
 entity generic_mixer is
     generic (
-        g_num_sources   : natural := 8 );
+        g_num_sources   : natural := 8;
+        g_inputs_change_on_start : boolean := false ); -- true: a source may put out its new sample in the clock of 'start'
 	port  (
         clock       : in  std_logic;
         reset       : in  std_logic;
@@ -103,10 +104,16 @@ begin
             when idle =>
                 pointer <= 0;
                 if start = '1' then
-                    state <= first;
+                    if g_inputs_change_on_start then
+                        state <= first;
+                    else
+                        clear <= '1';
+                        pointer <= 1;
+                        state <= accumulate;
+                    end if;
                 end if;
 
-            when first => -- a source may change with 'start'; read it only now, so that left and right use the same sample
+            when first => -- read the first source only now, so that left and right use the same sample
                 clear <= '1';
                 pointer <= 1;
                 state <= accumulate;

@@ -23,6 +23,9 @@ architecture tb of generic_mixer_tb is
     signal req         : t_io_req;
     signal resp        : t_io_resp;
     signal inputs      : t_audio_array(0 to 7);
+    signal steady      : t_audio_array(0 to 7);
+    signal steady_L    : std_logic_vector(23 downto 0);
+    signal steady_R    : std_logic_vector(23 downto 0);
     signal out_L       : std_logic_vector(23 downto 0);
     signal out_R       : std_logic_vector(23 downto 0);                
     type t_byte_array is array(natural range <>) of std_logic_vector(7 downto 0);
@@ -102,7 +105,8 @@ begin
 
     i_mut: entity work.generic_mixer
     generic map(
-        g_num_sources => inputs'length
+        g_num_sources => inputs'length,
+        g_inputs_change_on_start => true
     )
     port map(
         clock         => clock,
@@ -116,6 +120,25 @@ begin
         out_R         => out_R
     );
     
+    -- The default, for sources that do not change while the first ones are read
+    steady <= make_signed_array(c_inputs);
+
+    i_default: entity work.generic_mixer
+    generic map(
+        g_num_sources => steady'length
+    )
+    port map(
+        clock         => clock,
+        reset         => reset,
+        start         => start,
+        sys_clock     => clock,
+        req           => req,
+        resp          => open,
+        inputs        => steady,
+        out_L         => steady_L,
+        out_R         => steady_R
+    );
+
     i_bfm: entity work.io_bus_bfm
     generic map (
         g_name => "io_bus"
@@ -147,6 +170,7 @@ begin
             report "left: " & integer'image(to_integer(signed(out_L))) & ", expected: " & integer'image(clipped(expected_L)) severity failure;
         assert to_integer(signed(out_R)) = clipped(expected_R)
             report "right: " & integer'image(to_integer(signed(out_R))) & ", expected: " & integer'image(clipped(expected_R)) severity failure;
+        assert steady_L = out_L and steady_R = out_R report "the default gives another result" severity failure;
         report "PASS";
         done <= true;
         wait;
