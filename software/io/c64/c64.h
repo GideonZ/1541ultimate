@@ -365,6 +365,7 @@ class C64 : public GenericHost, ConfigurableObject
     static int setCartPrefUI(ConfigItem *item);
 #if U64
     bool ConfigureU64SystemBus(void);
+    void set_bus_mode(uint8_t extra = 0);
     void EnableWriteMirroring(void);
 #endif
 
