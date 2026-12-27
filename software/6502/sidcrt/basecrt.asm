@@ -41,25 +41,22 @@ start           sei
                 jsr resetSID
                 jmp reset
 
-; first write $ff for tunes like:
-; /MUSICIANS/T/Tel_Jeroen/Cybernoid.sid
-; /MUSICIANS/B/Bjerregaard_Johannes/Stormlord_V2.sid
-resetSID        lda #$ff
-resetSIDLoop    ldx #$17
+; reset SID: silence it, set and clear the test bit, then clear all registers
+resetSID        ldy #$13
+resetSIDLoop    tya
+                tax                 ; X = highest register to write
+                and #$04
+                asl                 ; A = $08 when Y = $14..$17, otherwise $00
 -               sta $d400,x
                 dex
                 bpl -
-                tax
-                bpl +
-                lda #$08
-                bpl resetSIDLoop
-+
--               bit $d011
+-               bit $d011           ; wait for next frame
                 bpl -
 -               bit $d011
                 bmi -
-                eor #$08
-                beq resetSIDLoop
+                iny
+                cpy #$1c
+                bne resetSIDLoop
                 rts
 
 screenOff       lda $d011

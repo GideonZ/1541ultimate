@@ -274,24 +274,22 @@ playerStart     lda #$00
                 sta $aa
                 sta $ab
 
-                ; init SID chip
-                ; write first $ff for tunes like /MUSICIANS/T/Tel_Jeroen/Cybernoid.sid and /MUSICIANS/B/Bjerregaard_Johannes/Stormlord_V2.sid
-                lda #$ff
-resetSidLoop    ldx #$17
+                ; reset SID: silence it, set and clear the test bit, then clear all registers
+                ldy #$13
+resetSidLoop    tya
+                tax                 ; X = highest register to write
+                and #$04
+                asl                 ; A = $08 when Y = $14..$17, otherwise $00
 -               sta $d400,x
                 dex
                 bpl -
-                tax
-                bpl +
-                lda #$08
-                bpl resetSidLoop
-+
--               bit $d011
+-               bit $d011           ; wait for next frame
                 bpl -
 -               bit $d011
                 bmi -
-                eor #$08
-                beq resetSidLoop
+                iny
+                cpy #$1c
+                bne resetSidLoop
 
                 lda #$0f
                 sta $d418
