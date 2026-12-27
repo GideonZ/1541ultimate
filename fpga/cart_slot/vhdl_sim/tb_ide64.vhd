@@ -414,6 +414,12 @@ begin
                     io_rd(16#402#, v_d);
                     usb_tx2 <= v_d;
                     io_wr(16#143#, std_logic_vector(to_unsigned(v_n, 8))); -- TX tail
+                when 4 =>
+                    io_rd(16#142#, v_d); -- TX head
+                    v_n := to_integer(unsigned(v_d));
+                    io_rd(16#143#, v_d); -- TX tail
+                    usb_txn <= (v_n - to_integer(unsigned(v_d))) mod 256;
+                    io_wr(16#143#, std_logic_vector(to_unsigned(v_n, 8)));
                 when others =>
                     io_wr(16#144#, X"02"); -- disconnected, flush
                 end case;
@@ -752,6 +758,26 @@ begin
                 report "ok   " & msg & ": " & integer'image(actual);
             end if;
         end procedure;
+
+        -- IDEDOS sends two bytes for each look at the status. The CPU takes nothing here.
+        -- odd: 1 = send a single byte first
+        procedure usb_send_pairs(odd : natural) is
+            variable d : std_logic_vector(7 downto 0);
+            variable n : natural := odd;
+        begin
+            if odd = 1 then
+                wr(X"DE5D", X"55");
+            end if;
+            for i in 1 to 200 loop
+                rd_reg(X"DE5E", d);
+                exit when d(7) = '1';
+                wr(X"DE5D", X"AA");
+                wr(X"DE5D", X"55");
+                n := n + 2;
+            end loop;
+            usb_fw(4);
+            check_count(usb_txn, n, "FT245 bytes sent in pairs until full");
+        end procedure;
     begin
         reset <= '1';
         wait for 200 ns;
@@ -915,6 +941,8 @@ begin
             report "FAIL FT245 TX data $" & hex(usb_tx0) & " .. $" & hex(usb_tx2) severity error;
             v_err := v_err + 1;
         end if;
+        usb_send_pairs(0);
+        usb_send_pairs(1);
         usb_fw(3);
         check(X"DE5E", X"C0", "FT245 status: no link");
         wr(X"DE5D", X"64"); -- dropped
