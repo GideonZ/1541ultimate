@@ -12,6 +12,7 @@ PRJ      =  ultimate
 FINAL    =  $(RESULT)/$(PRJ).app $(RESULT)/$(PRJ).elf $(OUTPUT)/$(PRJ).sim
 
 SRCS_C   =	itu.c \
+			heap_track.c \
 			dump_hex.c \
 			assert.c \
 			profiler.c \
@@ -63,6 +64,8 @@ SRCS_CC	 =  u2p_init.cc \
 			c64_crt.cc \
 			u64_machine.cc \
 			u64_memory_backend.cc \
+			monitor_debug_brk_session.cc \
+			monitor_debug_u64.cc \
 			c64_subsys.cc \
 			x00_wrapper.cc \
 			screen.cc \
@@ -103,6 +106,9 @@ SRCS_CC	 =  u2p_init.cc \
 			monitor_init.cc \
 			monitor_file_io.cc \
 			monitor_bookmarks.cc \
+			monitor_breakpoints.cc \
+			monitor_debug.cc \
+			monitor_debug_predictor.cc \
 			machine_monitor.cc \
 			disassembler_6502.cc \
 			assembler_6502.cc \
@@ -200,7 +206,7 @@ SRCS_NANO = nano_minimal.nan
 
 PATH_INC =  $(addprefix -I, $(VPATH))
 OPTIONS  = -march=$(MARCH) -mabi=$(MABI) $(EFFORT) -ffunction-sections -fdata-sections -nostartfiles -mno-fdiv
-OPTIONS += -gdwarf-2 -O0 -DRISCV -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings
+OPTIONS += -gdwarf-2 -O0 -DRISCV -DOS -DIOBASE=0x10000000 -DU2P_IO_BASE=0x10100000 -DCLOCK_FREQ=66666667 -DU64=1 -Wno-write-strings -DMACHINE_MONITOR=1 $(EXTRA_DEFINES)
 COPTIONS = $(OPTIONS) -std=gnu99
 CPPOPT   = $(OPTIONS) -fno-exceptions -fno-rtti -fno-threadsafe-statics -fpermissive
 LINK 	 = linker.x

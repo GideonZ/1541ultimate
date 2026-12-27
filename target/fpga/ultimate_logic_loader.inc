@@ -165,12 +165,19 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/alu_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/dsram.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/icache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/line_icache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/line_dcache.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/mem_write_snoop.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/field_engine.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/trng_rings.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/trng.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/fetch.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode_comb.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/decode.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/gprf.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/alu_logical.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/alu_branch.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/multiply.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/execute.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/csr.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/writeback.vhd \
@@ -179,6 +186,10 @@ ALL_ULTIMATE_LOGIC := \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/bootrom_32k.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/bootrom_pkg_u2_loader.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/rvlite/vhdl_source/rvlite_wrapper.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata_pkg.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_usb.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_rtc.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_registers.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/slot_timing.vhd \

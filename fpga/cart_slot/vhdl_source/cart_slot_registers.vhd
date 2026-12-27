@@ -12,7 +12,9 @@ generic (
     g_boot_stop     : boolean := false;
     g_kernal_repl   : boolean := true;
     g_timing_meas   : boolean := false;
-    g_ram_expansion : boolean := true );
+    g_ram_expansion : boolean := true;
+    g_magic_desk_p  : boolean := false;   -- all_carts_v5 can address all 128 banks of a Magic Desk Plus
+    g_ide64         : boolean := false ); -- all_carts_v5 has the IDE64 cart logic (ide64_ata and friends)
 port (
     clock           : in  std_logic;
     reset           : in  std_logic;
@@ -127,6 +129,15 @@ begin
 --                when c_cart_timing =>
 --                    io_resp.data(3 downto 0) <= std_logic_vector(control_i.timing_addr_phi2);
 --                    io_resp.data(7 downto 4) <= std_logic_vector(control_i.timing_addr_phi1); 
+                when c_cart_features =>
+                    -- What this image's cartridge logic has beyond what every
+                    -- image has. An image without this register reads 0 here.
+                    if g_magic_desk_p then
+                        io_resp.data(0) <= '1';
+                    end if;
+                    if g_ide64 then
+                        io_resp.data(1) <= '1';
+                    end if;
                 when c_cart_phi2_recover =>
                     io_resp.data(0) <= control_i.phi2_edge_recover;
 --                    io_resp.data(1) <= control_i.measure_enable;

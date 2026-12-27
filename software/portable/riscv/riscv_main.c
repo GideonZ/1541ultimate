@@ -98,7 +98,7 @@ void freertos_risc_v_application_interrupt_handler(void)
 		do_switch = pdTRUE;
 	}
 	if (pending & 0x10) {
-		do_switch = command_interface_irq();
+		do_switch |= command_interface_irq();
 	}
 	if (pending & 0x08) {
 		do_switch |= tape_recorder_irq();
@@ -234,6 +234,13 @@ int _isatty(int fd)
 {
     return isatty(fd);
 }
+
+#include <wctype.h>
+int iswspace(wint_t c)
+{
+    return (c == ' ') || ((c >= '\t') && (c <= '\r'));
+}
+
 /*
 //
 // kill() is used by newlib in order to send signals to processes. Since there

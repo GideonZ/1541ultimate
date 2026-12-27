@@ -119,6 +119,19 @@ python3 tests/e2e/monitor/monitor_test.py -H u2@c64u -m telnet
 [`tests/lib/targets.py`](lib/targets.py) is the one place the grammar and the
 routing live.
 
+## Assembly64 disk reload
+
+Run the Jumpman Junior scenario on an Assembly64 device with drive A enabled
+and empty. The suite uses the live catalogue and the on-device menu.
+
+```sh
+./run-tests -s assembly64-jumpman-reload -m overlay u2@c64u
+```
+
+The test opens `Jumpman (Albert)`, mounts and runs the first PRG on
+`jumpman_junior_albert.d64`, then interrupts the program and opens the
+second PRG's context menu.
+
 ## Host requirements
 
 The suites run on the machine driving the device, so a few Python packages have
@@ -283,6 +296,7 @@ Profiles, shallowest first. A suite runs from its own profile up.
 
 e2e:
   assembly64                        .      x      x      x      x
+  assembly64-jumpman-reload         .      .      .      x      x
   av-stream                         .      .      x      x      x
   browser-cbm-names                 .      x      x      x      x
   browser-filesystem-refresh        .      .      x      x      x
@@ -294,6 +308,7 @@ e2e:
   cfg-unknown-items                 .      .      x      x      x
   cfg-whitespace                    .      .      x      x      x
   comal80-cartridge                 .      .      x      x      x
+  cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
   d81-track-bounds                  .      x      x      x      x
   deferred-machine-actions          .      .      x      x      x
@@ -309,9 +324,12 @@ e2e:
   g71-mfm-bounds                    .      x      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
+  hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
+  iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
+  iec-ide64-speeder                 .      .      x      x      x
   iec-listen-timing                 .      .      x      x      x
   iec-partition-config              .      .      x      x      x
   iec-partition-file                .      .      x      x      x
@@ -319,12 +337,19 @@ e2e:
   image-copy-oracle                 .      x      x      x      x
   input                             x      x      x      x      x
   input-batching                    x      x      x      x      x
+  jiffy-load                        .      x      x      x      x
   key-injection                     .      .      x      x      x
   keystroke-read-back               x      x      x      x      x
   lint                              x      x      x      x      x
   machine-code-monitor              .      .      .      x      x
+  machine-code-monitor-debug        .      .      .      x      x
+  machine-code-monitor-harness      .      .      x      x      x
+  machine-code-monitor-matrix       .      .      .      x      x
+  machine-code-monitor-regression      .      .      .      x      x
+  magicdesk-plus-cartridge          .      .      x      x      x
   memory-views                      .      .      x      x      x
   menu-freeze-dma                   .      .      x      x      x
+  menu-reset-race                   .      .      x      x      x
   menu-screen                       x      x      x      x      x
   micromys-wheel                    .      .      .      x      x
   mus-rest-play                     .      .      x      x      x
@@ -337,7 +362,9 @@ e2e:
   prg-context-menu                  .      .      x      x      x
   prg-load-path-trim                .      x      x      x      x
   printer                           .      x      x      x      x
+  printer-polled                    .      .      x      x      x
   printer-stall                     .      .      x      x      x
+  readmem-mode                      .      .      x      x      x
   readmem-writemem                  x      x      x      x      x
   registry                          x      x      x      x      x
   rel-copy                          .      .      x      x      x
@@ -352,6 +379,7 @@ e2e:
   stream-routing                    .      .      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
+  tcp-port-reuse                    .      .      x      x      x
   telnet-drain                      .      x      x      x      x
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
@@ -362,15 +390,28 @@ e2e:
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
   uci-targets                       .      .      x      x      x
+  uci-time-roundtrip                .      .      .      x      x
+  uci-usb-write                     .      .      .      x      x
   ui-backend-parse                  x      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
   ultimax-cartridge                 .      .      x      x      x
   usb-bulk-out-integrity            .      .      .      x      x
   usb-mouse                         x      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
+  vice-cia                          .      .      .      x      x
+  vice-cpu                          .      .      .      x      x
+  vice-drive                        .      .      .      x      x
+  vice-general                      .      .      .      x      x
+  vice-interrupts                   .      .      .      x      x
+  vice-lorenz                       .      .      .      x      x
+  vice-memory                       .      .      .      x      x
+  vice-sid                          .      .      .      x      x
+  vice-testbench-known              .      x      x      x      x
+  vice-vicii                        .      .      .      x      x
   wake-on-wifi                      .      .      .      x      x
   web-index                         .      .      .      x      x
   web-theme                         .      .      .      x      x
+  web-tokenizer                     .      .      .      x      x
 
 perf:
   rest-latency                      .      .      x      x      x
@@ -384,6 +425,7 @@ soak:
   browser-refresh-leak              .      .      x      x      x
   heap-leak                         .      .      x      x      x
   ident-leak                        .      .      x      x      x
+  jiffy-load-soak                   .      .      x      x      x
   listener-soak                     .      .      x      x      x
   menu-navigation                   .      .      x      x      x
   mount-cache-leak                  .      .      x      x      x
@@ -393,8 +435,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     37     89    105    105
-  suite runs                       16     37     89    210    315
+  suites                           16     39    101    134    134
+  suite runs                       16     39    101    268    402
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

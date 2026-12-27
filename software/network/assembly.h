@@ -9,12 +9,13 @@ class Assembly
     JSON *presets;
     int socket_fd;
     HTTPReqMessage response;
+    SliceWait wait; // the same limit on a silent server as HttpRequest
 
     int   connect_to_server(void);
     void  close_connection(void);
     JSON *receive_json(void);
 public:
-    Assembly() {
+    Assembly() : wait(NULL, HTTP_REQUEST_TIMEOUT_MS) {
         presets = NULL;
         socket_fd = -1;
     }

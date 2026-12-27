@@ -453,8 +453,15 @@ set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/writeback.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/rvlite_wrapper.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/icache.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/line_icache.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/line_dcache.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/mem_write_snoop.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/field_engine.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/trng_rings.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/trng.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/gprf.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/fetch.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/multiply.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/execute.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/dsram.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cpu_unit/rvlite/vhdl_source/decode_comb.vhd
@@ -584,6 +591,10 @@ set_global_assignment -name VHDL_FILE ../../../fpga/sid6581/vhdl_source/sid_mapp
 set_global_assignment -name VHDL_FILE ../../../fpga/sid6581/vhdl_source/sid_ctrl.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/slot_timing.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/all_carts_v5.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/ide64_ata_pkg.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/ide64_ata.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/ide64_rtc.vhd
+set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/ide64_usb.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/slot_slave.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/slot_trace.vhd
 set_global_assignment -name VHDL_FILE ../../../fpga/cart_slot/vhdl_source/slot_master_v4.vhd

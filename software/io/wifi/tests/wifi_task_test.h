@@ -26,6 +26,7 @@
 struct World {
     bool enabled;         // "WiFi Enabled" as stored
     int disable_answer;   // the module's answer to a radio off (0: queued; 0x106: no switch)
+    int disable_answer_later; // when nonzero: the answer to every radio off after the first of a boot
     int enable_answer;    // and to a radio on
     int enable_answer_n;  // when > 0: only that many radio on requests get enable_answer, the later ones 0
     uint8_t link;         // what the module says to the connection query
@@ -46,6 +47,7 @@ struct World {
     int popup_answer;      // BUTTON_YES or BUTTON_NO, to "WiFi is disabled. Enable it?"
     TickType_t popup_ticks; // how long the user takes to answer it
     void (*during_disable)(void); // done by another task while the next radio off waits for its answer
+    void (*after_read)(void);     // done by another task right after the WiFi task next reads "WiFi Enabled"
 };
 extern World world;
 void reset_world(void); // every case starts with it
@@ -81,9 +83,10 @@ struct Step {
     int reason;
     void (*act)(void);
     TickType_t delay; // the ticks the task has waited when this one comes
-    Step(int c) : code(c), ssid(NULL), reason(-1), act(NULL), delay(0) {}
-    Step(int c, const char *s) : code(c), ssid(s), reason(-1), act(NULL), delay(0) {}
-    Step(void (*a)(void)) : code(0), ssid(NULL), reason(-1), act(a), delay(0) {}
+    int size;         // the size the frame arrives with, when not the whole event (see shortened())
+    Step(int c) : code(c), ssid(NULL), reason(-1), act(NULL), delay(0), size(-1) {}
+    Step(int c, const char *s) : code(c), ssid(s), reason(-1), act(NULL), delay(0), size(-1) {}
+    Step(void (*a)(void)) : code(0), ssid(NULL), reason(-1), act(a), delay(0), size(-1) {}
 };
 // EVENT_DISCONNECTED with the reason (the module's wifi_event_sta_disconnected_t.reason);
 // Step(EVENT_DISCONNECTED) is the bare header of a module that does not tell
@@ -91,6 +94,8 @@ static inline Step disconnected(int reason) { Step s(EVENT_DISCONNECTED); s.reas
 // The step comes only after the task has waited this long for an event; one that waits less
 // than that, gets nothing
 static inline Step late(Step s, TickType_t ticks) { s.delay = ticks; return s; }
+// The event arrives as a frame of this many bytes (a damaged frame, or a command answered with its byte)
+static inline Step shortened(Step s, int bytes) { s.size = bytes; return s; }
 
 // Starts the WiFi task with the module found, and these steps in order
 void boot(std::initializer_list<Step> steps);

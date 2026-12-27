@@ -37,7 +37,7 @@ architecture gideon of rx is
     signal rxd_d  : std_logic;
     signal trigger: std_logic;
 begin
-    process(clk, reset)
+    process(clk)
     begin
         if rising_edge(clk) then
             rxd_s  <= rxd;
@@ -86,14 +86,14 @@ begin
                     end if;
                 end case;                
             end if;
-        end if;
-        if reset='1' then
-            state  <= Idle;
-            bitcnt <= 8;
-            timer  <= (others => '0');
-            bitvec <= (others => '0');
-            rxd_c  <= '1';
-            trigger<= '0';
+            if reset='1' then
+                state  <= Idle;
+                bitcnt <= 8;
+                timer  <= (others => '0');
+                bitvec <= (others => '0');
+                rxd_c  <= '1';
+                trigger<= '0';
+            end if;
         end if;
     end process;
     

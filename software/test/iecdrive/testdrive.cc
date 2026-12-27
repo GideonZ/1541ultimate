@@ -1,3 +1,4 @@
+#include "json_file.h"
 #include "iec_drive.h"
 #include "dump_hex.h"
 #include "filemanager.h"
@@ -2665,6 +2666,224 @@ static void s11_si105_memory_commands(FileManager *fm, IecDrive *dr)
     expect_command_data_response(testname, dr, me, sizeof(me), "98,UNKNOWN DRIVE CODE,00,00\r");
 }
 
+static ConfigStore *s11_softiec_settings(void);
+
+// The M-E IDEDOS starts its 1581 speeder with (doc/softiec_ide64_mode.md), for the drive
+// code in the buffer on channel sa. Returns the length.
+static int s11_ide64_speeder_command(uint8_t *cmd, bool save, uint8_t sa)
+{
+    static const uint8_t start[] = {
+        'M', '-', 'E', 0x05, 0x02, 0xA9, 0x00, 0x20, 0x29, 0x90, 0x20, 0x11, 0x9F,
+        0x69, 0x03, 0x48, 0x98, 0x48, 0x60, 0x00
+    };
+    static const uint8_t load_table[] = {
+        0x0F, 0x07, 0x0D, 0x05, 0x0B, 0x03, 0x09, 0x01, 0x0E, 0x06, 0x0C, 0x04, 0x0A, 0x02, 0x08, 0x00
+    };
+    static const uint8_t save_table[] = {
+        0x80, 0x20, 0xA0, 0x40, 0xC0, 0x60, 0xE0, 0x10, 0x90, 0x30, 0xB0, 0x50, 0xD0, 0x70, 0xF0, 0x00
+    };
+    memcpy(cmd, start, sizeof(start));
+    cmd[6] = sa;
+    memcpy(cmd + sizeof(start), save ? save_table : load_table, 16);
+    cmd[sizeof(start) + 16] = 0x01;
+    return sizeof(start) + 17;
+}
+
+// What IDEDOS does before its speeder runs: M-R of $FFFC, which must answer as a 1581,
+// a "#" buffer on channel 14 with the drive code, whose LDX #$60+sa; STX $53 names the
+// file's channel (file_sa < 0 leaves it out) at offset at, and the M-E, which must answer
+// OK. The code is as long as IDEDOS's: 218 bytes for a LOAD, 149 for a SAVE.
+static void s11_ide64_start(const char *testname, IecDrive *dr, bool save, int file_sa, int at = 0x31,
+                            const char *status = "00, OK,00,00\r")
+{
+    uint8_t reply[16];
+    const uint8_t mr[7] = { 'M', '-', 'R', 0xFC, 0xFF, 0x02, 0x0D };
+    send_command_data(dr, mr, sizeof(mr));
+    memset(reply, 0xAA, sizeof(reply));
+    int got = read_command_channel(dr, reply, sizeof(reply));
+    printf("%s: M-R $FFFC,2 answered %d bytes: %02X %02X %02X\n", testname, got, reply[0], reply[1], reply[2]);
+    REQUIRE(got == 3);
+    REQUIRE((reply[0] == 0x24) && (reply[1] == 0xAF) && (reply[2] == 0x0D));
+
+    if (strcmp(status, "00, OK,00,00\r") == 0) {
+        open_buffer_channel(testname, dr, 14);
+    } else {
+        open_file(dr, 14, "#"); // reading the status here would take the error it keeps
+    }
+    uint8_t code[218];
+    int code_len = save ? 149 : 218;
+    for (int i = 0; i < (int)sizeof(code); i++) {
+        code[i] = (uint8_t)(0xEA ^ i); // no LDX #$6x; STX $53 by chance: checked below
+    }
+    for (int i = 0; i + 3 < (int)sizeof(code); i++) {
+        REQUIRE(!((code[i] == 0xA2) && (code[i + 2] == 0x86) && (code[i + 3] == 0x53)));
+    }
+    if (file_sa >= 0) {
+        REQUIRE(at + 4 <= code_len);
+        const uint8_t ldx[4] = { 0xA2, (uint8_t)(0x60 | file_sa), 0x86, 0x53 };
+        memcpy(code + at, ldx, sizeof(ldx));
+    }
+    // IDEDOS ends the upload with the next ATN, not with an UNLISTEN.
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0x6E);
+    for (int i = 0; i < code_len; i++) {
+        dr->push_data(code[i]);
+    }
+
+    uint8_t me[40];
+    int len = s11_ide64_speeder_command(me, save, 14);
+    expect_command_data_response(testname, dr, me, len, status);
+}
+
+// SI-116: IDE64 mode. With the setting on, the drive answers IDEDOS's identification as a
+// 1581 does, and accepts its speeder's M-E: the IEC task then starts the transfer on the
+// file's channel, a LOAD from the byte after the two IDEDOS read with the standard
+// protocol, however many more the task had fetched before ATN ended that talk, and a SAVE
+// that continues the file. Off, which is the default, M-R and M-E answer as in SI-105.
+static void s11_si116_ide64_mode(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-SI116-IDE64Mode";
+    s11_partition(fm, dr, "si116");
+    ConfigStore *cfg = s11_softiec_settings();
+    REQUIRE(cfg->get_value(0x57) == 0);
+    int channel = -1;
+    uint8_t reply[600];
+
+    // Off: no 1581, no speeder, nothing to start.
+    const uint8_t mr[7] = { 'M', '-', 'R', 0xFC, 0xFF, 0x02, 0x0D };
+    send_command_data(dr, mr, sizeof(mr));
+    REQUIRE(read_command_channel(dr, reply, sizeof(reply)) == 2);
+    REQUIRE((reply[0] == 0) && (reply[1] == 0));
+    uint8_t me[40];
+    int len = s11_ide64_speeder_command(me, false, 14);
+    expect_command_data_response(testname, dr, me, len, "98,UNKNOWN DRIVE CODE,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+
+    cfg->set_value(0x57, 1);
+    dr->effectuate_settings();
+
+    // The file manager's identification answers as UI does.
+    static const uint8_t identify[] = {
+        'M', '-', 'E', 0x05, 0x02, 0x2C, 0xFC, 0xFF, 0x10, 0x03, 0x4C, 0x75, 0xD5, 0x4C, 0xCE, 0x94
+    };
+    expect_command_data_response(testname, dr, identify, sizeof(identify), "73,U64HD ULTIMATE DOS V2.0,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+
+    // LOAD: a file of 300 bytes, two of them the load address.
+    char payload[301];
+    for (int i = 0; i < 300; i++) {
+        payload[i] = 'A' + (i % 26);
+    }
+    payload[300] = 0;
+    expect_iec_write_ok(testname, dr, 1, "SPEEDY,P,W", payload);
+    open_file(dr, 0, "SPEEDY,P,R");
+    get_status(dr);
+    expect_status_ok(testname, "open SPEEDY");
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0x60);
+    dr->talk();
+    uint8_t b;
+    for (int i = 0; i < 2; i++) { // the load address, each byte acknowledged
+        REQUIRE(dr->prefetch_data(b) == IEC_OK);
+        REQUIRE(b == (uint8_t)payload[i]);
+        REQUIRE(dr->pop_data() == IEC_OK);
+    }
+    for (int i = 0; i < 5; i++) { // fetched into the fifo, which ATN flushes
+        REQUIRE(dr->prefetch_data(b) == IEC_OK);
+    }
+    s11_ide64_start(testname, dr, false, 0);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
+    REQUIRE(channel == 0);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+    // The task selects the channel as a TALK would; the rest of the file follows.
+    int got = read_file(dr, 0, reply, sizeof(reply));
+    printf("%s: the speeder LOAD got %d bytes, starting %c%c%c\n", testname, got, reply[0], reply[1], reply[2]);
+    REQUIRE(got == 298);
+    REQUIRE(memcmp(reply, payload + 2, 298) == 0);
+    close_file(dr, 0);
+
+    // SAVE: the load address with the standard protocol, the rest after the M-E.
+    open_file(dr, 1, "SAVED,P,W");
+    get_status(dr);
+    expect_status_ok(testname, "open SAVED");
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0x61);
+    dr->push_data((uint8_t)payload[0]);
+    dr->push_data((uint8_t)payload[1]);
+    s11_ide64_start(testname, dr, true, 1);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
+    REQUIRE(channel == 1);
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0x61);
+    for (int i = 2; i < 300; i++) {
+        REQUIRE(dr->push_data((uint8_t)payload[i]) == IEC_OK);
+    }
+    close_file(dr, 1);
+    get_status(dr);
+    expect_status_ok(testname, "close SAVED");
+    open_file(dr, 2, "SAVED,P,R");
+    get_status(dr);
+    expect_status_ok(testname, "open SAVED to read");
+    got = read_file(dr, 2, reply, sizeof(reply));
+    printf("%s: the speeder SAVE wrote %d bytes\n", testname, got);
+    REQUIRE(got == 300);
+    REQUIRE(memcmp(reply, payload, 300) == 0);
+    close_file(dr, 2);
+
+    // A SAVE to a name that exists: IDEDOS ignores the 63 of its OPEN and starts the
+    // speeder anyway. The drive refuses its first byte, so IDEDOS stops with FILE DATA ERROR,
+    // and the M-R, the "#" and the M-E leave the 63 for the host to read. The file is as
+    // it was.
+    open_file(dr, 1, "SAVED,P,W");
+    get_status(dr);
+    expect_status_prefix(testname, "open SAVED again", "63,");
+    open_file(dr, 1, "SAVED,P,W");
+    s11_ide64_start(testname, dr, true, 1, 0x31, "63,FILE EXISTS,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_REFUSE);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+    close_file(dr, 1);
+    open_file(dr, 2, "SAVED,P,R");
+    got = read_file(dr, 2, reply, sizeof(reply));
+    REQUIRE(got == 300);
+    REQUIRE(memcmp(reply, payload, 300) == 0);
+    close_file(dr, 2);
+
+    // The channel the drive code names is the one taken, and without one, 0 for a LOAD
+    // and 1 for a SAVE. Reopening the "#" buffer that IDEDOS never closes is fine. A SAVE
+    // starts only on a file open for writing, which channel 1 has here.
+    open_file(dr, 1, "CHANNELS,P,W");
+    get_status(dr);
+    expect_status_ok(testname, "open CHANNELS");
+    s11_ide64_start(testname, dr, false, 3);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
+    REQUIRE(channel == 3);
+    s11_ide64_start(testname, dr, true, -1);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
+    REQUIRE(channel == 1);
+    s11_ide64_start(testname, dr, false, -1);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
+    REQUIRE(channel == 0);
+    // The end of a LOAD's code that a shorter SAVE's code leaves in the buffer is not read.
+    s11_ide64_start(testname, dr, false, 5, 0xC0);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_LOAD);
+    REQUIRE(channel == 5);
+    s11_ide64_start(testname, dr, true, -1);
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_SAVE);
+    REQUIRE(channel == 1);
+    close_file(dr, 1);
+
+    // A drive reset forgets a start that did not happen.
+    s11_ide64_start(testname, dr, false, 0);
+    dr->reset();
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+    s11_partition(fm, dr, "si116");
+
+    cfg->set_value(0x57, 0);
+    dr->effectuate_settings();
+    expect_command_data_response(testname, dr, me, len, "98,UNKNOWN DRIVE CODE,00,00\r");
+    REQUIRE(dr->take_fast_transfer(channel) == IEC_FAST_NONE);
+}
+
 // SI-021: a command, and the name of a file opened on a data channel, can be longer
 // than 64 bytes. C64 OS paths reach 232 characters.
 static void s11_si021_long_names(FileManager *fm, IecDrive *dr)
@@ -5327,6 +5546,108 @@ static void s11_load_partitions_replaces(FileManager *fm, IecDrive *dr)
     REQUIRE(vfs->CountPartitions() == before);
 }
 
+// A file that ends early, or can't be read.
+class FaultyFile : public File
+{
+    const char *text;
+    uint32_t available;
+    FRESULT result;
+public:
+    FaultyFile(const char *text, uint32_t available, FRESULT result)
+        : File(NULL), text(text), available(available), result(result) { }
+    uint32_t get_size(void) { return strlen(text); }
+    FRESULT read(void *buffer, uint32_t len, uint32_t *transferred)
+    {
+        memcpy(buffer, text, available);
+        *transferred = available;
+        return result;
+    }
+};
+
+static bool file_contains(FileManager *fm, const char *name, const char *contents)
+{
+    char text[1024] = { 0 };
+    uint32_t transferred = 0;
+    return (fm->load_file("/Temp", name, (uint8_t *)text, sizeof(text) - 1, &transferred) == FR_OK) &&
+           (strstr(text, contents) != NULL);
+}
+
+// The partition file is read back as it was saved, quotes in a name included. A file with a
+// mistake in it is not read, and saving over it keeps it, and any file kept before.
+static void s11_partition_file_contents(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-PartitionFileContents";
+    IecFileSystem *vfs = dr->get_file_system();
+    const char *quoted = "A\"B\\nC";
+    char broken[2][128];
+    int before = vfs->CountPartitions();
+    int number = vfs->GetUnusedPartition();
+    REQUIRE(vfs->SavePartitions("/Temp", "EARLIER.IPR") == FR_OK);
+
+    dr->add_partition(number, "/Temp", quoted);
+    REQUIRE(vfs->SavePartitions("/Temp", "QUOTED.IPR") == FR_OK);
+    vfs->GetPartition(number)->SetName("CHANGED");
+    dr->load_partitions("/Temp", "QUOTED.IPR");
+    printf("%s: the name read back is '%s'\n", testname, vfs->GetPartition(number)->GetName());
+    REQUIRE(strcmp(vfs->GetPartition(number)->GetName(), quoted) == 0);
+    vfs->RemovePartition(number);
+
+    // Two broken files in a row. Saving a third time finds a good one, and keeps nothing.
+    for (int i = 0; i < 3; i++) {
+        if (i < 2) {
+            sprintf(broken[i], "{ \"version\": 2, \"partitions\": [ { \"number\": 4, \"path\": \"/Temp/\", "
+                               "\"name\": \"BROKEN%d\" }, ] }", i);
+            fm->delete_file("/Temp/BROKEN.IPR");
+            save_fixture_file(fm, "/Temp", "BROKEN.IPR", broken[i]);
+            dr->load_partitions("/Temp", "BROKEN.IPR");
+            REQUIRE(vfs->CountPartitions() == before);
+        }
+        REQUIRE(vfs->SavePartitions("/Temp", "BROKEN.IPR") == FR_OK);
+    }
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad", broken[0]));
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad2", broken[1]));
+    REQUIRE(!file_contains(fm, "BROKEN.IPR.bad3", ""));
+
+    // With every name taken, the file is left as it is.
+    for (char n = '3'; n <= '9'; n++) {
+        char name[24];
+        sprintf(name, "BROKEN.IPR.bad%c", n);
+        save_fixture_file(fm, "/Temp", name, "kept");
+    }
+    fm->delete_file("/Temp/BROKEN.IPR");
+    save_fixture_file(fm, "/Temp", "BROKEN.IPR", broken[0]);
+    REQUIRE(vfs->SavePartitions("/Temp", "BROKEN.IPR") == FR_EXIST);
+    REQUIRE(file_contains(fm, "BROKEN.IPR", broken[0]));
+    REQUIRE(file_contains(fm, "BROKEN.IPR.bad", broken[0]));
+
+    // Older firmware wrote the name as it was, and took a comma too many.
+    save_fixture_file(fm, "/Temp", "OLDER.IPR",
+        "{ \"version\" : 1, \"partitions\" : [ { \"number\" : 1, \"path\" : \"/Temp/\", \"name\" : \"A\\nB\" }, ] }");
+    for (int i = 0; i < 2; i++) { // the second time, as the new firmware saved it
+        dr->load_partitions("/Temp", "OLDER.IPR");
+        printf("%s: the name in the older file is '%s'\n", testname, vfs->GetPartition(1)->GetName());
+        REQUIRE(vfs->CountPartitions() == 1);
+        REQUIRE(strcmp(vfs->GetPartition(1)->GetName(), "A\\nB") == 0);
+        REQUIRE(vfs->SavePartitions("/Temp", "OLDER.IPR") == FR_OK);
+        vfs->GetPartition(1)->SetName("CHANGED");
+    }
+    REQUIRE(file_contains(fm, "OLDER.IPR", "\"version\" : 2"));
+    REQUIRE(file_contains(fm, "OLDER.IPR", "\"A\\\\nB\""));
+    REQUIRE(!file_contains(fm, "OLDER.IPR.bad", ""));
+
+    // The start of a file may be a valid object, but it is not what the file holds.
+    const char *longer = "{ \"a\" : 1 }  { \"b\" : 2 }";
+    JSON_Object *root = NULL;
+    FaultyFile shortened(longer, 11, FR_OK), failing(longer, strlen(longer), FR_DISK_ERR);
+    REQUIRE(read_json_file(&shortened, 100, &root) == FR_DISK_ERR);
+    REQUIRE(root == NULL);
+    REQUIRE(read_json_file(&failing, 100, &root) == FR_DISK_ERR);
+    REQUIRE(root == NULL);
+
+    dr->load_partitions("/Temp", "EARLIER.IPR");
+    REQUIRE(vfs->CountPartitions() == before);
+}
+
 // SI-107: "IEC Drive" puts the drive on the bus and gives a UCI KERNAL its number at $DF1B
 // when Enabled, keeps only the UCI side when UCI Only, and turns off both when Disabled, where
 // the KERNAL is given 31, no device a program opens.
@@ -7107,7 +7428,9 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI100a-MemoryWriteDeviceNumber", s11_si100a_memory_write_device_number },
     { "Suite11-SI105-MemoryCommands",    s11_si105_memory_commands },
     { "Suite11-SI107-SettingModes",      s11_si107_setting_modes },
+    { "Suite11-SI116-IDE64Mode",         s11_si116_ide64_mode },
     { "Suite11-LoadPartitionsReplaces",  s11_load_partitions_replaces },
+    { "Suite11-PartitionFileContents",   s11_partition_file_contents },
     { "Suite11-SI021-LongNames",         s11_si021_long_names },
     { "Suite11-SI022-TooLong",           s11_si022_too_long },
     { "Suite11-SI016-SecondTerminator",  s11_si016_second_terminator },
@@ -7237,7 +7560,7 @@ int main(int argc, const char **argv)
     UserInterface *ui = new UserInterface("Test Drive");
 
     init_ram_disk();
-    init_flash_disk();
+    ConfigManager :: getConfigManager(); // sets up the flash disk
     init_fat_file();
 
     IecDrive *dr = new IecDrive();

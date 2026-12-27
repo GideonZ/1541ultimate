@@ -128,6 +128,8 @@ static const char *itype[]      = { "Freeze", "Overlay on HDMI" };
 static const char *cfg_save[]   = { "No", "Ask", "Yes" };
 static const char *navstyles[] = { "Quick Search", "WASD Cursors" };
 static const char *filename_views[] = { "Stored names", "PETSCII names" };
+// The order is LINE_DRAWING_VT100, _UTF8, _ASCII, _CP437 in screen.h.
+static const char *line_drawings[] = { "VT100", "UTF-8", "ASCII", "CP437 (Win telnet)" };
 
 struct t_cfg_definition user_if_config[] = {
 #if U64
@@ -144,6 +146,7 @@ struct t_cfg_definition user_if_config[] = {
     { CFG_USERIF_ULTICOPY_NAME, CFG_TYPE_ENUM, "Ulticopy Uses disk name", "%s", en_dis, 0, 1, 1 },
     { CFG_USERIF_FILENAME_OVERFLOW_SQUEEZE, CFG_TYPE_ENUM, "Filename overflow squeeze", "%s", filename_overflow_squeeze, 0, 3, 0 },
     { CFG_USERIF_CBM_NAMES, CFG_TYPE_ENUM, "Filename view", "%s", filename_views, 0, 1, 0 },
+    { CFG_USERIF_LINE_DRAWING, CFG_TYPE_ENUM, "Telnet Line Drawing", "%s", line_drawings, 0, 3, 0 },
     { 0xFE, CFG_TYPE_SEP, "", "", NULL, 0, 0, 0 },
     { 0xFE, CFG_TYPE_SEP, "Temp Folder", "", NULL, 0, 0, 0 },
     { CFG_USERIF_TEMP_AUTO_CLEANUP, CFG_TYPE_ENUM, "Temp Auto Cleanup", "%s", en_dis, 0, 1, 1 },
@@ -161,6 +164,8 @@ UserInterface :: UserInterface(const char *title, bool use_logo) : title(title)
     screen = NULL;
     status_box = NULL;
     doBreak = false;
+    ownerTask = NULL;
+    releaseState = 0;
     available = false;
     remote = false;
     color_sel_bg = 0;
@@ -177,6 +182,9 @@ UserInterface :: ~UserInterface()
 {
 	printf("Destructing user interface..\n");
     set_available(false);
+    // Not a C64 client, and not inside run_once(), when it is deleted: only menus on
+    // a stream (Telnet, socket_gui.cc) are, and they use run_remote(), which never
+    // takes ownerTask. Nothing to clear.
     get_user_interfaces()->remove(this);
     do {
         if (ui_objects[focus]) {
@@ -245,6 +253,10 @@ void UserInterface :: effectuate_settings(void)
     filename_overflow_squeeze = cfg->get_value(CFG_USERIF_FILENAME_OVERFLOW_SQUEEZE);
     cbm_names   = cfg->get_value(CFG_USERIF_CBM_NAMES) == 1;
     navmode      = cfg->get_value(CFG_USERIF_NAVIGATION);
+    if (screen) {
+        // This can be another task than the one drawing: run_remote() applies it.
+        screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
+    }
 
 #ifndef NO_FILE_ACCESS
     FileManager *fm = FileManager::getFileManager();
@@ -265,6 +277,9 @@ void UserInterface :: init(GenericHost *h)
     host = h;
     keyboard = h->getKeyboard();
 	screen = h->getScreen();
+    // Only a Telnet screen draws lines with a character set; the C64's ignores it.
+    screen->set_line_drawing(cfg->get_value(CFG_USERIF_LINE_DRAWING));
+    screen->apply_line_drawing();
     initialized = true;
     if (host->is_permanent()) {
     	appear();
@@ -288,6 +303,7 @@ void UserInterface :: run_remote(void)
     appear();
     set_available(true);
     while(host->exists()) {
+        screen->apply_line_drawing(); // a changed setting, before anything is redrawn
         if (pollFocussed() == MENU_EXIT) {
             set_available(false);
             break;
@@ -333,6 +349,9 @@ void UserInterface :: run_once(void)
         return;
     }
 
+    // Set before take_ownership(): from then on another task may see the client.
+    releaseState = 0;
+    ownerTask = (void *)xTaskGetCurrentTaskHandle();
     host->take_ownership(this);
     // Whatever is on the keyboard or joystick port as the menu opens was not
     // meant for the menu; a single stale sample there moved the cursor (#935).
@@ -345,6 +364,10 @@ void UserInterface :: run_once(void)
 
     set_available(true);
     while(!doBreak) {
+        service_release_request();
+        if (doBreak) {
+            break;
+        }
         host->checkButton();
         if (!host->exists()) {
             break;
@@ -359,6 +382,10 @@ void UserInterface :: run_once(void)
             int ret = pollFocussed();
             if (ret != 0)
                 printf("Poll Focussed returned %d. DoBreak = %d.\n", ret, doBreak);
+            service_release_request();
+            if (doBreak) {
+                break; // served in this pass: do not tear down a second time below
+            }
             switch(ret) {
             case MENU_NOP:
                 break;
@@ -379,6 +406,9 @@ void UserInterface :: run_once(void)
     }
     set_available(false);
     doBreak = false;
+    // Nobody will service a request from here on; let a waiting caller go.
+    ownerTask = NULL;
+    releaseState = 0;
 #endif
 }
 
@@ -536,12 +566,79 @@ void UserInterface :: appear(void)
 	}
 }
 
-void UserInterface :: release_host(void)
+// Runs in the task that owns the menu, between its draws.
+void UserInterface :: service_release_request(void)
 {
+    bool serve = false;
+    portENTER_CRITICAL();
+    if (releaseState == 1) {
+        releaseState = 2;
+        serve = true;
+    }
+    portEXIT_CRITICAL();
+    if (!serve) {
+        return;
+    }
     for(int i=focus;i>=0;i--) {  // tear down
         ui_objects[i]->deinit();
     }
     doBreak = true;
+    releaseState = 0;
+}
+
+bool UserInterface :: release_host(void)
+{
+    // A task other than the menu's own (REST, UCI) must not delete the windows
+    // the menu task is drawing on. Ask it to do that, and wait a bounded time.
+    // False if it did not: the menu is then still up, and the caller must not
+    // go on as if the host were free. The menu task serves the request between
+    // polls of its menu. Of the nested loops only the read-only text viewer
+    // (help, logs) closes on it. Known limit: a REST reset is refused while a
+    // question or input dialog (popup, choice, string box, form, hex editor,
+    // monitor) is open on the menu, because ending those loops would hand their
+    // callers a result they read as an answer. Work in the menu task that does
+    // not poll (a command's file I/O) also delays the service. The caller then
+    // fails after the wait and nothing is changed.
+    if (ownerTask && ownerTask != (void *)xTaskGetCurrentTaskHandle()) {
+        bool queued = false;
+        portENTER_CRITICAL();
+        if (ownerTask && releaseState == 0) {
+            releaseState = 1;
+            queued = true;
+        }
+        portEXIT_CRITICAL();
+        if (!queued) {
+            // Another request is pending, or the menu closed meanwhile.
+            return ownerTask == NULL;
+        }
+        const TickType_t start = xTaskGetTickCount();
+        const TickType_t limit = 2000 / portTICK_PERIOD_MS;
+        while (releaseState != 0 && ownerTask) {
+            if (releaseState == 1 && (xTaskGetTickCount() - start) >= limit) {
+                bool withdrawn = false;
+                portENTER_CRITICAL();
+                if (releaseState == 1) { // not taken up in the meantime
+                    releaseState = 0;
+                    withdrawn = true;
+                }
+                portEXIT_CRITICAL();
+                if (withdrawn) {
+                    printf("UI: menu task did not release the host in time\n");
+                    return false;
+                }
+            }
+            vTaskDelay(1);
+        }
+        return true; // served, or the menu was closed in the meantime
+    }
+    for(int i=focus;i>=0;i--) {  // tear down
+        ui_objects[i]->deinit();
+    }
+    doBreak = true;
+    // The windows are gone, so a caller waiting for that is done. This also lets it
+    // go when this task goes on to wait for a lock that caller holds.
+    releaseState = 0;
+    return true;
 }
 
 bool UserInterface :: is_available(void)
@@ -570,6 +667,21 @@ static bool active_screen_read_safe(UserInterface *ui)
     }
 #endif
     return true;
+}
+
+bool UserInterface :: is_live(UserInterface *ui)
+{
+    bool found = false;
+    IndexedList<UserInterface *> *interfaces = get_user_interfaces();
+    portENTER_CRITICAL();
+    for (int i = 0; i < interfaces->get_elements(); i++) {
+        if ((*interfaces)[i] == ui) {
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL();
+    return found;
 }
 
 bool UserInterface :: copy_active_screen_matrix(uint8_t *dest, int dest_len)
@@ -811,15 +923,24 @@ void UserInterface :: hide_progress(void)
     status_box = NULL;
 }
 
-void UserInterface :: run_editor(Editor *editor)
+void UserInterface :: run_editor(Editor *editor, bool abortable)
 {
     editor->init(screen, keyboard);
     int ret = 0;
     discardPendingMenuButton();
     while(!ret && host->exists()) {
         ret = editor->poll(0);
-        if (!ret && pollMenuButtonPush()) {
-            break;
+        if (!ret) {
+            // A read-only viewer decides nothing and takes no input that anyone
+            // acts on, so it can simply close when another task asks for the
+            // teardown. Dialogs that ask or take input are not ended this way.
+            const int state = releaseState;
+            if (abortable && state == 1) {
+                break;
+            }
+            if (pollMenuButtonPush()) {
+                break;
+            }
         }
     }
     editor->deinit();
@@ -828,7 +949,7 @@ void UserInterface :: run_editor(Editor *editor)
 
 void UserInterface :: run_editor(const char *text_buf, int max_len)
 {
-    run_editor(new Editor(this, text_buf, max_len));
+    run_editor(new Editor(this, text_buf, max_len), true); // read-only text
 }
 
 void UserInterface :: run_hex_editor(const char *text_buf, int max_len)
