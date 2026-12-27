@@ -29,6 +29,10 @@ typedef struct {
 #define ID_READBACK  *((volatile uint32_t *)(DDR2_BASE + 0))
 #define DQS_READBACK *((volatile uint32_t *)(DDR2_BASE + 4))
 
+// The memory bus decodes 26 address bits, so memory is mirrored at 64 MB,
+// above the range that the CPU caches. Reads there always reach the DDR.
+#define UNCACHED_MIRROR 0x04000000
+
 #define CTRL_CLOCK_ENABLE    1
 #define CTRL_ODT_ENABLE      2
 #define CTRL_REFRESH_ENABLE  4
@@ -162,7 +166,7 @@ static void calibrateDQS(void)
     int bs, rd, dly;
     uint32_t dqs[DELAY_TAPS];
     uint8_t *dqsb = (uint8_t *)dqs;
-    volatile uint32_t *mem = (volatile uint32_t *)0x00000100;
+    volatile uint32_t *mem = (volatile uint32_t *)(UNCACHED_MIRROR + 0x100);
     volatile uint32_t memval;
 
     mem[0] = 0x12345678;

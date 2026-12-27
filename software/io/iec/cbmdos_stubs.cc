@@ -66,6 +66,11 @@ public:
     int do_rename_partition(const char *newname, const char *oldname);
     int do_toggle_attributes(filename_t& name, uint8_t bits);
     int do_set_attributes(filename_t names[], int n, uint8_t attrib, uint8_t mask);
+    bool ide64 = false; // the setting "IDE64 Mode"
+    bool ide64_mode(void) { return ide64; }
+    int do_ide64_speeder(bool save, int code_channel);
+    bool status_kept = false; // set by keep_status(), cleared by the test
+    void keep_status(void) { status_kept = true; }
 };
 
 
@@ -179,6 +184,12 @@ int IecCommandExecuterStubs::do_scratch(filename_t filenames[], int n)
         printf("  %d. ", i);
         print_file(filenames[i]);
     }
+    return 0;
+}
+
+int IecCommandExecuterStubs::do_ide64_speeder(bool save, int code_channel)
+{
+    record_stub_call("ide64 speeder", save ? 1 : 0, code_channel);
     return 0;
 }
 

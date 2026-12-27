@@ -284,9 +284,8 @@ int FTPClient::type_binary()
     return (code == 200) ? 0 : -1;
 }
 
-int FTPClient::list(const char *path, char *buf, int bufsize, int *bytes_read)
+int FTPClient::list(const char *path, FTPListLine callback, void *context)
 {
-    *bytes_read = 0;
     char old_dir[256];
     bool restore_dir = (pwd(old_dir, sizeof(old_dir)) == 0);
 
@@ -321,14 +320,37 @@ int FTPClient::list(const char *path, char *buf, int bufsize, int *bytes_read)
     // slow to close the data connection after sending the listing.
     set_socket_recv_timeout(data_fd, 3);
 
-    // Read directory listing from data connection
-    int total = 0;
+    char *buf = new char[FTP_LIST_BUFFER];
+
+    // Pass the listing on line by line as it arrives, so its length doesn't matter
+    int used = 0;
     int idle_rounds = 0;
-    while (total < bufsize - 1) {
-        int n = recv(data_fd, buf + total, bufsize - 1 - total, 0);
+    bool skipping = false; // in the rest of a line that was too long for the buffer
+    while (true) {
+        int n = recv(data_fd, buf + used, FTP_LIST_BUFFER - 1 - used, 0);
         if (n > 0) {
-            total += n;
             idle_rounds = 0;
+            used += n;
+            buf[used] = '\0';
+            char *line = buf;
+            char *next;
+            while ((next = (char *)memchr(line, '\n', buf + used - line)) != NULL) {
+                *next = '\0';
+                if (!skipping) {
+                    callback(line, context);
+                }
+                skipping = false;
+                line = next + 1;
+            }
+            used -= line - buf;
+            memmove(buf, line, used + 1);
+            if (used == FTP_LIST_BUFFER - 1) {
+                if (!skipping) {
+                    callback(buf, context);
+                }
+                skipping = true;
+                used = 0;
+            }
         } else if (n == 0) {
             break;  // server closed connection — transfer complete
         } else {
@@ -341,8 +363,10 @@ int FTPClient::list(const char *path, char *buf, int bufsize, int *bytes_read)
             // First timeout: try once more in case data is still arriving
         }
     }
-    buf[total] = '\0';
-    *bytes_read = total;
+    if (used > 0 && !skipping) {
+        callback(buf, context); // the last line came without a line feed
+    }
+    delete[] buf;
 
     lwip_close(data_fd);
 

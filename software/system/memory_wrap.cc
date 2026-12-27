@@ -1,4 +1,5 @@
 #include "FreeRTOS.h"
+#include "heap_track.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,7 +9,7 @@
 static const size_t malloc_header_size =
     (sizeof(size_t) + portBYTE_ALIGNMENT - 1) & ~portBYTE_ALIGNMENT_MASK;
 
-static void *malloc_allocate(size_t size)
+static void *malloc_allocate(size_t size, void *caller)
 {
     if (!size || size > (size_t)-1 - malloc_header_size)
         return NULL;
@@ -18,21 +19,24 @@ static void *malloc_allocate(size_t size)
         return NULL;
 
     *((size_t *)mem) = size;
+    heap_track_record(mem, size + malloc_header_size, caller);
     return mem + malloc_header_size;
 }
 
 static void malloc_release(void *ptr)
 {
-    if (ptr)
-        vPortFree((uint8_t *)ptr - malloc_header_size);
+    if (ptr) {
+        void *mem = (uint8_t *)ptr - malloc_header_size;
+        heap_track_forget(mem);
+        vPortFree(mem);
+    }
 }
 
-void * get_mem(size_t size) 
+void * get_mem(size_t size)
 {
     //printf("New operator for size = %d, returned: \n", size);
     void *ret;
 	ret = pvPortMalloc(size ? size : 1);
-
 	if (!ret) {
         printf("** PANIC **: Error allocating %p..\n", __builtin_return_address(0));
         while(1)
@@ -43,21 +47,27 @@ void * get_mem(size_t size)
 
 void * operator new(size_t size)
 {
-    return get_mem(size);
+    void *ret = get_mem(size);
+    heap_track_record(ret, size ? size : 1, __builtin_return_address(0));
+    return ret;
 }
 
 void operator delete(void *p)
 {
+    heap_track_forget(p);
 	vPortFree(p);
 }
 
 void * operator new[](size_t size)
 {
-    return get_mem(size);
+    void *ret = get_mem(size);
+    heap_track_record(ret, size ? size : 1, __builtin_return_address(0));
+    return ret;
 }
 
 void operator delete[](void *p)
 {
+    heap_track_forget(p);
 	vPortFree(p);
 }
 
@@ -74,13 +84,13 @@ extern "C" void  __cxa_atexit()
 extern "C" {
     // Standard version
     void* __wrap_malloc(size_t size) {
-        return malloc_allocate(size);
+        return malloc_allocate(size, __builtin_return_address(0));
     }
 
     // Newlib reentrant version
     void* __wrap__malloc_r(struct _reent *r, size_t size) {
         (void)r; // We ignore Newlib's reentrancy struct because FreeRTOS handles it
-        return malloc_allocate(size);
+        return malloc_allocate(size, __builtin_return_address(0));
     }
 
     // Do the same for free / _free_r
@@ -97,7 +107,7 @@ extern "C" {
         if (nmemb && size > (size_t)-1 / nmemb)
             return NULL;
         size_t actual = nmemb * size;
-        void *mem = malloc_allocate(actual);
+        void *mem = malloc_allocate(actual, __builtin_return_address(0));
         if (mem) {
             memset(mem, 0, actual);
         }
@@ -109,7 +119,7 @@ extern "C" {
         if (nmemb && size > (size_t)-1 / nmemb)
             return NULL;
         size_t actual = nmemb * size;
-        void *mem = malloc_allocate(actual);
+        void *mem = malloc_allocate(actual, __builtin_return_address(0));
         if (mem) {
             memset(mem, 0, actual);
         }
@@ -117,12 +127,12 @@ extern "C" {
     }
 
     // And for realloc...
-    void *__wrap_realloc(void *ptr, size_t size)
+    static void *realloc_allocate(void *ptr, size_t size, void *caller)
     {
         // FreeRTOS doesn't have a native realloc,
         // so we manually handle the logic to stay safe.
         if (ptr == NULL)
-            return malloc_allocate(size);
+            return malloc_allocate(size, caller);
 
         if (size == 0) {
             malloc_release(ptr);
@@ -131,7 +141,7 @@ extern "C" {
 
         size_t old_size = *((size_t *)((uint8_t *)ptr - malloc_header_size));
 
-        void *nw = malloc_allocate(size);
+        void *nw = malloc_allocate(size, caller);
         if (!nw)
             return NULL;
 
@@ -140,9 +150,14 @@ extern "C" {
         return nw;
     }
 
+    void *__wrap_realloc(void *ptr, size_t size)
+    {
+        return realloc_allocate(ptr, size, __builtin_return_address(0));
+    }
+
     void *__wrap__realloc_r(struct _reent *r, void* ptr, size_t size)
     {
         (void)r;
-        return __wrap_realloc(ptr, size);
+        return realloc_allocate(ptr, size, __builtin_return_address(0));
     }
 }

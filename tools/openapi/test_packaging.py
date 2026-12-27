@@ -21,7 +21,7 @@ import schemas
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 APPLICATION_DIR = REPO_ROOT / "software" / "application"
 
-_SRCS_YAML = re.compile(r"^\s*SRCS_YAML\s*[:+]?=\s*(\S+)\s*$", re.M)
+_SRCS_YAML = re.compile(r"^\s*SRCS_YAML\s*[:+]?=\s*(.*)$", re.M)
 _SRCS_HTML = re.compile(r"^\s*SRCS_HTML\s*[:+]?=\s*(.*)$", re.M)
 _PRJ = re.compile(r"^\s*PRJ\s*[:+]?=\s*(\S+)\s*$", re.M)
 _APPLICATION = re.compile(r"application/([A-Za-z0-9_]+)")
@@ -39,12 +39,12 @@ def _expanded(makefile):
 
 
 def _targets_embedding_a_document():
-    """{target makefile: document file name} for every target that embeds one."""
+    """{target makefile: document file names} for every target that embeds any."""
     out = {}
     for makefile in sorted(REPO_ROOT.glob("target/**/Makefile")):
         found = _SRCS_YAML.search(makefile.read_text())
-        if found:
-            out[makefile.relative_to(REPO_ROOT)] = found.group(1)
+        if found and found.group(1).split():
+            out[makefile.relative_to(REPO_ROOT)] = found.group(1).split()
     return out
 
 
@@ -73,8 +73,9 @@ class EmbeddedDocumentTest(unittest.TestCase):
 
     def test_every_embedded_document_is_one_the_generator_writes(self):
         written = {generate.output_path(profile).name for profile in schemas.PROFILES}
-        for target, document in self.targets.items():
-            self.assertIn(document, written, "%s embeds %s" % (target, document))
+        for target, documents in self.targets.items():
+            for document in documents:
+                self.assertIn(document, written, "%s embeds %s" % (target, document))
 
     def test_every_target_that_embeds_a_document_compiles_a_source_that_uses_it(self):
         for target in self.targets:
@@ -82,15 +83,15 @@ class EmbeddedDocumentTest(unittest.TestCase):
             self.assertTrue(using, "%s embeds a document no source it compiles refers to" % target)
 
     def test_the_embedded_document_is_the_one_the_source_asks_for(self):
-        """The makefile picks the file, the source picks the symbol, and a symbol
-        only resolves to the file the makefile embedded."""
-        for target, document in self.targets.items():
+        """The makefile picks the files, the source picks the symbols, and a symbol
+        only resolves to a file the makefile embedded."""
+        for target, documents in self.targets.items():
             for source in _sources_of(target):
                 for profile in _documents_referenced(source):
-                    self.assertEqual(
-                        generate.output_path(profile).name, document,
+                    self.assertIn(
+                        generate.output_path(profile).name, documents,
                         "%s embeds %s but %s refers to the %s document"
-                        % (target, document, source.relative_to(REPO_ROOT), profile),
+                        % (target, " ".join(documents), source.relative_to(REPO_ROOT), profile),
                     )
 
     def test_every_target_that_embeds_a_document_also_ships_the_explorer(self):

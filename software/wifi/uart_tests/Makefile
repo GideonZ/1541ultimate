@@ -25,11 +25,11 @@ HOSTTEST := $(PATH_SW)/io/usb/tests
 CASES    := isr_test.cpp $(wildcard isr_*_test.cpp)
 COMMON   := -g -O0 -Wall -Wno-unused-parameter -D_FORTIFY_SOURCE=0
 CFLAGS   := -std=gnu11 $(COMMON) -Wno-unused-variable -Wno-unused-function
-CXXFLAGS := -std=c++14 $(COMMON) -I$(HOSTTEST) -I.
+CXXFLAGS := -std=c++14 $(COMMON) -I$(HOSTTEST) -I. -Istub
 CMDBUF_SRC := $(PATH_SW)/io/uart/cmd_buffer.c
 
 # The functions of my_uart.c the cases run (a function a tree does not have is left out)
-ISR_FUNCS := my_uart_tx_fill my_uart_intr_handler my_uart_transmit_packet my_uart_get_buffer my_uart_free_buffer
+ISR_FUNCS := my_uart_rx_drain my_uart_tx_fill my_uart_intr_handler my_uart_transmit_packet my_uart_get_buffer my_uart_free_buffer
 ISR_RED_FIXES :=
 # LEGACY_ISR_<fix> := sed expressions that turn a module's handler into a model of it before the fix
 -include $(wildcard isr_*.mk) # the red models of a fix are in its own file, isr_<fix>.mk

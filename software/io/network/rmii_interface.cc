@@ -13,9 +13,13 @@
 
 #define SANITY_CHECK 0
 #define ENABLE_PCAP  0
-#define NUM_BUFFERS  32
+// A received frame holds a 1536-byte buffer until read; the FPGA drops frames silently
+// when none is free.
+#define NUM_BUFFERS  64
 
 #include "eth_tx_frame.h"
+
+static_assert(NUM_BUFFERS <= PBUF_FIFO_SIZE - 1, "more RX buffers than custom pbufs");
 
 static uint8_t freemap[NUM_BUFFERS];
 static int freecnt;
