@@ -26,13 +26,15 @@ architecture tb of generic_mixer_tb is
     signal steady      : t_audio_array(0 to 7);
     signal steady_L    : std_logic_vector(23 downto 0);
     signal steady_R    : std_logic_vector(23 downto 0);
+    signal steady_L_d  : std_logic_vector(23 downto 0);
+    signal steady_R_d  : std_logic_vector(23 downto 0);
     signal out_L       : std_logic_vector(23 downto 0);
     signal out_R       : std_logic_vector(23 downto 0);                
     type t_byte_array is array(natural range <>) of std_logic_vector(7 downto 0);
     type t_numeric_array is array(natural range <>) of integer;
 
-    constant c_inputs : t_numeric_array(0 to 7) := (-5, 6, -7, 8, -9, 131071, -131072, 12);
-    constant c_gains : t_byte_array(0 to 15) := ( X"80", X"00",
+    constant c_inputs : t_numeric_array(0 to 7) := (-50, 6, -7, 8, -9, 131071, -131072, 12);
+    constant c_gains : t_byte_array(0 to 15) := ( X"80", X"80",
                                                   X"00", X"80",
                                                   X"80", X"00",
                                                   X"00", X"80",
@@ -138,6 +140,17 @@ begin
         out_L         => steady_L,
         out_R         => steady_R
     );
+
+    -- The option delays the scan by exactly one clock
+    process(clock)
+    begin
+        if rising_edge(clock) then
+            steady_L_d <= steady_L;
+            steady_R_d <= steady_R;
+            assert reset = '1' or (out_L = steady_L_d and out_R = steady_R_d)
+                report "the option does not delay the output by one clock" severity failure;
+        end if;
+    end process;
 
     i_bfm: entity work.io_bus_bfm
     generic map (
