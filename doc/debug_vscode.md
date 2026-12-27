@@ -14,7 +14,7 @@ the FTDI adapter files and `load_fpga.py`.
 ## Rules for an AI agent
 
 * Ask the user to do everything physical: wiring, power, buttons. Ask which board it is
-  (50T, 100T or Cyclone V) and which adapter; do not guess.
+  (50T, 100T, Cyclone V or Ultimate II+L) and which adapter; do not guess.
 * Do not write to flash: no `update.*` files, no flash commands of OpenOCD or other tools.
   Everything in this guide only changes the FPGA and DRAM. A power cycle restores the machine.
 * `sudo` and installing software need the user's permission.
@@ -28,6 +28,7 @@ the FTDI adapter files and `load_fpga.py`.
 | Ultimate 64-II / C64 Ultimate | Artix-7 50T  | `0x0362c093` | `external/u64e2_50t.bit`  | `u64ii.cfg` |
 | Ultimate 64-II / C64 Ultimate | Artix-7 100T | `0x03631093` | `external/u64e2_100t.bit` | `u64ii.cfg` |
 | Ultimate 64 / Elite | Cyclone V 5CEBA4 | `0x02b050dd` | `external/u64_riscv.sof` | `u64.cfg` |
+| Ultimate II+L | ECP5 25F | `0x41111043` | `external/u2pl_debug_*.bit`, only from the zip | `u2pl.cfg` |
 
 The debug port must be in the bitstream. Images from before 26 December 2026 do not have it, such
 as the first `external/u64e2_100t.bit` on this branch. New images are handed out in a zip file until
@@ -47,7 +48,7 @@ The adapter must use 3.3 V signals. Do not connect its power pins to the board.
 | ADBUS3 | TMS | 5    |
 | GND    | GND | 2, 10 |
 
-Photos are in `recovery/u64ii/README.md`. For the Cyclone V board, take the pins from its schematic.
+Photos are in `recovery/u64ii/README.md`. For the Cyclone V board, and for the Ultimate II+L, take the pins from the schematic.
 A ready-made cable may need extra pins to enable its buffers. Then use its own file from
 `interface/ftdi/` of OpenOCD, with `adapter speed 3000`.
 
@@ -73,7 +74,7 @@ A ready-made cable may need extra pins to enable its buffers. Then use its own f
 
     make -C tools && make -C target/libs/riscv/lwip && make -C target/u64ii/riscv/ultimate
 
-For the Cyclone V, use `target/u64/riscv/ultimate`. Build on the machine where you debug, so that
+For the Cyclone V, use `target/u64/riscv/ultimate`; for the Ultimate II+L, `target/u2plus_L/riscv/ultimate`. Build on the machine where you debug, so that
 the paths of the source files in the ELF are right.
 
 **Check:** `target/u64ii/riscv/ultimate/result/ultimate.elf` exists, and is about 12 MB.
@@ -94,9 +95,17 @@ OpenOCD:
     openocd -f tools/openocd/ft232h.cfg -c "jtag newtap u64 fpga -irlen 10 -expected-id 0x02b050dd" \
             -c "init; svf external/u64_riscv.svf; shutdown"
 
+For the **Ultimate II+L**, the normal image never has the debug port, because it nearly fills the
+FPGA. Load a debug image with `ecpprog` (in `tools/ecpprog`, needs `libftdi1-dev`), always with
+`-S`: without it, `ecpprog` writes to flash. For channel B of an FT2232H, add `-I B`.
+
+    make -C tools/ecpprog/ecpprog
+    tools/ecpprog/ecpprog/ecpprog -S external/u2pl_debug_single_drive.bit
+
 ## Step 5: Test the debug port without VSCode
 
-Use `ft2232h.cfg` for an FT2232H, and `u64.cfg` for the Cyclone V.
+Use `ft2232h.cfg` for an FT2232H, and `u64.cfg` for the Cyclone V
+or `u2pl.cfg` for the Ultimate II+L.
 
     openocd -f tools/openocd/ft232h.cfg -f tools/openocd/u64ii.cfg -c "init; halt; echo [reg pc]; resume; shutdown"
 
@@ -131,6 +140,7 @@ Choose a configuration in *Run and Debug*, and press F5. VSCode starts and stops
 | U64-II: load and debug | Faster: only loads the program. The FPGA must already have the debug port. |
 | U64-II: attach | Look at the running firmware. The ELF must be exactly the program that runs. |
 | U64 RiscV: load and debug / attach | The same for the Cyclone V, after step 4 |
+| U2+L: load and debug / attach | The same for the Ultimate II+L, after step 4 |
 
 **Check:** the program stops in `main()` in `software/portable/riscv/riscv_main.c`. Set a
 breakpoint in `ultimate_main`, and press F5: it stops there, with a call stack and variables.

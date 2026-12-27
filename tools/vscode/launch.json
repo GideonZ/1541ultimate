@@ -175,6 +175,74 @@
             ],
             "stopAtConnect": true,
             "launchCompleteCommand": "None"
+        },
+        {
+            "name": "U2+L: load and debug",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/target/u2plus_L/riscv/ultimate/result/ultimate.elf",
+            "cwd": "${workspaceFolder}/target/u2plus_L/riscv/ultimate",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:rvlite.gdb}",
+            "miDebuggerServerAddress": "localhost:3333",
+            "useExtendedRemote": true,
+            "debugServerPath": "${config:rvlite.openocd}",
+            "debugServerArgs": "-f \"${workspaceFolder}/tools/openocd/${config:rvlite.adapter}.cfg\" -f \"${workspaceFolder}/tools/openocd/u2pl.cfg\"",
+            "serverStarted": "Listening on port 3333 for gdb connections",
+            "filterStderr": true,
+            "serverLaunchTimeout": 20000,
+            "setupCommands": [
+                {
+                    "text": "set remotetimeout 60"
+                },
+                {
+                    "text": "set mem inaccessible-by-default off"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                }
+            ],
+            "postRemoteConnectCommands": [
+                {
+                    "text": "monitor rvlite_prepare"
+                },
+                {
+                    "text": "load"
+                }
+            ],
+            "stopAtEntry": true,
+            "launchCompleteCommand": "exec-continue"
+        },
+        {
+            "name": "U2+L: attach",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/target/u2plus_L/riscv/ultimate/result/ultimate.elf",
+            "cwd": "${workspaceFolder}/target/u2plus_L/riscv/ultimate",
+            "MIMode": "gdb",
+            "miDebuggerPath": "${config:rvlite.gdb}",
+            "miDebuggerServerAddress": "localhost:3333",
+            "useExtendedRemote": true,
+            "debugServerPath": "${config:rvlite.openocd}",
+            "debugServerArgs": "-f \"${workspaceFolder}/tools/openocd/${config:rvlite.adapter}.cfg\" -f \"${workspaceFolder}/tools/openocd/u2pl.cfg\"",
+            "serverStarted": "Listening on port 3333 for gdb connections",
+            "filterStderr": true,
+            "serverLaunchTimeout": 20000,
+            "setupCommands": [
+                {
+                    "text": "set remotetimeout 60"
+                },
+                {
+                    "text": "set mem inaccessible-by-default off"
+                },
+                {
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                }
+            ],
+            "stopAtConnect": true,
+            "launchCompleteCommand": "None"
         }
     ]
 }
