@@ -583,12 +583,15 @@ API_CALL(GET, machine, screenshot, NULL, ARRAY( { { "format", P_OPTIONAL } }))
     }
 
     screenshot_target_t target;
-    target.file = new StreamRamFile(4096);
+    target.file = new StreamRamFile(4096, true);
     target.raw = raw;
     target.encoded = true;
 
-    wstr_result_t result = wifiStreamer->screenshot(screenshot_frame, &target);
-    if (!target.encoded) {
+    wstr_result_t result = WSTR_ERR_NO_MEMORY;
+    if (!target.file->allocationFailed()) {
+        result = wifiStreamer->screenshot(screenshot_frame, &target);
+    }
+    if (!target.encoded || target.file->allocationFailed()) {
         result = WSTR_ERR_NO_MEMORY;
     }
     if (result == WSTR_OK) {
@@ -601,7 +604,7 @@ API_CALL(GET, machine, screenshot, NULL, ARRAY( { { "format", P_OPTIONAL } }))
         }
         return;
     }
-    delete target.file;
+    delete target.file; // before the answer, which needs memory too
     switch (result) {
     case WSTR_ERR_NO_MEMORY:
         resp->error("Out of memory");
