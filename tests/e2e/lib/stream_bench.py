@@ -187,14 +187,14 @@ class Sink:
         self.address = address          # "ip:port", as the list reports it
         self.log: list[tuple[float, bytes]] = []
         self.senders: set[str] = set()
-        self.repeated = 0               # copies that are not in the log, since the last check
+        self.repeated: list[float] = []  # arrival of copies that are not in the log, since the last check
         self.udp: sr.UdpReceiver | None = None
 
     def feed(self, data: bytes, now: float, sender: str | None = None) -> None:
         # A Wi-Fi network can deliver a packet twice, which a receiver ignores. Measured: one packet
         # in 8.2 s of each stream, on two devices, 0.02 to 0.2 ms apart and with the same bytes.
         if self.interface == WIFI and any(data == old and now - at < REPEAT_S for at, old in self.log[-4:]):
-            self.repeated += 1
+            self.repeated.append(now)
             return
         self.log.append((now, data))
         if sender:
@@ -840,10 +840,11 @@ class Rig:
             starts = [i for i, n in enumerate(numbers) if n <= LOSS_FLOOR
                       and (i == 0 or numbers[i - 1] > n or (numbers[i - 1] == n and not half[i]))]
             expect(starts, f"{NAMES[key]}: no packet 0 after the start, so the stream did not start again")
-            data = data[starts[-1]:]
+            timed = timed[starts[-1]:]
         elif fresh:
             after = self.since(mark)
-            data = [d for t, d in timed if t >= after]
+            timed = [(t, d) for t, d in timed if t >= after]
+        data = [d for _, d in timed]
         received = missing = 0
         for datagram in data:
             number = number_of(datagram)
@@ -863,7 +864,9 @@ class Rig:
         counts.received += received
         counts.missing += missing
         # Each window is judged on its own: a long run does not make room for a gap.
-        repeated, sink.repeated = sink.repeated, 0
+        # Copies from before the start that is judged do not count.
+        repeated = sum(not fresh or (bool(timed) and at >= timed[0][0]) for at in sink.repeated)
+        sink.repeated.clear()
         expect(repeated <= max(LOSS_FLOOR, MAX_LOSS * received),
                f"{NAMES[key]}: {repeated} of {received} packets came twice")
         expect(missing <= max(LOSS_FLOOR, MAX_LOSS * received),

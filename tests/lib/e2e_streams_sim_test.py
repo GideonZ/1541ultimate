@@ -216,7 +216,7 @@ def repeated_packets() -> None:
         sink = sb.Sink("", interface)
         for data, now in ((b"one", 0.0), (b"one", 0.001), (b"two", 0.002)):
             sink.feed(data, now)
-        sb.expect((len(sink.log), sink.repeated) == (kept, 3 - kept), f"{interface}: {sink.log}, {sink.repeated}")
+        sb.expect((len(sink.log), len(sink.repeated)) == (kept, 3 - kept), f"{interface}: {sink.log}, {sink.repeated}")
 
 
 def two_restarts() -> None:
