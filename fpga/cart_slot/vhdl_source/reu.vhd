@@ -28,13 +28,6 @@ port (
     
     -- system interface
     phi2_tick       : in  std_logic := '0';
-    ba              : in  std_logic := '1';
-    ba_low          : in  std_logic := '0'; -- BA at the start of the cycle
-    ba_low_end      : in  std_logic := '0'; -- and near its end
-    swap_decide     : in  std_logic := '1'; -- BA is that of the next cycle
-    dma_force       : out std_logic := '0';
-    dma_first       : out std_logic := '0'; -- the write asked for is the first byte of a copy to the C64
-    dma_last        : out std_logic := '0'; -- or its last one
     reu_dma_n       : out std_logic := '1';
     size_ctrl       : in  std_logic_vector(2 downto 0) := "001";
     enable          : in  std_logic;
@@ -99,17 +92,6 @@ architecture gideon of reu is
 
     signal verify_error : std_logic;
     signal verify_tail : std_logic := '0';
-
-    -- How a 17xx does a swap around the pauses for the VIC, as the tables of VICE's
-    -- reutiming2 show it, which were recorded on real units:
-    -- * The read may fall in the first cycle with BA low. The write then comes in the first
-    --   cycle after the pause. For the last byte the transfer ends without that cycle.
-    -- * If BA goes low between the read and the write, the byte is read again after the pause.
-    -- * The same after a pause longer than that of a bad line.
-    constant c_bad_line : natural := 43;
-    signal low_count    : integer range 0 to 63 := 0; -- cycles with BA low, up to the last one
-    signal read_low     : std_logic := '0';           -- the read was in a cycle with BA low
-    signal read_again   : std_logic := '0';
     signal trans_done   : std_logic;
     signal irq_pend     : std_logic;
     signal reserved     : std_logic_vector(2 downto 0);
@@ -177,12 +159,10 @@ begin
     dma_req.address     <= c64_addr;
     dma_req.read_writen <= glob_rwn;
     dma_req.data        <= reu_read_reg;
+    dma_req.first       <= first_byte;
+    dma_req.last        <= '1' when (count(15 downto 0) = 1 and not g_extended) or (count = 1 and g_extended) else '0';
+    dma_req.swap        <= '1' when command.mode = c_mode_swap and glob_rwn = '0' else '0';
     c64_rack            <= dma_resp.rack;
-
-    -- For the bus master, which treats these two in a special way when the VIC takes the bus
-    dma_first <= first_byte when state = do_write_c64 and command.mode = c_mode_toc64 else '0';
-    dma_last  <= '1' when state = do_write_c64 and command.mode = c_mode_toc64 and
-                          ((count(15 downto 0) = 1 and not g_extended) or (count = 1 and g_extended)) else '0';
     c64_dack            <= dma_resp.dack;
 
     p_main: process(clock)
@@ -307,15 +287,6 @@ begin
                 end if;
             end if;
 
-            if phi2_tick='1' then
-                dma_force <= '0';
-                if ba_low='0' then
-                    low_count <= 0;
-                elsif low_count /= 63 then
-                    low_count <= low_count + 1;
-                end if;
-            end if;
-
             case state is
             when idle =>
                 reu_dma_n <= '1';
@@ -379,8 +350,14 @@ begin
             when do_write_c64 =>
                 if c64_rack='1' then
                     c64_req <= '0';
-                    next_address;
-                    state <= check_end;
+                    if dma_resp.reread = '1' then
+                        -- The VIC came in between. The byte is read again instead.
+                        glob_rwn <= '1';
+                        state <= do_read_c64;
+                    else
+                        next_address;
+                        state <= check_end;
+                    end if;
                 end if;
             
             when do_read_c64 =>
@@ -397,7 +374,6 @@ begin
                 end if;
                 if c64_dack='1' then
                     c64_read_reg <= dma_resp.data;
-                    read_low     <= ba_low_end;
 
                     case command.mode is
                         when c_mode_verify =>
@@ -442,28 +418,10 @@ begin
             when reu_write_done =>
                 case command.mode is
                     when c_mode_swap =>
-                        if inhibit = '0' and (swap_decide = '1' or g_no_dma_delay) then
-                            if ba = '1' or g_no_dma_delay then
-                                c64_req    <= '1';
-                                read_again <= '0';
-                                if (read_again = '1' or (read_low = '1' and low_count > c_bad_line))
-                                    and not g_no_dma_delay then
-                                    glob_rwn <= '1';
-                                    state    <= do_read_c64;
-                                else
-                                    glob_rwn <= '0';
-                                    state    <= do_write_c64;
-                                end if;
-                            elsif read_low = '0' then
-                                read_again <= '1';
-                            elsif last_byte and low_count <= 1 then
-                                -- The CPU has the first cycle after the pause, so this write
-                                -- is done before the VIC takes the bus.
-                                dma_force <= '1';
-                                c64_req   <= '1';
-                                glob_rwn  <= '0';
-                                state     <= do_write_c64;
-                            end if;
+                        if inhibit = '0' then
+                            c64_req <= '1';
+                            glob_rwn <= '0';
+                            state <= do_write_c64;
                         end if;
                     when others =>
                         next_address;
@@ -494,8 +452,6 @@ begin
                 reserved     <= (others => '0');
                 verify_error <= '0';
                 verify_tail  <= '0';
-                read_again   <= '0';
-                dma_force    <= '0';
                 trans_done   <= '0';
                 reu_dma_n    <= '1';
 

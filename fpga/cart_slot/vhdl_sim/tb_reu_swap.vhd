@@ -51,6 +51,7 @@ architecture test of tb_reu_swap is
     signal vic_cycle    : std_logic;
     signal prepare_dma  : std_logic;
     signal do_sample_addr : std_logic;
+    signal do_sample_io   : std_logic;
     signal do_io_event  : std_logic;
 
     signal address_out  : std_logic_vector(15 downto 0);
@@ -64,12 +65,6 @@ architecture test of tb_reu_swap is
     signal mem_pipe     : std_logic_vector(3 downto 0) := (others => '0');
     signal mem_busy     : std_logic := '0';
     signal ba           : std_logic := '1';
-    signal ba_low       : std_logic;
-    signal swap_decide  : std_logic;
-    signal ba_low_end   : std_logic;
-    signal dma_force    : std_logic;
-    signal dma_first    : std_logic;
-    signal dma_last     : std_logic;
     signal clear        : std_logic := '0';
     signal cyc          : integer := -1;    -- cycles since the first one of the transfer
     signal first        : natural := 0;
@@ -114,15 +109,12 @@ begin
         dma_data_out    => dma_data_out,
         clock_det       => open,
         vic_cycle       => vic_cycle,
-        ba_low          => ba_low,
-        ba_low_end      => ba_low_end,
         prepare_dma     => prepare_dma,
-        swap_decide     => swap_decide,
         refr_inhibit    => open,
         reqs_inhibit    => open,
         clear_inhibit   => '0',
         do_sample_addr  => do_sample_addr,
-        do_sample_io    => open,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event );
 
     i_master: entity work.slot_master_v4
@@ -141,15 +133,12 @@ begin
         DATA_out        => open,
         DATA_tri        => open,
         vic_cycle       => vic_cycle,
-        ba_low          => ba_low,
-        dma_force       => dma_force,
-        dma_first       => dma_first,
-        dma_last        => dma_last,
         dma_data_out    => dma_data_out,
         phi2_recovered  => phi2_recovered,
         phi2_tick       => phi2_tick,
         prepare_dma     => prepare_dma,
         do_sample_addr  => do_sample_addr,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event,
         reu_dma_n       => reu_dma_n,
         cmd_if_freeze   => '0',
@@ -171,13 +160,6 @@ begin
         slot_resp       => slot_resp,
         write_ff00      => write_ff00,
         phi2_tick       => do_io_event,
-        ba              => ba,
-        ba_low          => ba_low,
-        ba_low_end      => ba_low_end,
-        swap_decide     => swap_decide,
-        dma_force       => dma_force,
-        dma_first       => dma_first,
-        dma_last        => dma_last,
         reu_dma_n       => reu_dma_n,
         size_ctrl       => "111",
         enable          => '1',
@@ -251,7 +233,7 @@ begin
             if late(cyc) = '1' then wait for 60 ns; ba <= '0'; end if;
         end if;
         wait until falling_edge(phi2);
-        wait for 100 ns;
+        wait for 10 ns; -- on a C128, BA changes this soon
         if clear = '1' then cyc <= -1; ba <= '1';
         elsif cyc >= 0 then cyc <= cyc + 1; ba <= ba_of(cyc + 1); end if;
     end process;

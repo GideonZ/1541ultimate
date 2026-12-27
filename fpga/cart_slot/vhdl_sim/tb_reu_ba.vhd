@@ -46,6 +46,7 @@ architecture test of tb_reu_ba is
     signal vic_cycle    : std_logic;
     signal prepare_dma  : std_logic;
     signal do_sample_addr : std_logic;
+    signal do_sample_io   : std_logic;
     signal do_io_event  : std_logic;
 
     signal address_out  : std_logic_vector(15 downto 0);
@@ -59,7 +60,6 @@ architecture test of tb_reu_ba is
     signal mem_pipe     : std_logic_vector(3 downto 0) := (others => '0');
     signal mem_busy     : std_logic := '0';
     signal ba           : std_logic := '1';
-    signal ba_low       : std_logic;
     signal rwn_out      : std_logic;
     signal mode_s       : std_logic_vector(1 downto 0) := "00";
 begin
@@ -96,13 +96,12 @@ begin
         dma_data_out    => dma_data_out,
         clock_det       => open,
         vic_cycle       => vic_cycle,
-        ba_low          => ba_low,
         prepare_dma     => prepare_dma,
         refr_inhibit    => open,
         reqs_inhibit    => open,
         clear_inhibit   => '0',
         do_sample_addr  => do_sample_addr,
-        do_sample_io    => open,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event );
 
     i_master: entity work.slot_master_v4
@@ -121,12 +120,12 @@ begin
         DATA_out        => open,
         DATA_tri        => open,
         vic_cycle       => vic_cycle,
-        ba_low          => ba_low,
         dma_data_out    => dma_data_out,
         phi2_recovered  => phi2_recovered,
         phi2_tick       => phi2_tick,
         prepare_dma     => prepare_dma,
         do_sample_addr  => do_sample_addr,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event,
         reu_dma_n       => reu_dma_n,
         cmd_if_freeze   => '0',

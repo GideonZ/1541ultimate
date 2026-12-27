@@ -52,6 +52,7 @@ architecture test of tb_reu_dma_cycles is
     signal vic_cycle    : std_logic;
     signal prepare_dma  : std_logic;
     signal do_sample_addr : std_logic;
+    signal do_sample_io   : std_logic;
     signal do_io_event  : std_logic;
 
     signal address_out  : std_logic_vector(15 downto 0);
@@ -103,7 +104,7 @@ begin
         reqs_inhibit    => open,
         clear_inhibit   => '0',
         do_sample_addr  => do_sample_addr,
-        do_sample_io    => open,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event );
 
     i_master: entity work.slot_master_v4
@@ -127,6 +128,7 @@ begin
         phi2_tick       => phi2_tick,
         prepare_dma     => prepare_dma,
         do_sample_addr  => do_sample_addr,
+        do_sample_io    => do_sample_io,
         do_io_event     => do_io_event,
         reu_dma_n       => reu_dma_n,
         cmd_if_freeze   => '0',
