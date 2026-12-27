@@ -94,6 +94,23 @@ class DecodeTests(unittest.TestCase):
                 stats.note(se.picture_packets(b"code", frame, number, height)[0], wifi_video=True)
             self.assertEqual((stats.lost, stats.last), (expected, 1), last)
 
+        for last, missing in ((25000, 1), (40000, 1), (64800, 1), (65534, 2)):
+            for order in ((1,), (1, 0)):
+                with self.subTest(last=last, order=order):
+                    stats = Stats()
+                    stats.note(se.picture_packets(b"code", 1, last)[0], wifi_video=True)
+                    packets = se.picture_packets(bytes(1441), 2, 0, 240)
+                    for index in order:
+                        stats.note(packets[index], wifi_video=True)
+                        self.assertEqual(stats.last, 1)
+                    stats.note(se.picture_packets(b"code", 3, 2, 240)[0], wifi_video=True)
+                    self.assertEqual((stats.lost, stats.last), (missing, 2))
+
+        stats = Stats()
+        for frame, number, height in ((1, 64800, 272), (1, 0, 0), (2, 2, 240)):
+            stats.note(se.picture_packets(b"code", frame, number, height)[0], wifi_video=True)
+        self.assertEqual((stats.lost, stats.last), (1, 2))
+
     def test_coded_pictures_are_reassembled(self):
         code = bytes(range(256)) * 14
         packets = se.picture_packets(code, 7)

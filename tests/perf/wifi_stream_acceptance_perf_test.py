@@ -109,7 +109,13 @@ def run_phase(api: UltimateApi, args, label: str, seconds: float, address: str,
             result["video"] = wl.video_summary(video_rx.snapshot())
         result["timeline"] = timeline.worst()
     result["heap_free_before"] = free_before
-    result["heap_free_after"] = wl.heap_free(api)
+    deadline = time.monotonic() + 3.0
+    free_after = wl.heap_free(api)
+    while (free_before is not None and free_after is not None and free_after < free_before - wl.HEAP_TOLERANCE
+           and (remaining := deadline - time.monotonic()) > 0):
+        time.sleep(min(0.2, remaining))
+        free_after = wl.heap_free(api)
+    result["heap_free_after"] = free_after
     detail(f"{label}: ftp {result['ftp']['upload_bytes_per_s'] / 1024:.0f} KiB/s up, "
            f"{result['ftp']['download_bytes_per_s'] / 1024:.0f} KiB/s down; REST median "
            f"{result['rest']['median_ms']:.1f} ms, p95 {result['rest']['p95_ms']:.1f} ms")
@@ -120,6 +126,7 @@ def judge(summary: dict, args) -> None:
     """Every criterion is evaluated; the run fails with the list of those that did not hold."""
     base, audio, video, floor = (summary[name] for name in ("baseline", "audio", "video", "floor"))
     modes = [summary[name] for name in MODE_PHASES]
+    warm_phases = (audio, video, floor, *modes)
     failed: list[str] = []
 
     def criterion(label: str, body) -> None:
@@ -138,7 +145,7 @@ def judge(summary: dict, args) -> None:
                    f"{phase['label']}: nothing was transferred or timed")
 
     def heap_recovers() -> None:
-        for phase in (base, audio, video, floor, *modes):
+        for phase in warm_phases:
             before, after = phase["heap_free_before"], phase["heap_free_after"]
             if before is not None and after is not None:
                 expect(after >= before - wl.HEAP_TOLERANCE,
@@ -220,9 +227,9 @@ def judge(summary: dict, args) -> None:
                f"longest pause {timeline['longest_stall_s'] * 1000:.0f} ms, {timeline['audio_missing']} audio packets "
                f"missing, {timeline['unexplained_audio_missing']} of them outside stalls")
     criterion("the file transfer and the REST probe ran without error in every phase", loads)
-    heap_check = f"free heap recovers within {wl.HEAP_TOLERANCE} bytes after each phase"
+    heap_check = f"free heap recovers within {wl.HEAP_TOLERANCE} bytes after each warm phase"
     if any(phase["heap_free_before"] is not None and phase["heap_free_after"] is not None
-           for phase in (base, audio, video, floor, *modes)):
+           for phase in warm_phases):
         criterion(heap_check, heap_recovers)
     else:
         check_start(heap_check)

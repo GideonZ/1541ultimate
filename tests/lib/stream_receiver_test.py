@@ -362,6 +362,17 @@ def case_zero_lines_repeat_the_frame_number():
                f"{stats.frames_ended_early} ended early, {stats.frames_partial} partial, {stats.malformed} malformed")
 
 
+def case_zero_lines_before_frame_wrap():
+    receiver = sr.VideoReceiver()
+    for number, height in ((10, 272), (11, 0)):
+        receiver.feed(se.picture_packets(ANY_CODE, 3, number, height)[0], 0)
+    for offset in range(1, 65537):
+        receiver.feed(se.picture_packets(ANY_CODE, 3 + offset, 11 + offset)[0], offset * 0.02)
+    stats = receiver.snapshot()
+    expect(stats.frames_complete == 65537 and receiver.frames()[-1].number == 3,
+           f"frame 3 after wrap: {stats.frames_complete} complete, last frame {receiver.frames()[-1].number}")
+
+
 def case_video_canvas_after_a_lost_packet():
     """Pictures that the canvas has not shown yet are drawn oldest first, so that a lost packet leaves the
     lines of the picture before, and a newer picture stays on top of the one with the loss."""
@@ -394,11 +405,45 @@ def case_video_canvas_after_a_lost_packet():
 def case_video_canvas_after_several_early_ends():
     receiver = sr.VideoReceiver()
     pictures = vectors("picture")
-    for frame, (code, height) in enumerate([(pictures["bars"][1], 272)] + [(pictures["dot"][1], 100)] * 4):
+    for frame, (code, height) in enumerate([(pictures["bars"][1], 272)] + [(pictures["dot"][1], 100)] * 50):
         for data in se.picture_packets(code, frame, frame * 10, height):
             receiver.feed(data, 0)
     expect(bytes(receiver.canvas)[100 * 192:] == sr.pack_indices(se.picture_bars()[100 * 384:]),
-           "four short pictures erased the lower lines")
+           "short pictures erased the lower lines")
+
+
+def case_video_canvas_defers_decode():
+    source = noise_picture()
+    code = se.encode_picture(source)
+    bars = vectors("picture")["bars"][1]
+    for height in sr.HEIGHTS:
+        receiver = sr.VideoReceiver()
+        decode_picture = sr.decode_picture
+        calls = []
+
+        def decode(code, lines):
+            calls.append(lines)
+            return decode_picture(code, lines)
+
+        with patched(sr, "decode_picture", decode):
+            first = se.picture_packets(bars, 0, 0, height)
+            feed_all(receiver, first, spacing=0)
+            number = len(first)
+            for frame in range(1, 51):
+                packets = se.picture_packets(code, frame, number, height)
+                feed_all(receiver, packets[:-1], spacing=0)
+                number += len(packets)
+            expect(not calls, f"{height} lines: feed decoded {len(calls)} pictures")
+            _, right = decode_picture(code[:(len(packets) - 1) * sr.PICTURE_PAYLOAD], height)
+            end = height * sr.PIXELS_PER_LINE
+            prefix = right * sr.PIXELS_PER_LINE
+            expected = source[:prefix] + se.picture_bars()[prefix:end] + bytes(len(source) - end)
+            expect(sr.unpack_indices(receiver.canvas) == expected, f"{height} lines: canvas differs")
+            expect(len(calls) <= sr.FRAMES_IN_FLIGHT + 1, f"{height} lines: canvas decoded {len(calls)} pictures")
+            calls.clear()
+            feed_all(receiver, se.picture_packets(bars, 51, number, height), spacing=0)
+            expect(sr.unpack_indices(receiver.canvas)[:end] == se.picture_bars()[:end] and calls == [height],
+                   f"{height} lines: new full picture did not cover the partial picture, decoded {calls}")
 
 
 def case_video_packet_past_the_end():
@@ -453,6 +498,26 @@ def case_video_packet_counter_restart():
         stats = receiver.snapshot()
         expect((stats.sequence.missing, stats.sequence.last) == (expected, 1),
                f"from {last}: {stats.sequence.missing} missing, last {stats.sequence.last}")
+
+    failures = []
+    for last, missing in ((25000, 1), (40000, 1), (64800, 1), (65534, 2)):
+        for order in ((1,), (1, 0)):
+            receiver = sr.VideoReceiver()
+            packets = se.picture_packets(bytes(1441), 2, 0, 240)
+            start, = se.picture_packets(ANY_CODE, 1, last)
+            end, = se.picture_packets(ANY_CODE, 3, 2, 240)
+            feed_all(receiver, [start, *(packets[i] for i in order), end])
+            seq = receiver.snapshot().sequence
+            actual = seq.missing, seq.reordered, seq.last
+            if actual != (missing, len(order) - 1, 2):
+                failures.append(f"from {last}, order {order}: missing, reordered, last = {actual}")
+    receiver = sr.VideoReceiver()
+    for frame, number, height in ((1, 64800, 272), (1, 0, 0), (2, 2, 240)):
+        receiver.feed(se.picture_packets(ANY_CODE, frame, number, height)[0], 0)
+    seq = receiver.snapshot().sequence
+    if (seq.missing, seq.last) != (1, 2):
+        failures.append(f"zero lines: {seq.missing} missing, last {seq.last}")
+    expect(not failures, "\n".join(failures))
 
 
 def case_video_frames_after_a_long_pause():
@@ -1150,8 +1215,10 @@ CASES = (
     ("a lost packet at the start, in the middle or at the end keeps the lines before it", case_video_lost_packets),
     ("a picture that ended before its second line leaves the canvas", case_video_ended_before_its_second_line),
     ("a zero-line picture repeats the frame number", case_zero_lines_repeat_the_frame_number),
+    ("a zero-line picture expires before its frame number wraps", case_zero_lines_before_frame_wrap),
     ("the canvas after a lost packet", case_video_canvas_after_a_lost_packet),
     ("several short pictures leave the lower lines in place", case_video_canvas_after_several_early_ends),
+    ("receiving lossy PAL and NTSC pictures leaves decoding to the canvas", case_video_canvas_defers_decode),
     ("a packet past the end of a picture is malformed and completes nothing", case_video_packet_past_the_end),
     ("a conflicting last packet cannot change the end of a picture", case_two_last_packets),
     ("coded picture packets fit the format size limit", case_video_packet_index_limit),

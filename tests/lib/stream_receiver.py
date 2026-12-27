@@ -677,16 +677,18 @@ class VideoReceiver:
             stats.sequence.last = None
             step = 1
         missing = stats.sequence.missing
-        if (packet.encoding == ENCODING_CONTEXT and packet.number == packet.index == 0
-                and 0 < step < COUNTER_HALF
+        zero_picture = packet.last and packet.index == packet.lines == 0
+        repeats_frame = step == 0 and zero_picture and self._zero_picture != (packet.frame, packet.number)
+        if (packet.encoding == ENCODING_CONTEXT and packet.number == packet.index
+                and (0 < step < COUNTER_HALF or repeats_frame)
                 and stats.sequence.last is not None and stats.sequence.last < COUNTER_MODULUS - 8):
-            stats.sequence.last = None
+            stats.sequence.last = COUNTER_MODULUS - 1
         stats.sequence.note(packet.number)
         if self._resumed_at is None or now - self._resumed_at > LOSS_AFTER_PAUSE_S:
             stats.unexplained_missing += stats.sequence.missing - missing
         stats.encodings[packet.encoding] += 1
         if packet.encoding == ENCODING_CONTEXT:
-            if packet.last and packet.index == 0 and packet.lines == 0:
+            if zero_picture:
                 if step >= COUNTER_HALF:
                     return
                 zero = packet.frame, packet.number
@@ -757,14 +759,19 @@ class VideoReceiver:
 
     def _draw(self, frame: Frame) -> None:
         if frame.complete:
+            height = self.canvas_height or (frame.height if frame.height in HEIGHTS else PAL_LINES)
             self._not_drawn = [old for old in self._not_drawn
-                               if (PAL_LINES if old.height is None else old.height) > frame.height]
+                               if (height if old.height is None else old.height) > frame.height]
         self._not_drawn.append(frame)
         if len(self._not_drawn) > FRAMES_IN_FLIGHT:
-            self._paint(self._not_drawn.pop(0))
+            # Complete pictures have decreasing heights and keep the lower lines.
+            for index, old in enumerate(self._not_drawn):
+                if not old.complete:
+                    del self._not_drawn[index]
+                    break
 
     def _paint(self, frame: Frame) -> None:
-        lines = PAL_LINES if frame.height is None else frame.height
+        lines = (self.canvas_height or PAL_LINES) if frame.height is None else frame.height
         pixels, right = decode_picture(frame.code, lines)
         if frame.complete:
             right = lines
@@ -799,6 +806,7 @@ class VideoReceiver:
             stats.max_step = step if stats.max_step is None else max(stats.max_step, step)
             self._unwrapped += step
         self._last_new_frame = number
+        self._zero_picture = None
 
     def _complete(self, frame: Frame, now: float) -> None:
         stats = self._stats

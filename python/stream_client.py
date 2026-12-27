@@ -242,9 +242,11 @@ class Stats:
         step = 1 if self.last is None else (number - self.last) % 65536
         if wifi_video:
             frame = int.from_bytes(data[2:4], "little")
-            if (frame != self.frame and number == 0 and int.from_bytes(data[4:6], "little") & 0x7fff == 0
+            field = int.from_bytes(data[4:6], "little")
+            zero_picture = field == 0x8000 and data[8] == 0 and self.last != 0
+            if ((frame != self.frame or zero_picture) and number == field & 0x7fff
                     and self.last is not None and self.last < 65536 - REORDER):
-                step = 1
+                step = number + 1
             self.frame = frame
         if step and 65536 - step > REORDER:
             if step <= RESTART:

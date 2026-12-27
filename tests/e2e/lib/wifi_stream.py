@@ -55,6 +55,7 @@ BARS_LEFT = 32
 BARS_CELL = 8
 
 STREAM_TIMEOUT_SECONDS = 20.0
+LOSS_FLOOR = 3  # Packets a short radio disturbance can cost.
 VIDEO_SOURCE_PORT = 53248
 AUDIO_SOURCE_PORT = 54272
 

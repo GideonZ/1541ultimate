@@ -51,7 +51,7 @@ sys.path.insert(0, bootstrap.directory("soak", "network"))
 import assembler  # noqa: E402
 import stream_receiver as sr  # noqa: E402
 import wifi_stream as ws  # noqa: E402
-from wifi_stream import expect  # noqa: E402
+from wifi_stream import LOSS_FLOOR, expect  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from report import (Failure, check, check_skip, check_start, detail,  # noqa: E402
                     format_exception, suite_fail, suite_ok, suite_skip)
@@ -74,7 +74,6 @@ VIC_SHARE = 0.995
 # shows nowhere else. One frame in 50 is 2%.
 RATE_TOLERANCE = 0.015
 RATE_SECONDS = 5.0
-LOSS_FLOOR = 3          # packets that one short disturbance of the radio takes; a share of a short run would be less than one
 # The colour bars code to a few hundred bytes a frame, so they arrive at about the VIC rate.
 BARS_SHARE = 0.9
 # Random pixels are limited by the link. This suite

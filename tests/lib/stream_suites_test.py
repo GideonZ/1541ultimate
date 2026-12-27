@@ -275,16 +275,17 @@ def case_repeat_once() -> None:
 
 
 def case_equal_loss_limit() -> None:
-    for lost, should_pass in ((1, True), (2, False), (100, False)):
-        result = sc.Comparison("pictures", compared=200 - lost, received=200 - lost, sent=200, lost=lost)
+    for sent, lost, should_pass in ((100, 1, True), (100, 3, True), (100, 4, False),
+                                    (1000, 5, True), (1000, 6, False)):
+        result = sc.Comparison("pictures", compared=sent - lost, received=sent - lost, sent=sent, lost=lost)
         failures = []
         equal.judge(result, lambda ok, reason: None if ok else failures.append(reason))
-        expect((not failures) == should_pass, f"{lost} of 200 packets lost: {failures}")
+        expect((not failures) == should_pass, f"{lost} of {sent} packets lost: {failures}")
 
 
 def case_acceptance_heap() -> None:
     phase = {
-        "label": "test", "seconds": 1, "elapsed_s": 1, "heap_free_before": 100000, "heap_free_after": 67000,
+        "label": "test", "seconds": 1, "elapsed_s": 1, "heap_free_before": 100000, "heap_free_after": 100000,
         "ftp": {"errors": [], "uploads": 1, "upload_bytes_per_s": 1, "download_bytes_per_s": 1},
         "rest": {"errors": [], "replies": 1, "median_ms": 1, "p95_ms": 1, "max_ms": 1},
         "audio": {"packets": 125, "packet_loss": 0, "malformed": 0, "longest_wait_s": 0, "packets_missing": 0,
@@ -297,16 +298,52 @@ def case_acceptance_heap() -> None:
         "format_fault": None,
     }
     phase["timeline"]["min_running_fps"] = 50
-    summary = {name: dict(phase) for name in ("baseline", "audio", "video", "floor", *acceptance.MODE_PHASES)}
+    summary = {name: dict(phase, label=name) for name in ("baseline", "audio", "video", "floor",
+                                                        *acceptance.MODE_PHASES)}
     summary["standard"] = "PAL"
+    summary["baseline"]["heap_free_after"] = 50000
+    args = SimpleNamespace(max_loss=0.005)
     with patched(acceptance.wl, stall_fault=lambda _: None), contextlib.redirect_stdout(io.StringIO()):
         with patched(acceptance, check=contextlib.nullcontext, detail=lambda _: None):
+            acceptance.judge(summary, args)
+            summary["video"]["heap_free_after"] = 67000
             try:
-                acceptance.judge(summary, SimpleNamespace(max_loss=0.005))
+                acceptance.judge(summary, args)
             except Failure as exc:
                 expect("67000" in str(exc) and len(summary["criteria_failed"]) == 1, str(exc))
             else:
                 raise Failure("a loss of 33000 bytes passed acceptance")
+
+
+def case_acceptance_heap_polling() -> None:
+    api = SimpleNamespace(host="fake")
+    args = SimpleNamespace(password=None, timeout=1)
+    ftp = SimpleNamespace(start=lambda: None, finish=lambda: dict(upload_bytes_per_s=1, download_bytes_per_s=1))
+    rest = SimpleNamespace(start=lambda: None, finish=lambda: dict(median_ms=1, p95_ms=1))
+    timeline = SimpleNamespace(worst=lambda: {})
+    for recover_after in (0.4, 4.0):
+        clock = 0.0
+        readings = []
+
+        def sleep(seconds):
+            nonlocal clock
+            clock += seconds
+
+        def heap(_api):
+            readings.append(clock)
+            return 100000 if clock == 0 or clock >= 1.5 + recover_after else 67000
+
+        with (patched(acceptance, time=SimpleNamespace(sleep=sleep, monotonic=lambda: clock),
+                      detail=lambda _: None, progress_done=lambda: None),
+              patched(acceptance.ws, Run=lambda *_: contextlib.nullcontext()),
+              patched(acceptance.wl, FtpLoad=lambda *_: ftp, RestProbe=lambda *_: rest,
+                      Timeline=lambda *_: timeline, heap_free=heap)):
+            result = acceptance.run_phase(api, args, "test", 0, "fake", False, False)
+        after = result["heap_free_after"]
+        expected = 100000 if recover_after < 3 else 67000
+        elapsed = readings[-1] - readings[1]
+        expect(after == expected and abs(elapsed - min(recover_after, 3)) < 0.21 and len(readings) > 2,
+               f"heap after phase: {after} after {elapsed:.1f}s, expected {expected}")
 
 
 def video_stats(frames: int, missing: int = 0, uncounted: int = 0) -> sr.VideoStats:
@@ -357,6 +394,7 @@ CASES = (
     ("a limit a radio pause can break is judged twice, a wrong sample once", case_repeat_once),
     ("stream equality limits loss even when the content matches", case_equal_loss_limit),
     ("stream acceptance checks that the heap recovers", case_acceptance_heap),
+    ("stream acceptance polls the heap for up to three seconds", case_acceptance_heap_polling),
     ("a frame left out uncounted and a small steady loss are found", case_small_faults),
 )
 

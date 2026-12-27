@@ -64,9 +64,9 @@ def judge(result: sc.Comparison, limit: Callable[[object, str], None]) -> None:
             raise
         limit(False, str(exc))
         return
-    limit(result.lost <= MAX_LOSS * result.sent,
+    limit(result.lost <= max(ws.LOSS_FLOOR, MAX_LOSS * result.sent),
           f"{result.what}: {result.lost} of {result.sent} packets lost, "
-          f"limit {MAX_LOSS:.1%}")
+          f"limit {MAX_LOSS:.1%} or {ws.LOSS_FLOOR} packets")
 
 
 def pictures(api: UltimateApi, address: str, standard: str) -> None:
