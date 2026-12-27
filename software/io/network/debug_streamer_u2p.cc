@@ -144,10 +144,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     }
 
     int len = strlen(dest_host);
-    if (!len) {
-        return SSRET_INVALID_PARAMETER;
-    }
-
     char *behind_colon = NULL;
     for(int i=0;i<len;i++) {
         if (dest_host[i] == ':') {
@@ -155,6 +151,11 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             dest_host[i] = 0;
             break;
         }
+    }
+
+    if (!*dest_host) {
+        if (cmd->user_interface) cmd->user_interface->popup("No destination address.", BUTTON_OK);
+        return SSRET_INVALID_PARAMETER;
     }
 
     int error;
@@ -192,11 +193,15 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     }
 
     // destination mac
-    if ((stream->dest_ip & 0x000000F8) == 0x000000E8) {
+    if ((stream->dest_ip & 0x000000F0) == 0x000000E0) {
         printf("** User requested Multicast stream\n");
     } else if (stream->dest_ip == 0xFFFFFFFF) {
         printf("** User requested Broadcast stream\n");
     } else {
+        if (!query_ip) {
+            if (cmd->user_interface) cmd->user_interface->popup("Cannot find MAC of specified host.", BUTTON_OK);
+            return SSRET_NETWORK_RESOLVE_ERROR;
+        }
         bool ok = false;
         for(int i=0;i<10;i++) {
             send_udp_packet(query_ip, stream->dest_port);
@@ -373,7 +378,7 @@ void DataStreamer :: calculate_udp_headers(int id)
     header[30] = (uint8_t)(stream->dest_ip >> 0);
 
     // destination mac
-    if ((stream->dest_ip & 0x000000F8) == 0x000000E8) {
+    if ((stream->dest_ip & 0x000000F0) == 0x000000E0) {
         header[3] = header[31] & 0x7F;
         header[4] = header[32];
         header[5] = header[33];
