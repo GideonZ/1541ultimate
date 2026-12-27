@@ -55,6 +55,9 @@ TEST(RpcSize, a_request_structure_must_be_whole)
         { CMD_SET_BAUD, (int)sizeof(rpc_setbaud_req) },
         { CMD_WIFI_CONNECT, (int)(offsetof(rpc_wifi_connect_req, password) + 64) }, // the password whole; the BSSID and channel after it are optional
         { CMD_GET_TIME, (int)sizeof(rpc_get_time_req) },
+#ifdef CMD_GET_RANDOM
+        { CMD_GET_RANDOM, (int)sizeof(rpc_get_random_req) },
+#endif
 #ifdef CMD_SET_SERIAL
         { CMD_SET_SERIAL, (int)sizeof(rpc_set_serial_req) },
         { CMD_SET_POWER_MODE, (int)sizeof(rpc_set_power_mode_req) },

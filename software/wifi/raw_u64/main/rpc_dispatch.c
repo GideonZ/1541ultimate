@@ -319,6 +319,8 @@ static bool rpc_request_too_short(const command_buf_t *buf)
     }
     case CMD_GET_TIME:
         return size < (int)sizeof(rpc_get_time_req);
+    case CMD_GET_RANDOM:
+        return size < (int)sizeof(rpc_get_random_req);
 #ifdef CMD_SET_SERIAL
     case CMD_SET_SERIAL:
         return size < (int)sizeof(rpc_set_serial_req);
