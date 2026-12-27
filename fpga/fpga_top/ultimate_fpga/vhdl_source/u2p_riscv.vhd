@@ -776,6 +776,8 @@ begin
         signal codec_left_out   : std_logic_vector(23 downto 0);
         signal codec_right_out  : std_logic_vector(23 downto 0);
         signal audio_get_sample : std_logic;
+        signal mixer_right      : std_logic_vector(23 downto 0);
+        signal mixer_start      : std_logic_vector(4 downto 0);
         signal sys_get_sample       : std_logic;
         signal inputs               : t_audio_array(0 to 9);
     begin
@@ -825,7 +827,23 @@ begin
         inputs(8) <= aud_tape_r;
         inputs(9) <= aud_tape_w;
 
-        -- Now we have ten sources, all in audio domain, let's do some mixing
+        -- Allow the system-domain samples to settle before the mixer reads them.
+        process(audio_clock)
+        begin
+            if rising_edge(audio_clock) then
+                if audio_reset = '1' then
+                    mixer_start <= (others => '0');
+                    codec_right_out <= (others => '0');
+                else
+                    mixer_start <= mixer_start(3 downto 0) & audio_get_sample;
+                    -- I2S loads left before the mix finishes and right afterwards.
+                    if audio_get_sample = '1' then
+                        codec_right_out <= mixer_right;
+                    end if;
+                end if;
+            end if;
+        end process;
+
         i_mixer: entity work.generic_mixer
         generic map(
             g_num_sources => 10
@@ -833,13 +851,13 @@ begin
         port map(
             clock         => audio_clock,
             reset         => audio_reset,
-            start         => audio_get_sample,
+            start         => mixer_start(4),
             sys_clock     => sys_clock,
             req           => io_req_mixer,
             resp          => io_resp_mixer,
             inputs        => inputs,
             out_L         => codec_left_out,
-            out_R         => codec_right_out
+            out_R         => mixer_right
         );
 
     end block;
