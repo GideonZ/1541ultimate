@@ -146,6 +146,9 @@ architecture structural of ultimate_riscv_700a is
     signal mem_resp         : t_mem_resp_32;
     signal cpu_mem_req      : t_mem_req_32;
     signal cpu_mem_resp     : t_mem_resp_32;
+    signal logic_mem_req    : t_mem_req_32;
+    signal logic_mem_resp   : t_mem_resp_32;
+    signal mem_reqs_inhibit : std_logic;
     signal misc_io          : std_logic_vector(7 downto 0);
     signal io_req           : t_io_req;
     signal io_resp          : t_io_resp;
@@ -209,7 +212,9 @@ begin
         io_resp     => io_resp,
         io_busy     => open,
         mem_req     => cpu_mem_req,
-        mem_resp    => cpu_mem_resp
+        mem_resp    => cpu_mem_resp,
+        snoop_req   => mem_req,
+        snoop_resp  => mem_resp
     );
 
     i_logic: entity work.ultimate_logic_32
@@ -286,15 +291,14 @@ begin
         misc_io     => misc_io,
         ext_io_req  => io_req,
         ext_io_resp => io_resp,
-        ext_mem_req => cpu_mem_req,
-        ext_mem_resp=> cpu_mem_resp,
         cpu_irq     => io_irq,
 
         -- local bus side
         mem_refr_inhibit => memctrl_inhibit,
+        mem_reqs_inhibit => mem_reqs_inhibit,
         --memctrl_idle    => memctrl_idle,
-        mem_req     => mem_req,
-        mem_resp    => mem_resp,
+        mem_req     => logic_mem_req,
+        mem_resp    => logic_mem_resp,
                  
         -- Audio outputs
         audio_left  => audio_left,
@@ -410,6 +414,21 @@ begin
     c2n_read_in  <= CAS_READ;
     CAS_WRITE    <= c2n_write_out when c2n_write_en = '1' else 'Z';
     c2n_write_in <= CAS_WRITE;
+
+    i_mem_arb: entity work.mem_bus_arbiter_pri_32
+    generic map (
+        g_registered => false,
+        g_ports      => 2 )
+    port map (
+        clock        => sys_clock,
+        reset        => sys_reset,
+        inhibit      => mem_reqs_inhibit, -- a pending cart access goes first
+        reqs(0)      => logic_mem_req,
+        reqs(1)      => cpu_mem_req,
+        resps(0)     => logic_mem_resp,
+        resps(1)     => cpu_mem_resp,
+        req          => mem_req,
+        resp         => mem_resp );
 
     i_mem_ctrl: entity work.ext_mem_ctrl_v5
     generic map (

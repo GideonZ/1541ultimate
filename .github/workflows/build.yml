@@ -80,7 +80,7 @@ jobs:
            mkdir -p target/pc/linux/iecdrive/{output,result} && \
            make -C target/pc/linux/iecdrive CC='gcc -fsanitize=address' CPP='g++ -fsanitize=address' && \
            cd target/pc/linux/iecdrive && \
-           (env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=0 ./result/testdrive > image-mount-tests.log 2>&1 || \
+           (env -u LD_PRELOAD ASAN_OPTIONS=detect_leaks=1 ./result/testdrive > image-mount-tests.log 2>&1 || \
             { tail -100 image-mount-tests.log; exit 1; })"
 
       - name: Test file manager mount lifetimes under AddressSanitizer
@@ -156,11 +156,11 @@ jobs:
           -v /opt/build-tools:/mnt/build-tools:ro \
           -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -B -C target/pc/linux/test_http_target test-body-removal test-connect-cleanup test-response-completion test-response-boundaries test-response-cleanup test-bodyless-responses test-slow-server test-uci-worker && make -B -C target/pc/linux/test_assembly test"
 
-      - name: Test Ethernet Transmit Framing
+      - name: Test Networking and WiFi
         run: |
           docker run --rm \
           -v /opt/build-tools:/mnt/build-tools:ro \
-          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/io/network/tests"
+          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/io/network/tests && make -C software/io/wifi/tests"
 
       - name: Test Printer Spool
         run: |
@@ -336,16 +336,31 @@ jobs:
             doc/api/rest_api_openapi_u2.yaml
             doc/api/rest_api_openapi_u64.yaml
 
+      - name: Copy U2+L factory files
+        run: |
+          make -C target/pc/linux/makefat && \
+          pushd target/pc/linux/makefat && \
+          result/makefat && \
+          popd && \
+          mkdir -p u2pl && \
+          cp software/wifi/raw_c3/build/bootloader/bootloader.bin u2pl && \
+          cp software/wifi/raw_c3/build/partition_table/partition-table.bin u2pl && \
+          cp software/wifi/raw_c3/build/bridge.bin u2pl && \
+          cp target/u2plus_L/riscv/ultimate/result/ultimate.app u2pl && \
+          cp target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit u2pl && \
+          cp target/pc/linux/makefat/fat_u2pl.bin u2pl/fat.bin
+
       - name: Upload Factory Artifacts U2+L
         uses: actions/upload-artifact@v7
         with:
           name: factory_package_u2pl_${{ env.GIT_VERSION }}
           path: |
-            software/wifi/raw_c3/build/bootloader/bootloader.bin
-            software/wifi/raw_c3/build/partition_table/partition-table.bin
-            software/wifi/raw_c3/build/bridge.bin
-            target/u2plus_L/riscv/ultimate/result/ultimate.app
-            target/fpga/u2plus_ecp5/impl1/u2p_ecp5_impl1.bit
+            u2pl/bootloader.bin
+            u2pl/partition-table.bin
+            u2pl/bridge.bin
+            u2pl/ultimate.app
+            u2pl/u2p_ecp5_impl1.bit
+            u2pl/fat.bin
 
       - name: Upload Factory Artifacts U64II
         uses: actions/upload-artifact@v7

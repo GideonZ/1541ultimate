@@ -44,6 +44,7 @@
 #define C64_DMA_RAW_WRITE   0x6468
 #define C64_DMA_RAW_READ    0x6469
 #define C64_DMA_LOAD_MNT    0x646A
+#define C64_DMA_RAW_READ_STOPPED 0x646B // C64_DMA_RAW_READ with the 6510 stopped
 #define C64_PUSH_BUTTON     0x6476
 #define C64_EVENT_MAX_REU   0x6477
 #define C64_EVENT_AUDIO_ON  0x6478
@@ -326,18 +327,6 @@ class C64 : public GenericHost, ConfigurableObject
     // un-stops the CPU instead of clearing C64_MODE, so a debug launch NMI raised
     // while the CPU was stopped survives the un-stop and is taken by the 6510.
     bool nmi_on_resume;
-    // 6510 port as the running program had it, read by an NMI stub before
-    // the freeze halts the CPU. The FPGA 6510 does not write its port
-    // through to RAM, so a DMA read of $0001 cannot supply this.
-    bool cpu_port_captured;
-    uint8_t captured_cpu_port;
-    uint8_t captured_cpu_ddr;
-    // Set once the host has proved it does not deliver the cartridge NMI, after
-    // enough consecutive misses that a single interrupt-masked program cannot
-    // account for them.
-    bool cpu_port_capture_unavailable;
-    uint8_t cpu_port_capture_failures;
-    static const uint8_t CPU_PORT_CAPTURE_MAX_FAILURES = 3;
     void determine_d012(void);
     void goUltimax(void);
     void backup_io(void);
@@ -395,19 +384,6 @@ public:
     	freeze();
     	unlock_ownership();
     }
-    // Runs a short stub on the live 6510 through the NMI vector to read
-    // $00/$01, then restores everything it touched. Returns false when the
-    // stub did not run, which is the case on a host that does not deliver
-    // the cartridge NMI.
-    bool capture_cpu_port_via_nmi(void);
-    // Drop the sample when the program is about to run: it can rewrite $01.
-    void invalidate_captured_cpu_port(void) { cpu_port_captured = false; }
-    bool get_captured_cpu_port(uint8_t *port, uint8_t *ddr) const {
-        if (!cpu_port_captured) return false;
-        if (port) *port = captured_cpu_port;
-        if (ddr) *ddr = captured_cpu_ddr;
-        return true;
-    }
     void release_ownership(void) {
     	lock_ownership();
     	unfreeze();
@@ -420,10 +396,12 @@ public:
     // freeze() sets Ultimax in stop() well before it sets isFrozen, and a DMA that looks in
     // between copies from a bus with nothing mapped. Recursive, as these nest, and separate
     // from the subsystem's mutex, which the REST path already holds when it gets here. The
-    // holder runs bounded work under it: the stop, memory copies, and in the file loads and
-    // cartridge starts file I/O, wait_ms() and restoreCart(), which can take about 5 s. It
-    // never waits on the menu task or on anything that takes this lock, so it cannot be part
-    // of a cycle. A REST caller is bounded at 2 s (below); the menu task waits on.
+    // holder runs work under it: the stop, memory copies, and in the file loads and cartridge
+    // starts file I/O, wait_ms() and restoreCart(), which can take about 5 s. A 64 KB REST read
+    // of a running U64 holds it about 2.3 s, longer than OWNERSHIP_WAIT. A second REST request
+    // waits meanwhile and does not time out on this lock, as one HTTP task serves the requests
+    // in turn. The holder never waits on the menu task or on anything that takes this lock, so
+    // it cannot be part of a cycle. A REST caller is bounded (below); the menu task waits on.
     //
     // The REST and UCI side asks with a bound and reports failure, instead of hanging a request
     // on a holder that is stuck: lock_ownership(ticks) returns false and logs once. The overload

@@ -1034,11 +1034,6 @@ MonitorBackingStore MachineMonitor :: breakpoint_target_for_live_cpu(uint16_t ad
         monitor_backing_store_for_cpu_port(address, live_cpu_port);
 }
 
-bool MachineMonitor :: debug_observed_cpu_port_held(void) const
-{
-    return backend && backend->has_debug_observed_cpu_port();
-}
-
 void MachineMonitor :: debug_popup_result(int result)
 {
     char blocking_msg[40];

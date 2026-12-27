@@ -501,12 +501,26 @@ def run_context_reopen(session: RestSession) -> None:
             raise Failure("the context menu was not drawn")
         if not session.menu_is_open():
             raise Failure("the menu closed when the context menu was opened")
+        time.sleep(MENU_TOGGLE_SETTLE_SECONDS)  # drawn completely
+        context = session.menu_screen_bytes()
     close_menu(session)
     with check("reopen the menu with the context menu still on the object stack"):
         wedge_aware(session, "reopening the freezer menu", session.menu_button)
         if not session.wait_menu_state(want_open=True):
             raise Failure("the menu did not reopen")
     require_alive(session, "reopening the menu over a deinitialised context menu")
+    with check("the context menu is drawn again"):
+        deadline = time.monotonic() + MENU_TOGGLE_TIMEOUT_SECONDS
+        while session.menu_screen_bytes() != context:
+            if time.monotonic() >= deadline:
+                raise Failure("the screen differs from before the menu was closed")
+            time.sleep(MENU_TOGGLE_SETTLE_SECONDS)
+    # RUN/STOP below only closes the context menu. Moving its cursor draws in its window.
+    with check("move the cursor in the restored context menu"):
+        wedge_aware(session, "cursor down in the restored context menu",
+                    lambda: session.tap_keys(["cursor_up_down"]))
+        if not session.wait_screen_changes(context, MENU_TOGGLE_TIMEOUT_SECONDS):
+            raise Failure("the cursor did not move")
     # Leave the stack unwound, so a later suite does not inherit the nested menu.
     with check("dismiss the restored context menu"):
         session.tap("run_stop")

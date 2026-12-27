@@ -21,15 +21,32 @@ int Keyboard_VT100 :: getch()
 
 	int ret = -1;
 	int charin;
+	bool from_client = true;  // charin came from the client, not from push_head()
 
 	switch(escape_state) {
 	case e_esc_idle:
         if (pending_char) {
             charin = pending_char;
             pending_char = 0;
+            from_client = !pending_pushed;
         } else {
 		    charin = stream->get_char();
         }
+		// Telnet sends Enter as CR LF (or CR NUL). The CR is KEY_RETURN; the LF
+		// would arrive as 0x0A, which is also KEY_CTRL_J (the file browser's
+		// joystick swap), so every Enter would swap the ports too. Drop the
+		// byte that completes the pair. A lone LF is still Ctrl+J.
+		// Only the client's own bytes count: a key the user interface pushes
+		// between the CR and the LF (the context menu's "Enter" pushes
+		// KEY_RIGHT) does not end the pair.
+		if (from_client) {
+			if (after_cr && (charin == '\n' || charin == 0)) {
+				after_cr = false;
+				break;
+			}
+			if (charin >= 0)
+				after_cr = (charin == '\r');
+		}
 		if (charin == 0x7F)
 			// A terminal sends DEL for its Backspace key; forward Delete is
 			// ESC [ 3 ~, mapped above. As KEY_DELETE this edits ahead of the
@@ -125,14 +142,17 @@ int Keyboard_VT100 :: getch()
 void Keyboard_VT100 :: push_head(int c)
 {
     pending_char = c;
+    pending_pushed = true;
 }
 
 // Give back a byte getch() could not use, without displacing the single slot:
 // a deliberate push_head() outranks a handed-back byte.
 void Keyboard_VT100 :: return_unused(int c)
 {
-    if (c > 0 && !pending_char)
+    if (c > 0 && !pending_char) {
         pending_char = c;
+        pending_pushed = false;
+    }
 }
 
 void Keyboard_VT100 :: wait_free(void)

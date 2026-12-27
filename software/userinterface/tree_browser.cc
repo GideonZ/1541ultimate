@@ -98,7 +98,21 @@ void TreeBrowser :: init() // call on root!
     if(has_border) {
         window->draw_border();
     }
+    reload_on_init();
+}
+
+// The UI appears (again): read the directory anew. A context menu that is still open
+// refers to one of the entries, so then the reload waits until that menu is done.
+// Returns whether the entries were reloaded.
+bool TreeBrowser :: reload_on_init(void)
+{
+    if (contextMenu) {
+        state->needs_reload = true;
+        state->refresh = true;
+        return false;
+    }
     state->reload();
+    return true;
 }
 
 void TreeBrowser :: deinit(void)

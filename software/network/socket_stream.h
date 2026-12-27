@@ -11,6 +11,7 @@
 #define OUT_BUFFER_SIZE 2048
 
 #include "stream.h"
+#include "telnet_filter.h"
 
 class SocketStream : public Stream
 {
@@ -20,7 +21,7 @@ class SocketStream : public Stream
 
 	int buf_size;
 	int buf_remaining;
-	int skip;
+	TelnetFilter telnet;    // strips the client's Telnet commands from get_char()
 	char *buf_pos;
 	char *buf_start;
 public:
@@ -30,7 +31,6 @@ public:
 		buf_start = new char[buf_size];
 		buf_pos = buf_start;
 		buf_remaining = buf_size;
-		skip = 0;
 	}
 	~SocketStream() {
 		delete[] buf_start;

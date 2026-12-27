@@ -7,7 +7,8 @@ use work.core_pkg.all;
 
 entity decode is
 generic (
-    g_mult      : boolean := true
+    g_mult      : boolean := true;
+    g_trng      : boolean := false
 );
 port
 (
@@ -38,7 +39,8 @@ begin
 
     i_decode_comb: entity work.decode_comb
     generic map (
-        g_mult          => g_mult
+        g_mult          => g_mult,
+        g_trng          => g_trng
     )
     port map (
         interrupt       => irq_i,
