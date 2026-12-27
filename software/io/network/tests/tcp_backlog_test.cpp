@@ -1,4 +1,4 @@
-// What a listener does with SYNs when TCP_LISTEN_BACKLOG is on, against lwIP's own tcp.c,
+// What a listener does with SYNs when TCP_LISTEN_BACKLOG is on, and with a port that is used again, against lwIP's own tcp.c,
 // tcp_in.c and tcp_out.c (built by the Makefile with the firmware's pool sizes and its
 // TCP_LISTEN_BACKLOG). Segments are injected through ip_input() and what lwIP sends is read
 // from the netif's output.
@@ -42,12 +42,26 @@ extern "C" {
 #error "TCP_LISTEN_BACKLOG is not defined"
 #endif
 
+#include "../tcp_port_reuse.h"
+
+// network_interface.cc's adapter
+extern "C" int ultimate_ip4_input(struct pbuf *p, struct netif *)
+{
+    tcp_release_time_wait(p);
+    return 0;
+}
+
+extern "C" u32_t ultimate_tcp_isn(void)
+{
+    return tcp_first_sequence();
+}
+
 static u32_t g_now_ms = 0;
 extern "C" u32_t sys_now(void) { return g_now_ms; }
 
 namespace {
 
-const uint16_t kFlagSyn = 0x02, kFlagAck = 0x10;
+const uint16_t kFlagFin = 0x01, kFlagSyn = 0x02, kFlagRst = 0x04, kFlagAck = 0x10;
 
 struct Segment {
     uint16_t sport, dport;
@@ -89,6 +103,13 @@ err_t on_accept(void *, struct tcp_pcb *newpcb, err_t)
 
 const uint32_t kServer = PP_HTONL(0x0a000001);
 const uint32_t kClient = PP_HTONL(0x0a000064);
+const uint32_t kOther = PP_HTONL(0x0a000065);
+
+struct IpHeader {
+    uint32_t from = kClient, to = kServer;
+    uint8_t protocol = 6;
+    int options = 0; // bytes, a multiple of 4
+};
 
 struct Rig {
     struct netif nif;
@@ -122,18 +143,21 @@ struct Rig {
         netif_list = NULL;
         netif_default = NULL;
     }
-    void inject(uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags)
+    void inject(uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags,
+                const IpHeader &ip = IpHeader())
     {
-        uint8_t f[40];
+        uint8_t f[60];
+        const int length = 40 + ip.options;
         memset(f, 0, sizeof(f));
-        f[0] = 0x45;
+        f[0] = 0x45 + ip.options / 4;
         f[2] = 0;
-        f[3] = 40;
+        f[3] = length;
         f[8] = 64;
-        f[9] = 6;
-        memcpy(f + 12, &kClient, 4);
-        memcpy(f + 16, &kServer, 4);
-        uint8_t *t = f + 20;
+        f[9] = ip.protocol;
+        memcpy(f + 12, &ip.from, 4);
+        memcpy(f + 16, &ip.to, 4);
+        memset(f + 20, 1, ip.options); // no-operation
+        uint8_t *t = f + 20 + ip.options;
         t[0] = sport >> 8; t[1] = sport;
         t[2] = dport >> 8; t[3] = dport;
         for (int i = 0; i < 4; i++) {
@@ -143,8 +167,8 @@ struct Rig {
         t[12] = 5 << 4;
         t[13] = flags;
         t[14] = 0x10; // window 4096
-        struct pbuf *p = pbuf_alloc(PBUF_RAW, sizeof(f), PBUF_RAM);
-        memcpy(p->payload, f, sizeof(f));
+        struct pbuf *p = pbuf_alloc(PBUF_RAW, length, PBUF_RAM);
+        memcpy(p->payload, f, length);
         nif.input(p, &nif);
     }
 };
@@ -446,4 +470,147 @@ TEST(tcp_backlog, flooding_every_listener_leaves_a_pcb_for_outgoing_connections)
     if (p) {
         tcp_abort(p);
     }
+}
+
+// A connection that the server closes first stays in TIME-WAIT. Returns the client's next sequence number.
+static uint32_t leave_in_time_wait(Rig &rig, uint16_t sport, uint16_t dport)
+{
+    Client c(rig, sport, dport);
+    EXPECT_TRUE(c.syn());
+    c.ack();
+    tcp_backlog_accepted(g_unaccepted.back());
+    tcp_close(g_unaccepted.back());
+    rig.inject(sport, dport, c.iss + 1, c.server_iss + 2, kFlagFin | kFlagAck);
+    EXPECT_TRUE((tcp_tw_pcbs != NULL) && (tcp_active_pcbs == NULL));
+    return c.iss + 2;
+}
+
+static int time_wait_count()
+{
+    int n = 0;
+    for (struct tcp_pcb *p = tcp_tw_pcbs; p; p = p->next) {
+        n++;
+    }
+    return n;
+}
+
+// A client that uses its port again gets its connection at once, and only its own old one is dropped.
+TEST(tcp_port_reuse, new_connection_from_a_port_in_time_wait)
+{
+    Rig rig;
+    listen_on(80, 8);
+    leave_in_time_wait(rig, 40000, 80);
+    const uint32_t next = leave_in_time_wait(rig, 40001, 80);
+    leave_in_time_wait(rig, 40002, 80);
+    ASSERT_EQ(time_wait_count(), 3);
+    Client again(rig, 40001, 80);
+    again.iss = next + 100000;
+    EXPECT_TRUE(again.syn()); // fails without the hook
+    EXPECT_EQ(time_wait_count(), 2);
+    const int accepted = (int)g_unaccepted.size();
+    again.ack();
+    EXPECT_EQ((int)g_unaccepted.size(), accepted + 1);
+}
+
+// The device's first sequence number is above everything the old connection used, however much it sent.
+TEST(tcp_port_reuse, sequence_numbers_go_on_above_the_old_connection)
+{
+    Rig rig;
+    listen_on(80, 8);
+    const uint32_t sent[] = { 0, 10000000, 1500000000 };
+    for (uint32_t bytes : sent) {
+        const uint32_t next = leave_in_time_wait(rig, 40000, 80);
+        ASSERT_EQ(time_wait_count(), 1);
+        tcp_tw_pcbs->snd_nxt += bytes;
+        const uint32_t old_end = tcp_tw_pcbs->snd_nxt;
+        Client again(rig, 40000, 80);
+        again.iss = next + 100000;
+        ASSERT_TRUE(again.syn());
+        EXPECT_TRUE(TCP_SEQ_GT(again.server_iss, old_end));
+        Client other(rig, 40001, 80); // the numbers of later connections go on from there
+        ASSERT_TRUE(other.syn());
+        EXPECT_TRUE(TCP_SEQ_GEQ(other.server_iss, again.server_iss));
+        while (tcp_active_pcbs) {
+            tcp_abort(tcp_active_pcbs);
+        }
+    }
+}
+
+// The client's new sequence number can be lower than the old one. The device then acknowledges the old connection, the
+// client resets it with the number from that acknowledgement, and repeats its SYN.
+TEST(tcp_port_reuse, new_connection_with_a_lower_sequence_number)
+{
+    Rig rig;
+    listen_on(80, 8);
+    const uint32_t next = leave_in_time_wait(rig, 40000, 80);
+    const uint32_t old_end = tcp_tw_pcbs->snd_nxt;
+    Client again(rig, 40000, 80);
+    again.iss = next - 100000000;
+    EXPECT_FALSE(again.syn());
+    ASSERT_EQ((int)g_sent.size(), 1);
+    EXPECT_EQ(g_sent[0].flags, kFlagAck);
+    rig.inject(40000, 80, g_sent[0].ack, 0, kFlagRst);
+    EXPECT_EQ(time_wait_count(), 0);
+    ASSERT_TRUE(again.syn());
+    EXPECT_TRUE(TCP_SEQ_GT(again.server_iss, old_end));
+}
+
+// The listener has no room for the first SYN. Another port that is used again must not lower the number for it.
+TEST(tcp_port_reuse, sequence_number_is_kept_for_a_syn_that_was_dropped)
+{
+    Rig rig;
+    listen_on(80, 8);
+    listen_on(21, 1);
+    const uint32_t next_other = leave_in_time_wait(rig, 40001, 80);
+    const uint32_t next = leave_in_time_wait(rig, 40000, 21);
+    tcp_tw_pcbs->snd_nxt += 50000000; // the newest is the first in the list
+    const uint32_t old_end = tcp_tw_pcbs->snd_nxt;
+    Client busy(rig, 41000, 21);
+    ASSERT_TRUE(busy.syn());
+    Client again(rig, 40000, 21);
+    again.iss = next + 100000;
+    EXPECT_FALSE(again.syn());
+    tcp_abort(tcp_active_pcbs);
+    Client other(rig, 40001, 80);
+    other.iss = next_other + 100000;
+    ASSERT_TRUE(other.syn());
+    ASSERT_TRUE(again.syn());
+    EXPECT_TRUE(TCP_SEQ_GT(again.server_iss, old_end));
+}
+
+// Only a TCP segment between the same two addresses and ports counts, wherever its header starts.
+TEST(tcp_port_reuse, other_addresses_protocols_and_ip_options)
+{
+    Rig rig;
+    listen_on(80, 8);
+    const uint32_t next = leave_in_time_wait(rig, 40000, 80);
+    IpHeader from, to, udp, options;
+    from.from = kOther;
+    to.to = kOther;
+    udp.protocol = 17;
+    options.options = 4;
+    rig.inject(40000, 80, next + 100000, 0, kFlagSyn, from);
+    rig.inject(40000, 80, next + 100000, 0, kFlagSyn, to);
+    rig.inject(40000, 80, next + 100000, 0, kFlagSyn, udp);
+    EXPECT_EQ(time_wait_count(), 1);
+    rig.inject(40000, 80, next + 100000, 0, kFlagSyn, options);
+    EXPECT_EQ(time_wait_count(), 0);
+}
+
+// A late copy of the first SYN, and other segments of the old connection, leave it as it is.
+TEST(tcp_port_reuse, old_segments_leave_time_wait_alone)
+{
+    Rig rig;
+    listen_on(80, 8);
+    const uint32_t next = leave_in_time_wait(rig, 40000, 80);
+    const int kinds[] = { kFlagAck, kFlagFin | kFlagAck, kFlagRst, kFlagSyn | kFlagAck };
+    for (int flags : kinds) {
+        rig.inject(40000, 80, next + 100000, 1, flags);
+        EXPECT_EQ(time_wait_count(), 1);
+    }
+    rig.inject(40000, 80, next - 2, 0, kFlagSyn);
+    rig.inject(40000, 80, next, 0, kFlagSyn); // not above what the device expects
+    rig.inject(40000, 21, next + 100000, 0, kFlagSyn);
+    rig.inject(40001, 80, next + 100000, 0, kFlagSyn);
+    EXPECT_EQ(time_wait_count(), 1);
 }
