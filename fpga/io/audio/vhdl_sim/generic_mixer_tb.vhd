@@ -16,6 +16,7 @@ entity generic_mixer_tb is
 end entity;
 
 architecture tb of generic_mixer_tb is
+    signal done        : boolean := false;
     signal clock       : std_logic := '0';
     signal reset       : std_logic;
     signal start       : std_logic;
@@ -96,7 +97,7 @@ begin
         wait;
     end process;
 
-    clock <= not clock after 10 ns;
+    clock <= not clock after 10 ns when not done else '0';
     reset <= '1', '0' after 100 ns;
 
     i_mut: entity work.generic_mixer
@@ -147,7 +148,8 @@ begin
         assert to_integer(signed(out_R)) = clipped(expected_R)
             report "right: " & integer'image(to_integer(signed(out_R))) & ", expected: " & integer'image(clipped(expected_R)) severity failure;
         report "PASS";
-        std.env.finish;
+        done <= true;
+        wait;
     end process;
 end architecture;
 
