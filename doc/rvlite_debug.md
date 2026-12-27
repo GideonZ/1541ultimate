@@ -20,6 +20,8 @@ specification, version 0.13.2.
     (gdb) target extended-remote localhost:3333
     (gdb) monitor reset halt
 
+How to set up VSCode with an FT232H or FT2232H, and load a program: see `debug_vscode.md`.
+
 | Configuration | FPGA          | IR length | `dtmcs`      | `dmi`        |
 |---------------|---------------|-----------|--------------|--------------|
 | `u64ii.cfg`   | Artix-7       | 6         | USER2 (0x03) | USER3 (0x22) |

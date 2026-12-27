@@ -1,0 +1,13 @@
+{
+    // Paths of the tools on this machine, used by launch.json and tasks.json
+    "rvlite.gdb": "/opt/build-tools/riscv/bin/riscv32-unknown-elf-gdb",
+    "rvlite.openocd": "openocd",
+    "rvlite.python": "python3",
+
+    // JTAG adapter: "ft232h" with "ftdi://ftdi:232h/1", or "ft2232h" with "ftdi://ftdi:2232h/1"
+    "rvlite.adapter": "ft232h",
+    "rvlite.adapterUrl": "ftdi://ftdi:232h/1",
+
+    // FPGA of the Ultimate 64-II: "50t" or "100t"
+    "rvlite.fpga": "50t"
+}

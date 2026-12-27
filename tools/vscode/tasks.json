@@ -1,0 +1,23 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "U64-II: load FPGA",
+            "type": "process",
+            "command": "${config:rvlite.python}",
+            "args": [
+                "${workspaceFolder}/tools/openocd/load_fpga.py",
+                "${workspaceFolder}/external/u64e2_${config:rvlite.fpga}.bit",
+                "--url", "${config:rvlite.adapterUrl}"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "U64-II: build application",
+            "type": "shell",
+            "command": "make -C tools && make -C target/libs/riscv/lwip && make -C target/u64ii/riscv/ultimate",
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$gcc"
+        }
+    ]
+}
