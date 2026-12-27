@@ -48,13 +48,13 @@ entropy source is behind them, since the output of a post-processed RNG looks
 the same either way. Whether bytes are owed at all is taken from the device's
 own report, not from GET_RANDOM's answer: an Ultimate 64 or Ultimate 64
 Elite owes them, once "WiFi Enabled" is set and it reports a wifi_mac in
-/v1/info. An Ultimate 64-II or C64 Ultimate (the Elite II and the C64 Ultimate) owes them as
-soon as its module reports a wifi_mac. Both owe them with the radio off too: the
-module then draws them from its SAR ADC entropy source. get-random-radio-off
-checks that on the products with the setting, by turning the radio off for the
-scenario and on again after it; the Ultimate 64-II has no setting the suite can
-switch (its menu's Enable and Disable are actions), so there it skips; it also
-skips where the suite reaches the device over WiFi. Any other product has to refuse.
+/v1/info. An Ultimate 64-II or C64 Ultimate (the Elite II and the C64 Ultimate)
+owes them the same way, or, on firmware without the setting, as soon as its
+module reports a wifi_mac. All owe them with the radio off too: the module then
+draws them from its SAR ADC entropy source. get-random-radio-off checks that by
+turning the radio off with the setting for the scenario and on again after it;
+it skips on a device without the setting, and where the suite reaches the device
+over WiFi. Any other product has to refuse.
 
 The UDP commands SEND_TO ($17), RECV_FROM ($18) and SET_PEER ($19) are
 checked the same way: a second host socket is the second address
@@ -63,11 +63,11 @@ sends from. On firmware without them, udp-primitives-probe reports 21 and
 the scenarios that use them fail.
 
 Supported on any Ultimate whose FPGA provides the command interface. The suite
-enables the "Command Interface" setting and restores it on exit. On an Ultimate
-64 or Ultimate 64 Elite it also sets "WiFi Enabled" and restores the stored
-setting on exit; a change of the setting turns the module's radio on or off at
-once. An Ultimate 64-II is left as it is. The suite must reach the device over
-Ethernet: get-random-radio-off turns the WiFi radio off.
+enables the "Command Interface" setting and restores it on exit. Where the
+device has "WiFi Enabled" and can owe random bytes, it sets that too and
+restores the stored setting on exit; a change of the setting turns the module's
+radio on or off at once. The suite must reach the device over Ethernet:
+get-random-radio-off turns the WiFi radio off.
 """
 
 import argparse
@@ -227,9 +227,10 @@ RESET_CYCLES = 3
 # The /v1/info products that draw GET_RANDOM bytes on the ESP32 (U64 == 1 in
 # product.cc), matched exactly since "Ultimate 64-II" starts with "Ultimate 64".
 U64_MK1_PRODUCTS = ("Ultimate 64", "Ultimate 64 Elite")
-# U64 == 2, the Ultimate 64 Elite II and the C64 Ultimate. It draws them too, but
-# has no "WiFi Enabled" setting: its radio is on from boot and the menu's Enable
-# and Disable are actions. Two names, because the name is not the build's:
+# U64 == 2, the Ultimate 64 Elite II and the C64 Ultimate. It draws them too, and
+# has the same "WiFi Enabled" setting (#1042). Firmware from before that has none:
+# its radio is on from boot and the menu's Enable and Disable are actions. Two
+# names, because the name is not the build's:
 #  - "Ultimate 64-II" is the only one this source tree has (product_name[6],
 #    product.cc:18, chosen by getProductId() for U64 == 2 at product.cc:96-97). The
 #    Elite II reports it, and so does a C64 Ultimate running a build of this tree.
@@ -1575,10 +1576,10 @@ def require_random(result, length: int) -> bytes:
 def read_wifi_setting(device, info) -> object:
     """CFG_WIFI_ENABLED as the device reports it, or None where it has none.
 
-    Asked only of the products that can owe bytes: the others either have no
-    such store or, on an Ultimate 64-II, one whose Wi-Fi items are actions.
+    Asked only of the products that can owe bytes. An Ultimate 64-II or C64
+    Ultimate has none on firmware from before #1042.
     """
-    if info.product not in U64_MK1_PRODUCTS:
+    if info.product not in GET_RANDOM_PRODUCTS:
         return None
     if CFG_WIFI_CATEGORY not in device.configs.category_names():
         return None
@@ -1602,9 +1603,9 @@ def wait_for_wifi_mac(device, info):
 def read_duty(device, wifi_original: dict[str, str]) -> "RandomDuty":
     """What GET_RANDOM owes on this device, from its report.
 
-    On an Ultimate 64 or Ultimate 64 Elite "WiFi Enabled" is set first, and its
-    stored value kept in `wifi_original` for the restore. An Ultimate 64-II has
-    no such setting and is taken as it is, radio on. A device that then cannot
+    Where the device has "WiFi Enabled" it is set first, and its stored value
+    kept in `wifi_original` for the restore. An Ultimate 64-II or C64 Ultimate
+    without the setting is taken as it is, radio on. A device that then cannot
     owe bytes fails this check, and the Failure is passed on for the
     GET_RANDOM scenarios to fail with.
     """
@@ -1647,9 +1648,7 @@ def random_duty(info) -> RandomDuty:
     """
     owed = info.product in GET_RANDOM_PRODUCTS
     if owed and not reports_wifi_mac(info):
-        enabled = (f"has {CFG_WIFI_ENABLED!r} set" if info.product in U64_MK1_PRODUCTS
-                   else "is taken as having its radio on")
-        raise Failure(f"this {info.product} {enabled} but reported no "
+        raise Failure(f"this {info.product}, its radio taken to be on, reported no "
                       f"wifi_mac in /v1/info within {WIFI_MAC_SECONDS:g}s, so its WiFi module "
                       f"did not start. Check that the WiFi module is fitted and starts, "
                       f"then run the suite again")
@@ -1872,29 +1871,29 @@ def wait_for_wifi_address(net: Net, wifi_mac: str, gone: bool, seconds: float) -
 def run_get_random_radio_off(net: Net, duty: RandomDuty, device, device_host: str) -> bool | None:
     """GET_RANDOM hands out bytes with the WiFi radio off, from the SAR ADC source.
 
-    On an Ultimate 64 or Ultimate 64 Elite, "WiFi Enabled" goes to Disabled for the
-    scenario, which turns the module's radio off at once, and back to Enabled after
-    it. The off counts as done once the Ultimate's WiFi interface has lost its address,
-    which it does on the module's EVENT_DISABLED; if it keeps it, the radio did not go
+    "WiFi Enabled" goes to Disabled for the scenario, which turns the module's
+    radio off at once, and back to Enabled after it. The off counts as done once
+    the Ultimate's WiFi interface has lost its address, which it does on the
+    module's EVENT_DISABLED; if it keeps it, the radio did not go
     off and the scenario fails rather than draw with the radio on. That the RF itself
     is off is the bench sniffer's check, not this suite's. The draws then come from
     the module's SAR ADC entropy source; one that meets the radio change may answer
     88, which Net retries.
 
-    Skips where it cannot work: on the Ultimate 64-II, whose radio is switched only
-    from its menu; where the suite reaches the device over WiFi (turning it off would
-    cut the suite off); and where the WiFi interface has no address before the
+    Skips where it cannot work: on a device without the setting, whose radio is
+    switched only from its menu; where the suite reaches the device over WiFi
+    (turning it off would cut the suite off); and where the WiFi interface has no address before the
     scenario (with a static address, or no AP), so the off could not be seen.
     """
     section("get-random-radio-off")
     if not random_expected(net, duty):
         return None
     check_start("GET_RANDOM hands out bytes with the radio off")
-    if duty.product not in U64_MK1_PRODUCTS:
+    info = device.info()
+    if read_wifi_setting(device, info) is None:
         check_skip(f"this {duty.product} has no {CFG_WIFI_ENABLED!r} setting to switch its "
                    f"radio with; its menu's Disable is an action the suite cannot reach")
         return None
-    info = device.info()
     wifi_mac = info.extra.get("wifi_mac", "") if reports_wifi_mac(info) else ""
     address = wifi_interface_address(net, wifi_mac) if wifi_mac else None
     try:
