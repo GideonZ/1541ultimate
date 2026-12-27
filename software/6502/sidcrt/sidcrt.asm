@@ -340,7 +340,7 @@ screenData4     .text 'SYSTEM: $D400 :'
                 .byte $ff, $20, 25
                 .byte $00 ;end
 
-screenData5     .text 'SID   : $D400 :'
+screenData5     .text 'NEEDS : $D400 :'
                 .byte $ff, $20, 25
                 .byte $00 ;end
 
