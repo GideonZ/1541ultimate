@@ -5,6 +5,7 @@ entries:
     cmd_buffer (noflash)
     wifi_modem:hacked_recv (noflash)
     rpc_dispatch:dispatch (noflash)
+    rpc_dispatch:cmd_send_eth_packet (noflash)
 
 [mapping:raw_u64_netif]
 archive: libesp_netif.a
