@@ -30,13 +30,14 @@ uses Ethernet only and shares its destination with video.
 A start replaces the destination on that interface. A stop ends the stream, whoever started it. An application
 therefore:
 
-1. Reads the list before a start and uses a free interface.
+1. Reads the list before a start and uses a free interface: one without an entry for this stream. For video over
+   Ethernet, there must be no debug stream either.
 2. Replaces another destination only if the user agrees.
 3. Stops a stream only while the list names its own address and port.
 
 ## Common rules
 
-- A UDP packet holds one stream packet.
+- A UDP packet holds one stream packet, of up to 1,452 bytes. Receive it whole.
 - Numbers of more than one byte are little endian. Bit 0 is the lowest bit.
 - Lost packets are not sent again. A packet can arrive twice; ignore the copy.
 
@@ -65,6 +66,8 @@ A picture has 384 x 272 pixels in PAL and 384 x 240 in NTSC. A pixel is a VIC co
 | 10-11 | Encoding | 0 | 2 |
 | from 12 | Data | Pixels | Code |
 
+Drop a packet with another encoding. Encoding 1 is a [palette packet](#palette-packets).
+
 ### Ethernet
 
 A packet has 780 bytes and holds 4 complete lines of 192 bytes, from top to bottom. A byte holds two pixels, the left
@@ -89,12 +92,12 @@ pixels takes about 54,000 bytes.
 
 Byte 8 can be 0. Such a picture repeats the frame number of the one before.
 
-No field names PAL or NTSC. After a picture of more than 240 lines, a receiver can assume PAL until the stream is
-started again.
+No field names PAL or NTSC. After a picture of more than 240 lines, a receiver can assume PAL until the packet
+numbers start at 0 again (not counting the wrap after 65535).
 
 **Lost packets.** A line is correct if it was decoded without a byte from after the gap. The rest of the picture is
-lost. Show the correct lines, or keep the previous picture. The next picture is not affected, because every picture is
-coded alone.
+lost. Show the correct lines, or keep the previous picture. If the last packet is lost, the number of lines is unknown; use
+that of the previous picture. The next picture is not affected, because every picture is coded alone.
 
 ## Palette packets
 
@@ -114,6 +117,8 @@ A packet is a palette packet if it has 60 bytes and bytes 4-5 hold 239. No video
 | 10-11 | 1 |
 | 12-59 | 16 colours in the order of the VIC colour numbers. Each has one byte for red, green and blue. |
 
+Without palette packets, a receiver uses VIC colours of its own choice.
+
 ## Audio packets
 
 The length tells the format:
@@ -126,12 +131,12 @@ The length tells the format:
 Code that is played as samples is loud noise. Packets of the other interface or of an earlier stream can still arrive
 after a change. A receiver therefore:
 
-1. Uses another local port for every start, and does not use an old one again for some time.
-2. Reads the entry of its stream in the list after the start, and plays silence until then.
+1. Uses another local port for every start, and does not use an old one again for a while, for example a minute.
+2. Reads the entry of its stream in the list after the start, and drops all packets until then.
 3. Accepts packets only from the `source_ip` of that entry, and only if it knows the `encoding`: `raw` (video) and
    `pcm` (audio) for Ethernet, `context` (video) and `rice` (audio) for WiFi.
 4. Drops packets with the wrong length for the interface, and WiFi packets that the decoder rejects.
-5. Uses a receive buffer of more than 1,440 bytes, so that no packet is cut to 770 bytes.
+5. Uses a receive buffer of more than 1,440 bytes. A smaller one can cut a packet to 770 bytes.
 6. Discards the audio of the earlier stream when a new one starts.
 
 ### Ethernet
@@ -163,7 +168,7 @@ is too long. Every packet can be decoded alone and has at most 1,440 bytes.
 
 If a packet would have 770 bytes, a byte of 0 is added at its end.
 
-**Unknown format.** Check bits 4-7 first. If they are not 0, drop the packet, play silence for the block and report an
+**Unknown format.** Check bits 4-7 first. If they are not 0, drop the packet, play 8 ms of silence and report an
 unknown format. Only bytes 0-1 and these bits have a known meaning then.
 
 **Channels.**
@@ -181,7 +186,7 @@ the audio and halves the rate before it is coded.
 
 ### Lost audio
 
-Compare the block number with the newest one received: `d = (number - newest) mod 65536`.
+Over WiFi, compare the block number with the newest one received: `d = (number - newest) mod 65536`.
 
 | `d` | Meaning |
 | --- | --- |
@@ -190,13 +195,15 @@ Compare the block number with the newest one received: `d = (number - newest) mo
 | 65520 to 65535 | Late by up to 16 blocks. Drop it. |
 | Any other value | The stream was started again or was away for longer. Continue from this block and fill nothing. |
 
-The block number, byte 3 and the end of the packet before the gap tell which pairs are missing. Fill a gap with audio
-of the same length, so that audio and video stay together:
+The block number, byte 3 and the end of the packet before the gap tell which pairs are missing. Over Ethernet, every
+missing packet number stands for 192 pairs; drop late packets there too.
+
+Fill a gap with audio of the same length, so that audio and video stay together:
 
 1. Take the last 20 ms before the gap, left plus right. Find the distance between 2 and 80 ms at which the earlier
    audio is most similar (largest normalised correlation).
-2. Repeat the audio of that distance on both sides, and fade it to silence over 40 ms. Limit each side to its peak in
-   the last 20 ms before the gap.
+2. Repeat the last part of the audio, as long as that distance, for left and right, and fade it to silence over 40 ms.
+   Limit left and right each to its peak in the last 20 ms before the gap.
 3. Blend into the audio after the gap over 2 ms.
 
 A simple receiver can play silence instead, with a fade of about 1 ms at both ends to avoid clicks.
