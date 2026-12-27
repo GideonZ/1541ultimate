@@ -133,7 +133,7 @@ begin
         if rising_edge(clock) then
             if reset = '1' then
                 exec_r <= c_execute_nop; 
-            elsif rdy_i = '1' or exec_r.valid = '0' then
+            elsif rdy_i = '1' then
                 exec_r <= exec_c;
             end if;
 -- synthesis translate_off
@@ -154,6 +154,8 @@ begin
     end process;
 
     exec_o <= exec_r;
-    rdy_o <= rdy_i or not exec_r.valid;
+    -- Also wait when there is no valid instruction in writeback: the data cache can be
+    -- busy by itself (invalidation), and does not accept a load or store in that cycle.
+    rdy_o <= rdy_i;
 
 end architecture;

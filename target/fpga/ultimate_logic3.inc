@@ -210,6 +210,10 @@ ALL_ULTIMATE_LOGIC := \
                 vhdl,neorv32,$(ROOT)/neorv32/rtl/core/mem/neorv32_imem.default.vhd \
                 vhdl,work,$(ROOT)/fpga/cpu_unit/vhdl_source/wishbone2memio.vhd \
                 vhdl,work,$(ULTIMATE_FPGA)/cpu_unit/vhdl_source/neorv32_wrapper.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata_pkg.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_usb.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_rtc.vhd \
+				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/ide64_ata.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_pkg.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/cart_slot_registers.vhd \
 				vhdl,work,$(ULTIMATE_FPGA)/cart_slot/vhdl_source/slot_timing.vhd \

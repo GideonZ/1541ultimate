@@ -3,6 +3,7 @@
 #include "rtc.h"
 #include "iec_log.h"
 #include "blockdev_file.h"
+#include "json_file.h"
 #include "filesystem_d64.h"
 #include <stdlib.h>
 #ifndef RUNS_ON_PC
@@ -1931,6 +1932,7 @@ IecCommandChannel::IecCommandChannel(IecDrive *dr, int ch) :
 {
     parser = new IecParser(this);
     wr_pointer = 0;
+    status_kept = false;
 }
 
 IecCommandChannel::~IecCommandChannel()
@@ -2743,6 +2745,63 @@ int IecCommandChannel::do_scratch(filename_t filenames[], int n)
     return 0;
 }
 
+bool IecCommandChannel::ide64_mode(void)
+{
+    return drive->ide64_mode();
+}
+
+// push_command() puts back the error the command before left, once this command is done.
+void IecCommandChannel::keep_status(void)
+{
+    status_kept = true;
+}
+
+// IDEDOS's speeder M-E in IDE64 mode (SI-116, doc/softiec_ide64_mode.md). The drive code
+// IDEDOS put in the buffer is not run; the IEC processor does what it does, once the
+// UNLISTEN after this command is over. The code names the channel of the file as the
+// operand of LDX #$60+sa; STX $53, which is 0 for a LOAD and 1 for a SAVE in every IDEDOS
+// seen, and what is taken when the code does not have it. A LOAD starts whatever the
+// state of that channel: one with nothing to read ends the LOAD at once. A SAVE starts only
+// on a file open for writing. IDEDOS does not read the status of the OPEN before it, so
+// after a failed one (63 for a name that exists) the drive refuses it, as a 1581 whose
+// drive code found no file does: it answers the start, as the host waits for that without a
+// timeout, and does not acknowledge the first byte, so IDEDOS stops with FILE DATA ERROR,
+// and the error channel still has the 63 (keep_status).
+int IecCommandChannel::do_ide64_speeder(bool save, int code_channel)
+{
+    int channel = save ? 1 : 0;
+    if ((code_channel >= 0) && (code_channel < 15)) {
+        IecChannel *code = drive->get_data_channel(code_channel);
+        // Only what was written: reopening a buffer does not clear it, and the 149 bytes of
+        // a SAVE's code leave the end of a LOAD's 218 in place.
+        if ((code->state == e_buffer) && (code->pointer <= 256)) {
+            for (int i = 0; i + 3 < code->pointer; i++) {
+                if ((code->buffer[i] == 0xA2) && ((code->buffer[i + 1] & 0xF0) == 0x60) &&
+                    (code->buffer[i + 2] == 0x86) && (code->buffer[i + 3] == 0x53)) {
+                    channel = code->buffer[i + 1] & 0x0F;
+                    break;
+                }
+            }
+        }
+    }
+    if (save) {
+        IecChannel *target = drive->get_data_channel(channel);
+        if ((target->state != e_file) || !target->f ||
+            ((target->name_to_open.access != e_write) && (target->name_to_open.access != e_append))) {
+            if (drive->log_every_operation()) {
+                log_line("IDEDOS speeder save refused, the file is not open for writing", NULL, 0, NULL, NULL, 0);
+            }
+            drive->request_fast_transfer(IEC_FAST_REFUSE, channel);
+            return 0;
+        }
+    }
+    drive->request_fast_transfer(save ? IEC_FAST_SAVE : IEC_FAST_LOAD, channel);
+    if (drive->log_every_operation()) {
+        log_line(save ? "IDEDOS speeder save" : "IDEDOS speeder load", NULL, 0, NULL, NULL, 0);
+    }
+    return 0;
+}
+
 int IecCommandChannel::do_cmd_response(uint8_t *data, int len)
 {
     memcpy(buffer, data, len);
@@ -3268,8 +3327,12 @@ t_channel_retval IecCommandChannel::push_command(uint8_t b)
     case 0x00: // end of data, command received in buffer
         wr_buffer[wr_pointer] = 0;
         if (wr_pointer) {
+            int kept_code = drive->last_error_code;
+            int kept_track = drive->last_error_track;
+            int kept_sector = drive->last_error_sector;
             drive->set_error(0, 0, 0);
             state = e_idle; // a reply nobody read belongs to the command before this one
+            status_kept = false;
             err = parser->execute_command(wr_buffer, wr_pointer);
             if (err) set_error(err);
             if (drive_failed()) {
@@ -3278,6 +3341,9 @@ t_channel_retval IecCommandChannel::push_command(uint8_t b)
                 // A command that answers with data, such as M-R or G-P, has it in the buffer.
                 bool reply = (state == e_status) && (last_byte >= 0) && (last_byte < 256);
                 log_line("command", wr_buffer, wr_pointer, reply ? "reply" : NULL, buffer, reply ? (last_byte + 1) : 0);
+            }
+            if (!err && status_kept) {
+                drive->set_error(kept_code, kept_track, kept_sector);
             }
         }
         wr_pointer = 0;
@@ -3292,6 +3358,8 @@ bool IecPartition::IsValid()
 {
     return fm->is_path_valid(GetFullPath());
 }
+
+static const size_t IEC_PARTITION_TOKENS = 2048;
 
 FRESULT IecFileSystem :: LoadPartitions(const char *path, const char *file)
 {
@@ -3313,7 +3381,7 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
 
     JSON_Object *root = JSON::Obj();
     JSON_List *json_parts = JSON::List();
-    root->add("version", 1);
+    root->add("version", JSON_FILE_VERSION);
     root->add("partitions", json_parts);
 
     for(int i=1; i<MAX_PARTITIONS; i++) {
@@ -3326,7 +3394,10 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
         }
     }
 
-    FRESULT fres = fm->fopen(path, filename, FA_CREATE_ALWAYS | FA_WRITE, &fo);
+    FRESULT fres = keep_unreadable_json_file(path, filename, IEC_PARTITION_TOKENS);
+    if (fres == FR_OK) {
+        fres = fm->fopen(path, filename, FA_CREATE_ALWAYS | FA_WRITE, &fo);
+    }
     if (fres == FR_OK) {
         const char *text = root->render();
         int len = strlen(text);
@@ -3345,19 +3416,10 @@ FRESULT IecFileSystem :: SavePartitions(const char *path, const char *filename)
 // alone, so the drive is never left without a partition.
 void IecFileSystem :: LoadPartitions(File *f)
 {
-    uint32_t size = f->get_size();
-    if ((size > 12288) || (size < 8)) { // max 12K partition paths file
-        return;
-    }
-    char *buffer = new char[size+1];
-    uint32_t transferred;
-    f->read(buffer, size, &transferred);
-    buffer[transferred] = 0;
-
-    JSON *root_json = NULL;
-    int tokens = convert_text_to_json_objects(buffer, transferred, 2048, &root_json);
-    if ((tokens > 0) && root_json && (root_json->type() == eObject)) {
-        JSON *servers_json = ((JSON_Object *)root_json)->get("partitions");
+    JSON_Object *root_json;
+    read_json_file(f, IEC_PARTITION_TOKENS, &root_json);
+    if (root_json) {
+        JSON *servers_json = root_json->get("partitions");
         if (servers_json && (servers_json->type() == eList)) {
             JSON_List *servers = (JSON_List *)servers_json;
             bool named[MAX_PARTITIONS] = { false };
@@ -3400,5 +3462,4 @@ void IecFileSystem :: LoadPartitions(File *f)
         }
     }
     delete root_json;
-    delete[] buffer;
 }

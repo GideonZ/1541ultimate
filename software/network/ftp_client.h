@@ -5,6 +5,10 @@
 #include "filemanager.h"
 
 #define FTP_MAX_RESPONSE 512
+#define FTP_LIST_BUFFER 1024 // also the longest line of a listing that is passed on whole
+
+// Called for each line of a directory listing, without its line feed.
+typedef void (*FTPListLine)(const char *line, void *context);
 
 class FTPClient
 {
@@ -30,7 +34,7 @@ public:
 
     int cwd(const char *path);
     int pwd(char *buf, int bufsize);
-    int list(const char *path, char *buf, int bufsize, int *bytes_read);
+    int list(const char *path, FTPListLine callback, void *context);
     int retr(const char *remote_path, File *file, int *bytes_read);
     int stor(const char *remote_path, File *file);
     int dele(const char *path);

@@ -12,29 +12,36 @@
 
 #define ROMS_DIRECTORY  "/prep/roms"
 #define CARTS_DIRECTORY "/prep/carts"
-#define HTML_DIRECOTRY "/prep/html"
+#define HTML_DIRECTORY "/prep/html"
 #define CFG_DIRECTORY  "/prep/config"
 
 // This fragment prepares a flash disk image from binary files in RAM, in order to flash
 // it into the DUT as one block, using the standard infrastructure.
 
-extern uint8_t _1541_bin_start;
-extern uint8_t _1571_bin_start;
-extern uint8_t _1581_bin_start;
-extern uint8_t _snds1541_bin_start;
-extern uint8_t _snds1571_bin_start;
-extern uint8_t _snds1581_bin_start;
-extern uint8_t _characters_901225_01_bin_start;
-extern uint8_t _kernal_901227_03_bin_start;
-extern uint8_t _basic_901226_01_bin_start;
-extern uint8_t _api_html_start[];
-extern uint8_t _api_html_end[1];
-extern uint8_t _rest_api_openapi_u64_yaml_start[];
-extern uint8_t _rest_api_openapi_u64_yaml_end[1];
-extern uint8_t _index_html_start[];
-extern uint8_t _index_html_end[1];
-extern uint8_t _iec_config_bin_start[];
-extern uint8_t _iec_config_bin_end[1];
+extern const uint8_t _1541_bin_start;
+extern const uint8_t _1571_bin_start;
+extern const uint8_t _1581_bin_start;
+extern const uint8_t _snds1541_bin_start;
+extern const uint8_t _snds1571_bin_start;
+extern const uint8_t _snds1581_bin_start;
+extern const uint8_t _characters_901225_01_bin_start;
+extern const uint8_t _kernal_901227_03_bin_start;
+extern const uint8_t _basic_901226_01_bin_start;
+extern const uint8_t _api_html_start[];
+extern const uint8_t _api_html_end[1];
+extern const uint8_t _rest_api_openapi_u64_yaml_start[];
+extern const uint8_t _rest_api_openapi_u64_yaml_end[1];
+extern const uint8_t _rest_api_openapi_u2_yaml_start[];
+extern const uint8_t _rest_api_openapi_u2_yaml_end[1];
+extern const uint8_t _index_html_start[];
+extern const uint8_t _index_html_end[1];
+extern const uint8_t _iec_config_bin_start[];
+extern const uint8_t _iec_config_bin_end[1];
+// Default tokenizer loader and profile, installed next to index.html.
+extern const uint8_t _special_js_start[];
+extern const uint8_t _special_js_end[1];
+extern const uint8_t _cbm_prg_studio_js_start[];
+extern const uint8_t _cbm_prg_studio_js_end[1];
 
 BlockDevice *prep_blk;
 FileDevice *prep_node;
@@ -59,7 +66,7 @@ static void create_dir(const char *name)
     printf("Creating '%s': %s\n", name, FileSystem :: get_error_string(fres));
 }
 
-static FRESULT write_file(const char *dir, const char *name, uint8_t *data, int length)
+static FRESULT write_file(const char *dir, const char *name, const uint8_t *data, int length)
 {
     File *f;
     uint32_t dummy;
@@ -78,11 +85,12 @@ static FRESULT write_file(const char *dir, const char *name, uint8_t *data, int 
     return fres;
 }
 
-static void copy_files(void)
+
+static void copy_files(const uint8_t *spec_start, const uint8_t *spec_end)
 {
     create_dir(ROMS_DIRECTORY);
     create_dir(CARTS_DIRECTORY);
-    create_dir(HTML_DIRECOTRY);
+    create_dir(HTML_DIRECTORY);
     create_dir(CFG_DIRECTORY);
     write_file(ROMS_DIRECTORY, "1581.rom", &_1581_bin_start, 0x8000);
     write_file(ROMS_DIRECTORY, "1571.rom", &_1571_bin_start, 0x8000);
@@ -93,9 +101,11 @@ static void copy_files(void)
 //    write_file(ROMS_DIRECTORY, "kernal.bin", &_kernal_901227_03_bin_start, 0x2000);
 //    write_file(ROMS_DIRECTORY, "basic.bin", &_basic_901226_01_bin_start, 0x2000);
 //    write_file(ROMS_DIRECTORY, "chars.bin", &_characters_901225_01_bin_start, 0x1000);
-    write_file(HTML_DIRECOTRY, "index.html", (uint8_t *)_index_html_start, (long int)_index_html_end - (long int)_index_html_start);
-    write_file(HTML_DIRECOTRY, "api.html", (uint8_t *)_api_html_start, (long int)_api_html_end - (long int)_api_html_start);
-    write_file(HTML_DIRECOTRY, "openapi.yaml", (uint8_t *)_rest_api_openapi_u64_yaml_start, (long int)_rest_api_openapi_u64_yaml_end - (long int)_rest_api_openapi_u64_yaml_start);
+    write_file(HTML_DIRECTORY, "index.html", (uint8_t *)_index_html_start, (long int)_index_html_end - (long int)_index_html_start);
+    write_file(HTML_DIRECTORY, "api.html", (uint8_t *)_api_html_start, (long int)_api_html_end - (long int)_api_html_start);
+    write_file(HTML_DIRECTORY, "openapi.yaml", (uint8_t *)spec_start, (long int)spec_end - (long int)spec_start);
+    write_file(HTML_DIRECTORY, "special.js", (uint8_t *)_special_js_start, (long int)_special_js_end - (long int)_special_js_start);
+    write_file(HTML_DIRECTORY, "cbm_prg_studio.js", (uint8_t *)_cbm_prg_studio_js_start, (long int)_cbm_prg_studio_js_end - (long int)_cbm_prg_studio_js_start);
     write_file(CFG_DIRECTORY, "iec_partitions.ipr", (uint8_t *)_iec_config_bin_start, (long int)_iec_config_bin_end - (long int)_iec_config_bin_start);
 }
 
@@ -139,20 +149,20 @@ int prepare_flashdisk_used(uint32_t mem_size)
     return (int)used;
 }
 
-int prepare_flashdisk(uint8_t *mem, uint32_t mem_size)
+int prepare_flashdisk(uint8_t *mem, uint32_t mem_size, const uint8_t *api_start, const uint8_t *api_end)
 {
     int pre = prepare_flashdisk_pre(mem, mem_size);
     if (pre) {
         return pre;
     }
-    copy_files();
+    copy_files(api_start, api_end);
     return prepare_flashdisk_used(mem_size);
 }
 
-void create(const uint32_t mem_size, const char *fn)
+void create(const uint32_t mem_size, const char *fn, const uint8_t *api_start, const uint8_t *api_end)
 {
     uint8_t *mem = new uint8_t[mem_size]; // from w25q_flash.cc
-    int used = prepare_flashdisk(mem, mem_size);
+    int used = prepare_flashdisk(mem, mem_size, api_start, api_end);
     printf("Used blocks: %d\n", used);
     FILE *fo = fopen(fn, "wb");    
     if (fo) {
@@ -165,6 +175,7 @@ void create(const uint32_t mem_size, const char *fn)
 
 int main(int argc, char **argv)
 {
-    create(0xBE8000, "fat_50t.bin");
-    create(0xA68000, "fat_100t.bin");
+    create(0xBE8000, "fat_50t.bin",  _rest_api_openapi_u64_yaml_start, _rest_api_openapi_u64_yaml_end);
+    create(0xA68000, "fat_100t.bin", _rest_api_openapi_u64_yaml_start, _rest_api_openapi_u64_yaml_end);
+    create(0x5F0000, "fat_u2pl.bin", _rest_api_openapi_u2_yaml_start, _rest_api_openapi_u2_yaml_end);
 }

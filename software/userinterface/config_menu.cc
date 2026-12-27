@@ -42,8 +42,9 @@ void ConfigBrowser :: init() // call on root!
 	this->keyb = get_ui()->get_keyboard();
 	window = new Window(screen, (screen->get_size_x() - 40) >> 1, 2, 40, screen->get_size_y()-3);
 	window->draw_border();
-    state->reload();
-	state->do_refresh();
+    if (reload_on_init()) {
+        state->do_refresh();
+    }
 }
 
 ConfigBrowserState :: ConfigBrowserState(Browsable *node, TreeBrowser *tb, int level) : TreeBrowserState(node, tb, level)
