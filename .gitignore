@@ -295,6 +295,9 @@ tools/c64/*.prg
 software/6502/sidcrt/target
 software/io/command_interface/tests/paletteCommandTest
 software/io/command_interface/tests/uciDeferralTest
+software/io/command_interface/tests/irqSwitchTest
+software/io/command_interface/tests/riscvIrqDispatcher.inc
+software/io/command_interface/tests/niosIrqDispatcher.inc
 software/io/rtc/tests/timezonesTest
 software/io/c64/tests/build
 *.d
