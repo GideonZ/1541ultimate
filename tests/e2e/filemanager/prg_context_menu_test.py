@@ -1506,6 +1506,8 @@ def main() -> int:
                             machine, fixtures, loc, rest_host, args.password))
 
         section("a mount that fails, with another disk in drive A")
+        with check("seed a new D64, as Delete has emptied the last one"):
+            fixtures.new_disk(rest_host, args.password)
         for action, open_entry in (("Mount & Run", open_disk_prg), ("Real Run", open_disk_prg),
                                    ("Run Disk", open_disk_image)):
             run_case(f"{action} reports the failed mount and starts nothing",
