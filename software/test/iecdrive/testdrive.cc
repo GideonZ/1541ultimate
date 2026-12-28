@@ -3000,6 +3000,12 @@ static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
     expect_iec_file(testname, dr, 2, "NOTES,S,R", "DATA");
     expect_iec_open_status_prefix(testname, dr, 2, "GAME,CRT,R", "62,");
     close_file(dr, 2);
+    static const char *no_type[] = { "PIC", "CODE", "TUNE" }; // a load without a type means a CBM type
+    for (int i = 0; i < 3; i++) {
+        expect_iec_open_status_prefix(testname, dr, 0, no_type[i], "62,");
+        close_file(dr, 0);
+    }
+    close_file(dr, 2);
     expect_iec_open_status_prefix(testname, dr, 2, "WRAPPED,P00", "62,");
     close_file(dr, 2);
 
@@ -3040,7 +3046,25 @@ static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
     expect_command_response(testname, dr, "S:README=\r", "01, FILES SCRATCHED,01,00\r");
     expect_command_response(testname, dr, "S:INNER=PRG\r", "01, FILES SCRATCHED,01,00\r");
 
-    // Rename, as the file manager sends it.
+    // Rename, as the file manager sends it to a drive on the serial bus: it leaves both types out.
+    // A name that two files list with is refused, or the wrong one would get the new name.
+    expect_command_response(testname, dr, "R:OTHER=GAME\r", "33,SYNTAX ERROR,00,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "GAME.D64", back, sizeof(back)) == 4);
+    REQUIRE(s11_read_host_file(fm, path, "GAME.CRT", back, sizeof(back)) == 3);
+    expect_command_ok(testname, dr, "R:PHOTO=PIC\r"); // the type is kept
+    REQUIRE(s11_read_host_file(fm, path, "PHOTO.JPE", back, sizeof(back)) == 5);
+    REQUIRE(s11_read_host_file(fm, path, "PIC.JPEG", back, sizeof(back)) == -1);
+    expect_command_ok(testname, dr, "R:SOUND=TUNE\r");
+    REQUIRE(s11_read_host_file(fm, path, "SOUND.SID", back, sizeof(back)) == 4);
+    expect_command_ok(testname, dr, "R:SOUND,MUS=SOUND\r");
+    expect_command_ok(testname, dr, "R:SOUND.SID=SOUND.MUS\r"); // full names stay full names
+    REQUIRE(s11_read_host_file(fm, path, "SOUND.SID", back, sizeof(back)) == 4);
+    expect_command_ok(testname, dr, "R:PLAIN2=PLAIN\r");
+    REQUIRE(s11_read_host_file(fm, path, "PLAIN2", back, sizeof(back)) == 3);
+    expect_command_ok(testname, dr, "R:SUB.DIR2=SUB.DIR\r");
+    expect_command_ok(testname, dr, "R:SUB.DIR=SUB.DIR2\r");
+    expect_command_response(testname, dr, "R:X=NOFILE\r", "62,FILE NOT FOUND,00,00\r");
+    // As with the types.
     expect_command_ok(testname, dr, "R:DISK,D64=GAME,D64\r");
     REQUIRE(s11_read_host_file(fm, path, "DISK.D64", back, sizeof(back)) == 4);
     REQUIRE(s11_read_host_file(fm, path, "GAME.D64", back, sizeof(back)) == -1);

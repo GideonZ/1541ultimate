@@ -1626,6 +1626,10 @@ The type can be given with the name, in the forms IDEDOS and its file manager se
 * `S:NAME=D64` scratches that file, and `S:NAME=PRG` or `=P` a program.
 * `R:NEW,D64=OLD,D64` renames it; the type can change, and is kept when the new name has none. A
   directory, an x00 file and a file in a disk image keep their type.
+* `R:NEW=OLD` is what the file manager sends to a drive on the serial bus: it leaves both types
+  out there. `OLD` is then the listed name of a file of any type, which it keeps. When two or
+  more files list with that name the answer is `33` and none is renamed, as nothing tells which
+  one is meant. Without a file of that listed name, `OLD` is the full name as with the mode off.
 * A disk image has the CBM types only, so `NAME,TXT` written into one becomes a PRG `NAME.TXT`.
 * `$:*=D64` lists the files of a type.
 
@@ -1634,8 +1638,8 @@ matches the start of the host name, so `LOAD"THE LAST*"` still works. Two names 
 alike: the first is opened, as ideservd does it, but a scratch of that name without wildcards
 answers `33` and scratches neither.
 
-A name without a type means what it does with the mode off, so `GAME.D64` still works in every
-command, and `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64` that lists as `GAME`. A name
+But for the rename, a name without a type means what it does with the mode off, so `GAME.D64`
+still works in every command, and `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64` that lists as `GAME`. A name
 is taken for a new PRG, SEQ, USR or REL file as SI-035 has it, and for a file of another type
 only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type.
 
@@ -2332,8 +2336,8 @@ left for someone else to answer before the work can start.
 | C14 | `R` across directories | IDE 15.2.3 renames or moves a file between directories. `SD parse_rename()` answers `62,FILE NOT FOUND` when the two paths differ. HD 9-26 says the two names must be in the same partition. | **The move wins** (SI-074). Precedence rule 3 would put SD over IDE, but the drive already moved the entry, a test asserts it, and no program has been named that needs the `62`; taking the move away would break working programs to satisfy a rule of precedence. |
 | C15 | The two identification bytes in a listing header | 917 reports that this drive prints `00 2a` where a CMD HD prints `hd 1h`, and calls the difference harmless. `SD dirheader[]` prints the disk id `IK` and the DOS version `2A`. | **Keep `00 2a`.** The field is a claim about the device: `1H` is the CMD HD's own DOS version, and a drive that answers `UI` with its own identification string (SI-114) should not print a CMD HD's version in its listings. sd2iec prints a made up id and `2A` for the same reason, so the shape of the current answer is the one an sd2iec-like device gives. |
 | C16 | The low byte of a line's link pointer | 917 reports that a CMD HD prints `01 01` on every line and that this drive prints something else. SD README defines the low byte as `(filesize MOD 254)+2`, and GSD documents it. | **Keep the remainder** (SI-133). It is what sd2iec does, its author documented it, and it is the only way a program can learn a file's exact length from a listing. A program that reads the link as an end-of-program marker is unaffected, because the byte is never 0 and the high byte stays 1. |
-| C17 | The type of a host file that has no CBM type, in IDE64 mode | SI-072 and this drive with the mode off list `GAME.D64` as `SEQ` under its whole name. IDE takes the extension as the type for a CD-ROM (section 4), and `IDS fillname()` does for a PC's files. | **The extension is the type** (SI-116a), with the mode on only. IDEDOS's file manager copies a file under the name and type it lists with, and names it with both in a copy, a delete and a rename, so any other answer changes the file's name on the way. |
-| C18 | A name without a type in IDE64 mode | IDE 7.2 and 15.2.2: no type means any type, "so watch out! As there's no way to recover a deleted file". | **What it means with the mode off** (SI-116a): `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64`. A program written for this drive goes on working when the mode is turned on, and a scratch without a type does not take files of other types with it. The file manager is not affected, as it sends the type. |
+| C17 | The type of a host file that has no CBM type, in IDE64 mode | SI-072 and this drive with the mode off list `GAME.D64` as `SEQ` under its whole name. IDE takes the extension as the type for a CD-ROM (section 4), and `IDS fillname()` does for a PC's files. | **The extension is the type** (SI-116a), with the mode on only. IDEDOS's file manager copies a file under the name and type it lists with, and names it with both in a copy and a delete, so any other answer changes the file's name on the way. |
+| C18 | A name without a type in IDE64 mode | IDE 7.2 and 15.2.2: no type means any type, "so watch out! As there's no way to recover a deleted file". | **What it means with the mode off** (SI-116a): `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64`. A program written for this drive goes on working when the mode is turned on, and a scratch without a type does not take files of other types with it. The file manager is not affected, as it sends the type with these. It does not in a rename on a serial drive, so there a name without a type is that of a file of any type, when there is only one; IDE 15.2.3 does not say which of several is taken, and `33` renames none. |
 | C19 | Two long host names that shorten to one name | `IDS README`: "If duplicates come up they're filtered out, so some files might be missing." | **Both are listed** (SI-116a), an open and a rename take the first, and a scratch of that name without wildcards answers `33`, because it could delete the wrong one. |
 
 

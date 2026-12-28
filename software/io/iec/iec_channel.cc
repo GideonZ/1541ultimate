@@ -1062,6 +1062,37 @@ static FRESULT find_rendered_iec_child(FileManager *fm, const char *full_dir,
     return FR_NO_FILE;
 }
 
+// Counts the entries of a directory that list under a name in IDE64 mode, whatever their type
+// (SI-116a), and gives the host name and the listed type of the first.
+static int ide64_count_listed(FileManager *fm, const char *full_dir, const char *name,
+                              mstring& actual_name, FileInfo *out_info, char *out_type)
+{
+    Directory *dir = NULL;
+    if (fm->open_directory(full_dir, &dir) != FR_OK) {
+        return 0;
+    }
+    int count = 0;
+    FileInfo info(INFO_SIZE);
+    while (dir->get_entry(info) == FR_OK) {
+        if ((info.attrib & AM_VOL) || !info.lfname[0]) {
+            continue;
+        }
+        char listed_name[24], listed_type[4];
+        ide64_entry_name(fm, full_dir, &info, listed_name, listed_type);
+        if (!pattern_match(name, listed_name, false)) {
+            continue;
+        }
+        if (++count == 1) {
+            char entry[80];
+            actual_name = info.generate_fat_name(entry, sizeof(entry));
+            out_info->copyfrom(&info);
+            strcpy(out_type, listed_type);
+        }
+    }
+    delete dir;
+    return count;
+}
+
 FRESULT resolve_directory_path(FileManager *fm, IecPartition *partition,
                                       mstring path, mstring& full_path,
                                       mstring *relative_path = NULL)
@@ -2797,10 +2828,37 @@ int IecCommandChannel::do_rename(filename_t &src, filename_t &dest)
 {
     REFUSE_WHEN_WRITE_PROTECTED();
     mstring works, workd;
-    const char *src_path = ConstructPath(works, src, e_any, e_read);
+    const char *src_path = NULL;
     FileInfo info(INFO_SIZE);
-    FRESULT fres = src_path ? fm->fstat(src_path, info) : FR_NO_PATH;
-    if (fres == FR_OK) {
+    FRESULT fres = FR_NO_FILE;
+
+    // IDEDOS's file manager leaves the types out of a rename on a serial drive. The old name is
+    // then the listed one: the only file of that name is meant, and of two or more none is, as
+    // the first would often be the wrong one (SI-116a).
+    int listed = 0;
+    if (iec_ide64_names && !src.typed && !src.has_wildcard) {
+        GETPARTITION(src.partition, partition, 0);
+        mstring dir, entry;
+        if (resolve_directory_path(fm, partition, src.path, dir) == FR_OK) {
+            listed = ide64_count_listed(fm, dir.c_str(), src.filename.c_str(), entry, &info, src.type);
+        }
+        if (listed > 1) {
+            return ERR_SYNTAX_ERROR_NAME;
+        }
+        if (listed == 1) {
+            src.typed = true; // which the new name keeps when it has none
+            works = dir;
+            append_path_component(works, entry.c_str());
+            fres = FR_OK;
+        }
+    }
+    if (!listed) {
+        src_path = ConstructPath(works, src, e_any, e_read);
+        fres = src_path ? fm->fstat(src_path, info) : FR_NO_PATH;
+    }
+    if (listed) {
+        // found above
+    } else if (fres == FR_OK) {
         use_found_name(works, info);
     } else {
         GETPARTITION(src.partition, partition, 0);
