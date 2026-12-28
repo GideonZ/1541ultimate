@@ -280,7 +280,7 @@ public:
     FRESULT create_dir(const char *pathname);
 
 	FRESULT open_directory(const char *path, Directory **dir, FileInfo *info = NULL);
-    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern);
+    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern, bool hidden = false);
     FRESULT print_directory(const char *path);
     FRESULT load_file(const char *path, const char *filename, uint8_t *mem, uint32_t maxlen, uint32_t *transferred);
     FRESULT save_file(bool overwrite, const char *path, const char *filename, const uint8_t *mem, uint32_t len, uint32_t *transferred);
