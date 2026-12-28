@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos - April 2019
 ;
-; Copyright (c) 2019-2023 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2019-2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; Info:
 ;  Editing the source code should be done in a text editor which supports UTF-8.
@@ -62,7 +62,7 @@ ZERO_PAGE_ADDRESSES_MUS = [
                 .byte >baseCrt.startNMI
                 .byte 'C' + $80, 'B' + $80, 'M' + $80, '8', '0'   ; CBM80
 
-                .text 0, 'Ultimate MUS Player Cartridge V1.0b - Copyright (c) 2019-2023 Wilfred Bos / Gideon Zweijtzer', 0
+                .text 0, 'Ultimate MUS Player Cartridge V1.1 - Copyright (c) 2019-2026 Wilfred Bos / Gideon Zweijtzer', 0
 
 baseCrt         .binclude 'basecrt.asm'
 
@@ -118,12 +118,7 @@ baseCrt         .binclude 'basecrt.asm'
                 sta songlengths.DEFAULT_SONG_LENGTH
 
                 jsr setupSldb
-+
-                lda PLAYER_LOCATION
-                sta $ab
-                lda #$00
-                sta $aa
-                jmp runPlayer
++               jmp runPlayer
 
 ;##################################################
 
@@ -429,17 +424,15 @@ notEmpty2       rts
 
 setMusExtraPlayerVars
                 lda #$00                ; disable mus for the extra player since colors are handled by the crt
-                ldy extraPlayer.musTuneFlag
-                ldx extraPlayer.musTuneFlag + 1
-                jmp setValue
+                ldy #extraPlayer.musTuneFlag - extraPlayer
+                jmp setExtraPlayerValue
 
 setMusPlayerVars
                 lda #20 - 1
                 sec
                 sbc MUS_NUMBER_OF_LINES
-                ldy player.offNumLines
-                ldx player.offNumLines + 1
-                jmp setValue
+                ldy #player.offNumLines - player
+                jmp setPlayerValue
 
 writeScreenLabels
                 lda SCREEN_LOCATION
@@ -536,12 +529,6 @@ noMoreSids
                 lda #$fe            ; $fe/$ff are now used to write to screen
                 sta screenWriteAddress + 1
 
-                lda SID_HEADER_LO   ; backup sid header address
-                sta $f7
-
-                lda SID_HEADER_HI
-                sta $f8
-
                 lda #$03
                 ldx MUS_NUMBER_OF_LINES
                 beq +
@@ -599,7 +586,7 @@ songlengths     .binclude 'songlengths.asm'
 colorCodes      .byte $90, $05, $1c, $9f, $9c, $1e, $1f, $9e, $81, $95, $96, $97, $98, $99, $9a, $9b;
 
                 .enc 'screen'
-screenData1     .text '  *** THE ULTIMATE C-64 MUS PLAYER ***  '
+screenData1     .text '*** THE ULTIMATE C-64 MUS PLAYER 1.1 ***'
                 .byte $ff, $40, 40  ; line
                 .byte $ff, $20, 40  ; empty line
                 .byte $00 ;end
@@ -619,7 +606,7 @@ screenData4     .text 'SYSTEM: $D400 :'
                 .byte $ff, $20, 25
                 .byte $00 ;end
 
-screenData5     .text 'SID   : $D400 :'
+screenData5     .text 'NEEDS : $D400 :'
                 .byte $ff, $20, 25
                 .byte $00 ;end
 

@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2019 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   Reads the song lengths from the associated SSL file.
@@ -14,6 +14,8 @@
 ; CONSTANTS
 LOCATION_SSL = $b000
 DEFAULT_SONG_LENGTH = $ac
+
+                .cerror (LOCATION_SSL & $ff) != 0, "LOCATION_SSL must be page aligned"
 
 ; loadSongLengths: Loads the song lengths to specified address.
 ;                  The song lengths will be placed at $B000 of the cartridge ROM when
@@ -26,99 +28,76 @@ DEFAULT_SONG_LENGTH = $ac
 ;   - $ab: hi-byte of address where the song lengths should be written to.
 ;   - $ac: default song length in minutes
 loadSongLengths
-                jsr isSslValid
-                bne defaultTime
-
-                lda #<LOCATION_SSL
-                sta $ad
+                ldy #<LOCATION_SSL
+                sty $ad
                 lda #>LOCATION_SSL
                 sta $ae
+                jsr isSslValid      ; C = 0 when no SSL is found, writeAddress preserves C
 
-                ldy #$00
--               lda ($ad),y
-                jsr writeAddress
+                inx
+-               lda DEFAULT_SONG_LENGTH
+                bcc +
+                lda ($ad),y         ; minutes
++               jsr writeAddress
                 iny
-                lda ($ad),y
-                jsr writeAddress
+                lda #$00
+                bcc +
+                lda ($ad),y         ; seconds
++               jsr writeAddress
                 iny                 ; after INC Y, Y is always even
                 bne +
                 inc $ab
                 inc $ae
 +               dex
-                cpx #$ff
                 bne -
                 rts
 
+; isSslValid: checks if the first song length at LOCATION_SSL is a BCD value other than 00:00
+; output: C = 1 when valid, C = 0 when no SSL is found or the value is invalid
 isSslValid      lda LOCATION_SSL
                 cmp #$a0
-                bcs notValid        ; set default time when value is no BCD value
+                bcs notValid        ; no BCD value
                 and #$0f
                 cmp #$0a
-                bcs notValid        ; set default time when value is no BCD value
+                bcs notValid        ; no BCD value
 
                 lda LOCATION_SSL
-                bne valid
-                lda LOCATION_SSL + 1
-                beq notValid        ; when value is $0000 then no SSL file is found
-valid           lda #$00
+                ora LOCATION_SSL + 1
+                cmp #$01            ; C = 0 when value is $0000, then no SSL file is found
                 rts
-notValid        lda #$01
-                rts
-
-defaultTime     ldy #$00            ; set default song lengths to 5 minutes when no SSL or invalid song length is found
--               lda DEFAULT_SONG_LENGTH
-                jsr writeAddress
-                iny
-                lda #$00
-                jsr writeAddress
-                iny
-                bne +
-                inc $ab
-+               dex
-                cpx #$ff
-                bne -
+notValid        clc
                 rts
 
 displayCurSongLength
                 jsr isSslValid
-                bne dontWriteSongLength     ; if there is no ssl available then don't display default time for normal player
+                bcc dontWriteSongLength     ; if there is no ssl available then don't display default time for normal player
 
                 lda SCREEN_LOCATION
-                clc
-                adc #$03
+                adc #$03 - 1        ; C = 1
                 sta $ff
-                lda #$bd
+                lda #$bb
                 sta $fe
 
                 lda SONG_TO_PLAY
                 asl
                 tax
 
-                inx
-                ldy #$02
--               lda LOCATION_SSL,x
-                pha
-                and #$0f
-                clc
-                adc #$30
-                jsr screenWrite
+                ldy #$00
+                lda LOCATION_SSL,x  ; minutes
+                jsr writeBcd
+                lda #':' - '0'
+                jsr writeDigit
+                lda LOCATION_SSL + 1,x  ; seconds
+writeBcd        pha
+                lsr
+                lsr
+                lsr
+                lsr
+                jsr writeDigit
                 pla
-                lsr
-                lsr
-                lsr
-                lsr
-                clc
-                adc #$30
-                dec $fe
--               jsr screenWrite
-                cpy #$02
-                bne +
-                dey
-                lda #':'
-                bne -
-+
-                dex
-                dey
-                bpl --
+                and #$0f
+writeDigit      ora #'0'
+                jsr screenWrite
+                iny
 dontWriteSongLength
                 rts

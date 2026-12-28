@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2019 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   Common routines and data used by the SID and MUS cartridges.
@@ -99,58 +99,40 @@ cleanUpRoutine
                 sta zeroPageWrite + 1
 zeroPageWrite   sty $00
                 inx
-                jmp -
+                bne -               ; always, the list is shorter than 256 entries
 +               rts
                 .here
 cleanUpRoutineEnd
 
+; The extra player occupies its code and variables up to the song length table, followed by
+; the table itself with two bytes per song. setupSldb writes ((songs - 1) & $ff) + 1 entries,
+; so the size in pages is (songLength + 2 + ((songs - 1) & $ff) * 2 + 255) >> 8.
+EXTRA_PLAYER_ROUNDED_SIZE = extraPlayer.songLength + 2 + 255
+
 calculateExtraPlayerSize
-                ; extra player size is (extraPlayerEnd - extraPlayer + 1 + numberOfSongs * 2) >> 8
-                ldy #$0e            ; get number of songs
+                ldy #$0e            ; get number of songs (lo-byte)
                 jsr readHeader
-                sta $aa
-                ldy #$0f            ; get number of songs
-                jsr readHeader
-                sta $ab
-
-                lda $aa
-                asl
-                sta $aa
-                lda $ab
-                rol
-                sta $ab
-
-                lda $aa
-                clc
-                adc #<extraPlayerEnd
-                sta $aa
-                lda $ab
-                adc #>extraPlayerEnd
-                sta $ab
-
-                lda $aa
+                ldx #>EXTRA_PLAYER_ROUNDED_SIZE
                 sec
-                sbc #<extraPlayer
-                sta $aa
-                lda $ab
-                sbc #>extraPlayer
-                sta $ab
-
-                inc $aa
+                sbc #$01
+                asl                 ; (songs - 1) * 2
                 bcc +
-                inc $ab
-+
-                lda $ab
-                sta EXTRA_PLAYER_SIZE
+                inx
+                clc
++               adc #<EXTRA_PLAYER_ROUNDED_SIZE
+                bcc +
+                inx
++               stx EXTRA_PLAYER_SIZE
                 rts
 
+; input: AC - SID address, YR - offset of the volume address field in the extra player header
 writeSidVolAddr pha
                 asl
                 asl
                 asl
                 asl
                 ora #$18
-                jsr setValue
+                jsr setExtraPlayerValue
                 pla
                 lsr
                 lsr
@@ -175,10 +157,20 @@ writeNextAddress
                 iny
                 jmp writeAddress
 
-getVariableWord jsr getVariableByte
+; Copy a variable word to the location that a field of the extra player points to.
+; input: YR - offset of the variable word, XR - offset of the field in the extra player header
+setExtraPlayerWordFromVar
+                stx $a6
+                jsr getVariableByte ; lo-byte
                 tax
                 iny
-                jmp readScreen
+                jsr readScreen      ; hi-byte
+                pha
+                txa
+                ldy $a6
+                jsr setExtraPlayerValue
+                pla
+                jmp writeNextAddress
 
 setScreenLocPointer
                 lda #$00
@@ -202,90 +194,24 @@ isPlayZero      jsr getPlayLo
                 jsr getPlayHi
 +               rts
 
-enableExtraPlayerCalls
-                jsr isPlayZero
-                beq noExtraPlayWithFF
-+
-                lda #$20            ; JSR
-                ldy player.offExtraPlay1
-                ldx player.offExtraPlay1 + 1
-                jsr setValue
-                lda #$00            ; lo-byte of extra player
-                jsr writeNextAddress
-                lda EXTRA_PLAYER_LOCATION
-                jsr writeNextAddress
+; Write a value to the location that a header field of the (extra) player points to.
+; The location is relative to relocator.BASE_PAGE.
+; input: AC - value, YR - offset of the field in the player / extra player header
+; output: AC preserved (flags reflect AC), XR clobbered, YR = 0 and $aa/$ab point to the
+;         location so that writeNextAddress can write the following bytes
+setExtraPlayerValue
+                ldx extraPlayer + 1,y   ; hi-byte of the location offset
+                pha
+                lda extraPlayer,y       ; lo-byte of the location offset
+                jmp setValueAtAX
 
-extraPlayForFF  lda #$20            ; JSR
-                ldy player.offExtraPlay2
-                ldx player.offExtraPlay2 + 1
-                jsr setValue
-                lda #$00            ; lo-byte of extra player
-                jsr writeNextAddress
-                lda EXTRA_PLAYER_LOCATION
-                jsr writeNextAddress
-
-                lda #$4c            ; JMP
-                ldy player.offExtraPlay3
-                ldx player.offExtraPlay3 + 1
-                jsr setValue
-                lda #<extraPlayer.initMain      ; lo-byte of extra player init routine
-                jsr writeNextAddress
-                lda EXTRA_PLAYER_LOCATION
-                jmp writeNextAddress
-
-noExtraPlayWithFF
-                jsr isPlayZero
-                bne +
-
-                lda #$01
-                sta CANT_PAUSE      ; can't pause tune when play address is zero since it runs in its own IRQ
-
-+               lda EXTRA_PLAYER_LOCATION
-                beq noExtraPlayer
-
-                jsr isBasic
-                cmp #$01            ; when BASIC tune then always play song in an endless loop and don't allow subtune changes via keyboard
-                beq playInLoop
-
-                lda SCREEN_LOCATION ; read screen hi-byte
-                and #$f0
-                cmp #$d0            ; when screen is located at $Dxxx then don't allow extra player since screen cannot be updated
-                beq playInLoop
-
-                ; remove loop so that extra player is called for subtune selection via keyboard
-
-                lda #$60
-                ldy player.offPlayLoop
-                ldx player.offPlayLoop + 1
-                jsr setValue
-playInLoop
-                lda #$ea            ; NOP
-                ldy player.offExtraPlay1
-                ldx player.offExtraPlay1 + 1
-                jsr setValue
-                jsr writeNextAddress
-                jsr writeNextAddress
-                jmp extraPlayForFF
-
-noExtraPlayer   lda #$ea            ; NOP
-                ldy player.offExtraPlay1
-                ldx player.offExtraPlay1 + 1
-                jsr setValue
-                jsr writeNextAddress
-                jsr writeNextAddress
-
-                ldy player.offExtraPlay2
-                ldx player.offExtraPlay2 + 1
-                jsr setValue
-                jsr writeNextAddress
-                jmp writeNextAddress
-
-setValue        pha
-                tya
-                sta $aa
+setPlayerValue  ldx player + 1,y        ; hi-byte of the location offset
+                pha
+                lda player,y            ; lo-byte of the location offset
+setValueAtAX    sta $aa
                 txa
                 clc
-                adc relocator.BASE_ADDRESS
+                adc relocator.BASE_PAGE
                 sta $ab
                 pla
                 ldy #$00
@@ -293,10 +219,9 @@ setValue        pha
 
 isRsid          ldy #$00
                 jsr readHeader
-                ldy #$01
                 cmp #'R'            ; check if RSID file
-                beq +
-                ldy #$00
+                bne +
+                iny
 +               tya
                 cmp #$01
                 rts
@@ -308,15 +233,12 @@ isBasic         ldy #$77
                 cmp #$01
                 rts
 
-setSpeedFlags   ldy player.offSpeed1
-                ldx player.offSpeed1 + 1
-                jsr setValue
-                ldy player.offSpeed2
-                ldx player.offSpeed2 + 1
-                jsr setValue
-                ldy player.offSpeed3
-                ldx player.offSpeed3 + 1
-                jmp setValue
+setSpeedFlags   ldy #player.offSpeed1 - player
+                jsr setPlayerValue
+                ldy #player.offSpeed2 - player
+                jsr setPlayerValue
+                ldy #player.offSpeed3 - player
+                jmp setPlayerValue
 
 copyPlayer      lda #>player
                 sta $ab
@@ -351,7 +273,7 @@ copyExtraPlayer lda #>extraPlayer
                 lda #<extraPlayer
                 sta $aa
 
-                ldx #(extraPlayerEnd - extraPlayer) / 256 + 1      ; size player in blocks of $0100
+                ldx #EXTRA_PLAYER_ROUNDED_SIZE / 256    ; code and variables in blocks of $0100, fits in EXTRA_PLAYER_SIZE
                 ldy EXTRA_PLAYER_LOCATION
                 lda extraPlayer.headerSize
                 jmp copyPlayerLoop
@@ -415,9 +337,7 @@ prepareSidHeader
                 sta (SID_HEADER_LO),y
 +               rts
 
-runPlayer       lda $aa
-                pha
-                lda $ab
+runPlayer       lda PLAYER_LOCATION     ; save it, cleanupMemory clears it
                 pha
 
                 jsr cleanupMemory
@@ -429,8 +349,8 @@ runPlayer       lda $aa
 
                 pla
                 sta $ab
-                pla
-                sta $aa
+                lda #$00
+                sta $aa             ; $aa/$ab points to the player
                 jmp $0100
 
 copyChars       lda CHARROM_LOCATION
@@ -506,42 +426,28 @@ writeSongDigit  jsr screenWrite
 ; speed flag of tune 32 is also used for tunes 33 - 256
 ; (old implementation is not supported since current SID collections don't have them anymore)
 ; input: AC - song number to calculate the speed flag for
-; speed flags most be set to $0100-$0103
-calcSpeedFlag   pha
-                ldy #$12            ; byte 4 of speed flags
-                jsr readHeader
-                sta $0100
-                ldy #$13            ; byte 3 of speed flags
-                jsr readHeader
-                sta $0101
-                ldy #$14            ; byte 2 of speed flags
-                jsr readHeader
-                sta $0102
-                ldy #$15            ; byte 1 of speed flags
-                jsr readHeader
-                sta $0103
-                pla
-
-                cmp #32             ; check if less than 32
+; output: AC - speed flag (0 or 1)
+calcSpeedFlag   cmp #32             ; check if less than 32
                 bcc +
                 lda #32 - 1         ; select song 32
 +               tay
-                and #$07
+                and #$07            ; bit number within the speed flag byte
                 tax
                 tya
 
                 lsr
                 lsr
-                lsr
-                and #$03
+                lsr                 ; byte number 0-3, counted from the least significant byte
                 eor #$03
+                clc
+                adc #$12            ; speed flags are stored big-endian at header offset $12-$15
                 tay
-                lda $0100,y
--               dex
-                bmi +
-                lsr
+                jsr readHeader
+-               lsr                 ; shift the selected bit into carry
+                dex
                 bpl -
-+               and #$01
+                lda #$00
+                rol
                 rts
 
 ; input is high address for which the correct bank should be calculated
@@ -592,8 +498,11 @@ getPlayLo       ldy #$0c            ; get play address lo-byte (note that SID he
 getPlayHi       ldy #$0d            ; get play address hi-byte (note that SID header is converted to little endian here)
                 jmp readHeader
 
-;------ X is length
-printData       lda SID_HEADER_LO
+; input: AC - lo-byte of the screen location ($ff holds the hi-byte), YR - offset in the SID header,
+;        XR - max length (printData32 uses 32)
+printData32     ldx #32
+printData       sta $fe
+                lda SID_HEADER_LO
                 sta $ac
 
                 tya
@@ -601,48 +510,25 @@ printData       lda SID_HEADER_LO
                 adc SID_HEADER_LO
                 sta SID_HEADER_LO
 
-                lda #<ASCII
-                sta $a9
-                lda #>ASCII
-                sta $aa
-                lda #<PETSCII
-                sta $a7
-                lda #>PETSCII
-                sta $a8
-
                 ldy #$00
 fillData        jsr readHeader
                 beq stopPrintData
 
-                ; ascii special character to petscii conversion
-                sta $a6
-                sty $a5             ; save index
+                cmp #'_'
+                beq underscoreChar
+                cmp #$9f            ; Y with diaeresis (Windows-1252)
+                beq accentY
+                cmp #$c0
+                bcc defaultChar
+                cmp #$ff            ; y with diaeresis, the table entry for $1f is the sharp s at $df
+                beq accentY
 
-                ldy #$00
-charConvLoop    lda ($a9),y
-                beq conversionEnd
-                cmp $a6
-                bne checkNextChar
-
-                lda ($a7),y
-                sta $a6
-                bne writeToScreen
-
-checkNextChar   iny
-                bne charConvLoop
-
-conversionEnd   lda $a6
-                and #$40
-                bne +
-
-                lda $a6
-                and #$7f            ; only first 128 chars allowed, so map last 128 to first 128 chars
-                bne writeToScreen
-
-+               lda $a6
-                and #$1f
-writeToScreen   ldy $a5
-                jsr screenWrite
+                sty $a5             ; save screen index
+                and #$1f            ; fold $c0-$df and $e0-$ff onto one table
+                tay
+                lda accentScreen,y
+                ldy $a5
+writeToScreen   jsr screenWrite
 
                 iny
                 dex
@@ -651,6 +537,16 @@ stopPrintData
                 lda $ac
                 sta SID_HEADER_LO
                 rts
+
+defaultChar     and #$7f            ; $80-$bf -> $00-$3f
+                cmp #$40
+                bcc writeToScreen
+                and #$1f            ; $40-$7f -> $00-$1f
+                bpl writeToScreen
+underscoreChar  lda #$64
+                bpl writeToScreen
+accentY         lda #$19
+                bpl writeToScreen
 
 CharROMCopy     lda $01
                 pha
@@ -702,14 +598,15 @@ writeScreen     pha
                 sta ($b0),y
                 jmp restoreBank
 
+; readAddress / writeAddress: read / write a byte at (relocator.START_LO),y with I/O and ROM banked out
 readAddress     jsr saveBank
-                lda ($aa),y
+                lda (relocator.START_LO),y
                 jmp restoreBank
 
 writeAddress    pha
                 jsr saveBank
                 pla
-                sta ($aa),y
+                sta (relocator.START_LO),y
                 jmp restoreBank
 
 saveBank        lda $01
@@ -736,244 +633,166 @@ turnOffCart     lda #$40
                 sta $dfff           ; turn off cartridge
                 rts
 
+; Write screen data to the screen at $f7/$f8. The data is terminated by $00, the sequence
+; $ff, char, count writes count times char (count 0 means 256).
+; input: AC/YR - lo/hi-byte of the screen data
+; output: $fe/$ff points behind the terminating $00, so that writeNextScreenData continues
+;         with the data that follows
 writeScreenData sta $fe
                 sty $ff
-
--               ldy #$00
-                lda ($fe),y
+writeNextScreenData
+                ldx #$01            ; a normal character is written once
+                jsr nextScreenByte
                 beq endScreenWrite
                 cmp #$ff
-                bne writeData
-
-                ldy #$02
-                lda ($fe),y
+                bne +
+                jsr nextScreenByte  ; character to repeat
+                pha
+                jsr nextScreenByte  ; repeat count
                 tax
-                ldy #$01
-                lda ($fe),y
-                ldy #$00
--
-                jsr screenWrite     ; write to screen
+                pla
++               ldy #$00
+-               jsr screenWrite     ; write to screen
                 inc $f7
                 bne +
                 inc $f8
 +               dex
                 bne -
-                lda $fe
-                clc
-                adc #$03
-                sta $fe
-                bcc +
-                inc $ff
-+               bne --
-
-writeData       jsr screenWrite     ; write to screen
-
-                inc $f7
-                bne +
-                inc $f8
-+               inc $fe
-                bne +
-                inc $ff
-+               bne --
+                beq writeNextScreenData ; always
 endScreenWrite  rts
 
-setCurrentLineOffset
-                lda CURRENT_LINE
-                sta $fe
-                lda #$28            ; multiply current line by 40
-                sta $ff
-
-                ldx #$08
-                lda #$00
--               lsr
-                ror $fe
-                bcc +
-                clc
-                adc $ff
-+               dex
-                bpl -
-                sta $ff
+; output: AC - next byte of the screen data at $fe/$ff (flags reflect AC), $fe/$ff is incremented
+nextScreenByte  ldy #$00
+                lda ($fe),y
+                inc $fe
+                bne +
+                inc $ff
++               tay
                 rts
 
+; output: $fe/$ff - screen address of the start of CURRENT_LINE (0-24), XR = 0
 setCurrentLinePosition
                 lda CURRENT_LINE
-                jsr setCurrentLineOffset
-                lda $ff
-                clc
-                adc SCREEN_LOCATION
+                asl
+                asl
+                adc CURRENT_LINE    ; line * 5, carry is clear
+                sta $fe
+                lda #$00
+                ldx #$03
+-               asl $fe             ; line * 40
+                rol
+                dex
+                bne -
+                adc SCREEN_LOCATION ; carry is clear
                 sta $ff
                 rts
 
+; Write a SID label followed by the SID number.
+; input: AC - SID number (1-3)
+writeSidLabel   pha
+                lda #<screenData5
+                ldy #>screenData5
+                jsr writeScreenData
+                pla
+
+; Write '#' and the SID number at column 4 and 5 of the line above $f7/$f8.
+; input: AC - SID number (1-3)
 writeSidChipCount
+                ora #'0'
                 pha
-                lda $f7
-                sec
-                sbc #$24
-                sta $f7
-                bcs +
-                dec $f8
-+
+                dec $f8             ; $f7/$f8 - $0100 + $dc = $f7/$f8 - 36
                 lda #'#'
-                ldy #$00
+                ldy #$100 - 36
                 sta ($f7),y
                 iny
-
                 pla
-                clc
-                adc #$30
                 sta ($f7),y
-
-                lda $f7
-                clc
-                adc #$24
-                sta $f7
-                bcc +
                 inc $f8
-+               rts
+                rts
 
+; input: AC - SID model from the header flags in bits 1-0 (ignored for the system info),
+;        XR - 0 for the system info, 1-3 for SID 1-3, $fe/$ff - start of the screen line
 printSingleSidInfo
-                pha
-                txa
-                ; check for which SID number to print the info
-                beq checkVersion
-                cmp #$01
-                beq checkVersion
+                and #$03
+                sta $a7             ; SID model from the header
+                cpx #$02            ; print the SID address for the second and third SID
+                bcc +
 
-                cmp #$02
+                txa
+                adc #$7a - 2 - 1    ; carry is set: header offset $7a / $7b holds the address of SID 2 / 3
+                tay
+                jsr readHeader
+                ldy #10             ; column of the SID address
+                jsr printHex
++
+                txa                 ; check if system info needs to be printed
+                beq systemInfo
+
+                ldy #$04            ; check version
+                jsr readHeader
+                cmp #$01
                 bne +
-
-                lda $fe
-                clc
-                adc #10
-                sta $fe
-
-                ; print SID address for second SID
-                jsr getSecondSidAddress
-                jsr printHex
-                jmp checkVersion
-
-+               cmp #$03
-                bne checkVersion
-
-                lda $fe
-                clc
-                adc #10
-                sta $fe
-
-                ; print SID address for third SID
-                jsr getThirdSidAddress
-                jsr printHex
-
-checkVersion    txa                 ; check if system info needs to be printed
-                bne checkSidHeader1
-                ; print system info
-                lda SID_MODEL
-                beq print8580
-                cmp #$01
-                beq print6581
-                jmp printUnknownModel
-
-checkSidHeader1 ldy #$04            ; check version
+                lda #$00            ; version 1 has no flags: unknown model and clock
+                sta $a7
+                beq ++              ; always
++               ldy #$77
                 jsr readHeader
-                cmp #$01
-                beq printUnknownModel
-
-                pla
-                pha
++               lsr
+                lsr
                 and #$03
-                beq printUnknownModel
-                cmp #$01
-                beq print6581
-                cmp #$02
-                beq print8580
+                ora #LBL_CLOCK      ; clock label: unknown, PAL, NTSC or PAL / NTSC
+                sta $a6
+                lda $a7             ; model label: unknown, 6581, 8580 or 6581 / 8580
+                bpl printLabels     ; always
 
-                lda #<S65818580Lbl  ; print '6581 / 8580'
-                ldy #>S65818580Lbl
-                jmp printModel
+systemInfo      lda C64_CLOCK
+                and #$03
+                cmp #$01            ; carry is set when NTSC
+                lda #LBL_CLOCK + 1  ; PAL or NTSC label
+                adc #$00
+                sta $a6
 
-print6581       lda #<S6581Lbl
-                ldy #>S6581Lbl
-                jmp printModel
+                lda #$02            ; 8580 (0) -> 2, 6581 (1) -> 1, unknown (2) -> 0
+                sec
+                sbc SID_MODEL
+                bcs printLabels
+                lda #$00            ; unknown model
 
-print8580       lda #<S8580Lbl
-                ldy #>S8580Lbl
-                jmp printModel
-
-printUnknownModel
-                lda #<SUnknownLbl
-                ldy #>SUnknownLbl
-printModel      sta $aa
-                sty $ab
-                pla
-                txa
-                pha
+; input: AC - index of the model label, $a6 - index of the clock label
+printLabels     pha
                 jsr setCurrentLinePosition
-                lda $fe
-                clc
-                adc #16
-                sta $fe
-                bcc +
-                inc $ff
-+
-                jsr writeString
+                lda #16             ; column of the SID model
+                jsr addToScreenPos
+                pla
+                jsr writeLabel
 
-                iny
-                sty $ac
-
-                ; print Clock info
-                pla                 ; check if system info needs to be printed
-                bne checkSidHeader2
-                ; print system info
-                lda C64_CLOCK
-                and #$03
-                beq printPal
-                jmp printNtsc
-
-checkSidHeader2 ldy #$04            ; check version
-                jsr readHeader
-                cmp #$01
-                beq printUnknownClock
-
-                ldy #$77
-                jsr readHeader
-                lsr
-                lsr
-                and #$03
-                cmp #$00
-                beq printUnknownClock
-                cmp #$01
-                beq printPal
-                cmp #$02
-                beq printNtsc
-
-                lda #<PALNTSCLbl    ; print 'PAL / NTSC'
-                ldy #>PALNTSCLbl
-                jmp printClock
-
-printPal        lda #<PALLbl
-                ldy #>PALLbl
-                jmp printClock
-
-printNtsc       lda #<NTSCLbl
-                ldy #>NTSCLbl
-                jmp printClock
-
-printUnknownClock
-                lda #<UnknownLbl
-                ldy #>UnknownLbl
-printClock      sta $aa
-                sty $ab
-                lda $fe
-                clc
-                adc $ac
-                sta $fe
-                bcc +
-                inc $ff
-+
-                jsr writeString
+                iny                 ; skip a space
+                tya
+                jsr addToScreenPos
+                lda $a6
+                jsr writeLabel
 
                 inc CURRENT_LINE
                 jmp setCurrentLinePosition
+
+; input: AC - value to add to the screen position at $fe/$ff
+addToScreenPos  clc
+                adc $fe
+                sta $fe
+                bcc +
+                inc $ff
++               rts
+
+; input: AC - index of the label in labelOffsets
+; output: YR - length of the label
+writeLabel      tax
+                lda #<labels
+                clc
+                adc labelOffsets,x
+                sta $aa
+                lda #>labels
+                adc #$00
+                sta $ab
 
 writeString     ldy #$00
 -               lda ($aa),y
@@ -983,12 +802,12 @@ writeString     ldy #$00
                 bne -
 +               rts
 
+; input: AC - value, YR - column
 printHex        pha
                 lsr
                 lsr
                 lsr
                 lsr
-                ldy #$00
                 jsr printHexNibble
                 pla
                 and #$0f
@@ -1032,39 +851,25 @@ setupScreen     jsr copyChars
                 ldy #screenWriteEnd - screenWriteBegin
                 jsr copyTo0100
 
-                lda SCREEN_LOCATION
-                sta $f8             ; $f7/$f8 is now screen address
-                lda #$00
-                sta $f7
-
-                ; clear screen
-                lda $f8
-                pha
+                ; clear screen ($03e8 bytes) from the end to the start
                 ldy #$00
-                ldx #$03
-                lda #$20
--               jsr screenWrite
-                iny
-                cpx #$00
-                bne +
-                cpy #$e8
-                beq ++
-+               cpy #$00
-                bne -
-                inc $f8
-                dex
-                bpl -
-+               pla
+                sty $f7
+                jsr getScreenLocationLastHi
                 sta $f8
+                ldy #$e8            ; clear $0300-$03e7 first, then 3 full pages
+                ldx #$04
+                lda #$20
+-               dey
+                jsr screenWrite
+                cpy #$00
+                bne -
+                dec $f8
+                dex
+                bne -
+                inc $f8             ; $f7/$f8 is now screen address
                 rts
 
-printSidInfo    lda $f7             ; restore sid header address
-                sta SID_HEADER_LO
-
-                lda $f8
-                sta SID_HEADER_HI
-
-                jsr setCurrentLinePosition
+printSidInfo    jsr setCurrentLinePosition
 
                 jsr detection.detectSystem
                 sta C64_CLOCK
@@ -1098,8 +903,7 @@ printSidInfo    lda $f7             ; restore sid header address
 +               ldx #$02            ; second SID
                 jsr printSingleSidInfo
 
-                ldy #$7b            ; is third SID address defined?
-                jsr readHeader
+                jsr getThirdSidAddress ; is third SID address defined?
                 beq noMoreSids2
 
                 ldy #$76
@@ -1113,13 +917,8 @@ noMoreSids2
                 ; print number of songs
                 inc CURRENT_LINE
                 jsr setCurrentLinePosition
-                lda $fe
-                clc
-                adc #8
-                sta $fe
-                bcc +
-                inc $ff
-+
+                lda #8              ; column of the song number
+                jsr addToScreenPos
                 ldx $ff
                 ldy #OFFSET_SONG_SCREEN_LOCATION
                 jsr setVariableWord
@@ -1137,196 +936,125 @@ noMoreSids2
                 pla
                 rts
 
+; Player header fields whose location must be known by the extra player, as pairs of
+; offset of the field in the extra player header and offset of the field in the player header.
+extraPlayerLinks
+                .byte extraPlayer.songNumSet - extraPlayer, player.offSongNr - player
+                .byte extraPlayer.playerLoopLoc - extraPlayer, player.offPlayLoop - player
+                .byte extraPlayer.epCallLoc - extraPlayer, player.offExtraPlay1 - player
+                .byte extraPlayer.fastFwd - extraPlayer, player.offFastForw - player
+                .byte extraPlayer.pauseKey - extraPlayer, player.offPause - player
+                .byte extraPlayer.hdrSpeedFlag1 - extraPlayer, player.offSpeed1 - player
+                .byte extraPlayer.hdrSpeedFlag2 - extraPlayer, player.offSpeed2 - player
+                .byte extraPlayer.hdrSpeedFlag3 - extraPlayer, player.offSpeed3 - player
+extraPlayerLinksEnd
+
+; Must be called directly after relocateExtraPlayer, which leaves relocator.BASE_PAGE
+; set to EXTRA_PLAYER_LOCATION.
 setExtraPlayerVars
-                lda EXTRA_PLAYER_LOCATION
-                sta relocator.BASE_ADDRESS
-
                 jsr getScreenLocationLastHi
-                ldy extraPlayer.clockLoc
-                ldx extraPlayer.clockLoc + 1
-                jsr setValue
-
-                ldy extraPlayer.songLenLoc1
-                ldx extraPlayer.songLenLoc1 + 1
-                jsr setValue
-
-                ldy extraPlayer.songLenLoc2
-                ldx extraPlayer.songLenLoc2 + 1
-                jsr setValue
+                ldy #extraPlayer.clockLoc - extraPlayer
+                jsr setExtraPlayerValue
+                ldy #extraPlayer.songLenLoc1 - extraPlayer
+                jsr setExtraPlayerValue
+                ldy #extraPlayer.songLenLoc2 - extraPlayer
+                jsr setExtraPlayerValue
 
                 ldy #OFFSET_SONG_SCREEN_LOCATION
-                jsr getVariableWord
-                pha
-                txa
-                ldy extraPlayer.songNumLoc
-                ldx extraPlayer.songNumLoc + 1
-                jsr setValue
-                pla
-                jsr writeNextAddress
+                ldx #extraPlayer.songNumLoc - extraPlayer
+                jsr setExtraPlayerWordFromVar
 
                 ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr getVariableWord
-                pha
-                txa
-                ldy extraPlayer.sidModelLoc
-                ldx extraPlayer.sidModelLoc + 1
-                jsr setValue
-                pla
-                jsr writeNextAddress
+                ldx #extraPlayer.sidModelLoc - extraPlayer
+                jsr setExtraPlayerWordFromVar
 
                 ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr getVariableWord
-                pha
-                txa
-                ldy extraPlayer.c64ModelLoc
-                ldx extraPlayer.c64ModelLoc + 1
-                jsr setValue
-                pla
-                jsr writeNextAddress
-
-                lda player.offSongNr
-                ldy extraPlayer.songNumSet
-                ldx extraPlayer.songNumSet + 1
-                jsr setValue
-                lda player.offSongNr + 1
-                jsr writeAtPlayerLocation
+                ldx #extraPlayer.c64ModelLoc - extraPlayer
+                jsr setExtraPlayerWordFromVar
 
                 lda #$80
-                ldy extraPlayer.spriteLoc
-                ldx extraPlayer.spriteLoc + 1
-                jsr setValue
+                ldy #extraPlayer.spriteLoc - extraPlayer
+                jsr setExtraPlayerValue
                 jsr getScreenLocationLastHi
                 jsr writeNextAddress
 
-                lda player.offPlayLoop
-                ldy extraPlayer.playerLoopLoc
-                ldx extraPlayer.playerLoopLoc + 1
-                jsr setValue
-                lda player.offPlayLoop + 1
+                ; store the locations of the player fields in the extra player
+                ldx #extraPlayerLinksEnd - extraPlayerLinks - 2
+-               txa
+                pha
+                ldy extraPlayerLinks + 1,x
+                lda player + 1,y
+                pha                 ; hi-byte of the location offset in the player
+                lda player,y        ; lo-byte of the location offset in the player
+                ldy extraPlayerLinks,x
+                jsr setExtraPlayerValue
+                pla
                 jsr writeAtPlayerLocation
-
-                lda player.offExtraPlay1
-                ldy extraPlayer.epCallLoc
-                ldx extraPlayer.epCallLoc + 1
-                jsr setValue
-                lda player.offExtraPlay1 + 1
-                jsr writeAtPlayerLocation
-
-                lda player.offFastForw
-                ldy extraPlayer.fastFwd
-                ldx extraPlayer.fastFwd + 1
-                jsr setValue
-                lda player.offFastForw + 1
-                jsr writeAtPlayerLocation
-
-                lda player.offPause
-                ldy extraPlayer.pauseKey
-                ldx extraPlayer.pauseKey + 1
-                jsr setValue
-                lda player.offPause + 1
-                jsr writeAtPlayerLocation
+                pla
+                tax
+                dex
+                dex
+                bpl -
 
                 lda CANT_PAUSE
                 bne +
                 jsr isRsid
-+               ldy extraPlayer.cantPauseLoc        ; can't pause tune when it's an RSID tune or when play address is zero
-                ldx extraPlayer.cantPauseLoc + 1
-                jsr setValue
-
-                lda player.offSpeed1
-                ldy extraPlayer.hdrSpeedFlag1
-                ldx extraPlayer.hdrSpeedFlag1 + 1
-                jsr setValue
-                lda player.offSpeed1 + 1
-                jsr writeAtPlayerLocation
-
-                lda player.offSpeed2
-                ldy extraPlayer.hdrSpeedFlag2
-                ldx extraPlayer.hdrSpeedFlag2 + 1
-                jsr setValue
-                lda player.offSpeed2 + 1
-                jsr writeAtPlayerLocation
-
-                lda player.offSpeed3
-                ldy extraPlayer.hdrSpeedFlag3
-                ldx extraPlayer.hdrSpeedFlag3 + 1
-                jsr setValue
-                lda player.offSpeed3 + 1
-                jsr writeAtPlayerLocation
++               ldy #extraPlayer.cantPauseLoc - extraPlayer     ; can't pause tune when it's an RSID tune or when play address is zero
+                jsr setExtraPlayerValue
 
                 jsr getSecondSidAddress
                 beq +
-                ldy extraPlayer.sid2Vol
-                ldx extraPlayer.sid2Vol + 1
+                ldy #extraPlayer.sid2Vol - extraPlayer
                 jsr writeSidVolAddr
 
 +               jsr getThirdSidAddress
                 beq +
-                ldy extraPlayer.sid3Vol
-                ldx extraPlayer.sid3Vol + 1
+                ldy #extraPlayer.sid3Vol - extraPlayer
                 jsr writeSidVolAddr
 
-+               ldy #$12            ; byte 4 of speed flags
-                jsr readHeader
-                ldy extraPlayer.hdrSpeedFlags
-                ldx extraPlayer.hdrSpeedFlags + 1
-                jsr setValue
-                ldy #$13            ; byte 3 of speed flags
-                jsr readHeader
-                ldy #$01
-                jsr writeAddress
-                ldy #$14            ; byte 2 of speed flags
-                jsr readHeader
-                ldy #$02
-                jsr writeAddress
-                ldy #$15            ; byte 1 of speed flags
-                jsr readHeader
-                ldy #$03
-                jsr writeAddress
++               ldy #$15            ; push speed flag bytes at header offset $15-$12, byte 4 ($12) ends on top
+-               jsr readHeader
+                pha
+                dey
+                cpy #$12 - 1
+                bne -
+                pla
+                ldy #extraPlayer.hdrSpeedFlags - extraPlayer
+                jsr setExtraPlayerValue
+                ldx #$03
+-               pla
+                jsr writeNextAddress
+                dex
+                bne -
 
                 lda #<player.playerMain
-                ldy extraPlayer.playerLoc
-                ldx extraPlayer.playerLoc + 1
-                jsr setValue
+                ldy #extraPlayer.playerLoc - extraPlayer
+                jsr setExtraPlayerValue
                 lda PLAYER_LOCATION
                 jsr writeNextAddress
 
-                ldy #$77
-                jsr readHeader
-                lsr
-                lsr
-                and #$03
-                tax
-                and #$01
-                bne +               ; when PAL flag is set then always write 0 (therefore jump to lsr)
-                txa
-+               lsr                 ; value is 1 for NTSC, otherwise 0 for PAL / UNKNOWN clock. If PAL is set then value is always 0.
-                ldy extraPlayer.c64ModelFlag
-                ldx extraPlayer.c64ModelFlag + 1
-                jsr setValue
+                jsr getClockFlag
+                ldy #extraPlayer.c64ModelFlag - extraPlayer
+                jsr setExtraPlayerValue
 
                 lda SIDFX_DETECTED
-                ldy extraPlayer.sidFxFound
-                ldx extraPlayer.sidFxFound + 1
-                jsr setValue
+                ldy #extraPlayer.sidFxFound - extraPlayer
+                jsr setExtraPlayerValue
 
                 lda SID_MODEL
-                ldy extraPlayer.sidModelFound
-                ldx extraPlayer.sidModelFound + 1
-                jsr setValue
+                ldy #extraPlayer.sidModelFound - extraPlayer
+                jsr setExtraPlayerValue
 
                 lda SONG_TO_PLAY
-                ldy extraPlayer.songNum
-                ldx extraPlayer.songNum + 1
-                jmp setValue
+                ldy #extraPlayer.songNum - extraPlayer
+                jmp setExtraPlayerValue
 
 setupSldb       ldy #$0e            ; get number of songs
                 jsr readHeader
                 sec
                 sbc #$01
-                ldy extraPlayer.maxSongLoc
-                ldx extraPlayer.maxSongLoc + 1
-                jsr setValue
+                ldy #extraPlayer.maxSongLoc - extraPlayer
+                jsr setExtraPlayerValue
 
                 tax                 ; XR = number of songs
 
@@ -1334,10 +1062,23 @@ setupSldb       ldy #$0e            ; get number of songs
                 sta $aa
                 lda extraPlayer.songLenData + 1
                 clc
-                adc relocator.BASE_ADDRESS
+                adc relocator.BASE_PAGE
                 sta $ab
 
                 jmp songlengths.loadSongLengths
+
+; output: AC - 1 when the SID header specifies NTSC, 0 for PAL, PAL / NTSC or an unknown clock
+getClockFlag    ldy #$77
+                jsr readHeader
+                lsr
+                lsr
+                and #$03
+                tax
+                and #$01
+                bne +               ; when PAL flag is set then always return 0 (therefore jump to lsr)
+                txa
++               lsr                 ; value is 1 for NTSC, otherwise 0 for PAL / UNKNOWN clock. If PAL is set then value is always 0.
+                rts
 
 relocateExtraPlayer
                 lda EXTRA_PLAYER_LOCATION
@@ -1352,24 +1093,28 @@ relocateExtraPlayer
                 sta relocator.END_HI
                 jmp relocator.relocateCode
 
+; Byte offsets of relocation words in the player header (patched last to first).
+playerRelocFields
+                .byte player.offReloc1 - player, player.offCiaLU1 - player, player.offCiaLU2 - player
+                .byte player.offCiaFix - player, player.offCiaFix1 - player, player.offCiaFix2 - player
+                .byte player.offHiIrq - player, player.offHiBrk - player, player.offHiAdvInit - player
+playerRelocFieldsEnd
+
 setPlayerVars   lda PLAYER_LOCATION
-                sta relocator.BASE_ADDRESS
+                sta relocator.BASE_PAGE
 
                 lda SONG_TO_PLAY
-                ldy player.offSongNr
-                ldx player.offSongNr + 1
-                jsr setValue
-                ldy player.offBasSongNr
-                ldx player.offBasSongNr + 1
-                jsr setValue
+                ldy #player.offSongNr - player
+                jsr setPlayerValue
+                ldy #player.offBasSongNr - player
+                jsr setPlayerValue
 
                 ; handle init address
                 jsr getInitHi
                 pha
                 jsr getInitLo
-                ldy player.offInit
-                ldx player.offInit + 1
-                jsr setValue
+                ldy #player.offInit - player
+                jsr setPlayerValue
                 pla
                 jsr writeNextAddress
 
@@ -1377,161 +1122,104 @@ setPlayerVars   lda PLAYER_LOCATION
                 jsr getPlayHi
                 pha
                 jsr getPlayLo
-                ldy player.offPlay
-                ldx player.offPlay + 1
-                jsr setValue
+                ldy #player.offPlay - player
+                jsr setPlayerValue
                 pla
                 jsr writeNextAddress
 
-                ldy player.offReloc1
-                lda player.offReloc1 + 1
+                ldx #playerRelocFieldsEnd - playerRelocFields - 1   ; relocByte preserves X
+-               ldy playerRelocFields,x
+                lda player + 1,y
+                pha
+                lda player,y
+                tay
+                pla
                 jsr relocator.relocByte
+                dex
+                bpl -
 
-                ldy player.offCiaLU1
-                lda player.offCiaLU1 + 1
-                jsr relocator.relocByte
-
-                ldy player.offCiaLU2
-                lda player.offCiaLU2 + 1
-                jsr relocator.relocByte
-
-                ldy player.offCiaFix
-                lda player.offCiaFix + 1
-                jsr relocator.relocByte
-
-                ldy player.offCiaFix1
-                lda player.offCiaFix1 + 1
-                jsr relocator.relocByte
-
-                ldy player.offCiaFix2
-                lda player.offCiaFix2 + 1
-                jsr relocator.relocByte
-
-                ldy player.offHiIrq
-                lda player.offHiIrq + 1
-                jsr relocator.relocByte
-
-                ldy player.offHiBrk
-                lda player.offHiBrk + 1
-                jsr relocator.relocByte
-
-                ldy player.offHiAdvInit
-                lda player.offHiAdvInit + 1
-                jsr relocator.relocByte
-
-                lda relocator.BASE_ADDRESS
-                ldy player.offBasicEnd
-                ldx player.offBasicEnd + 1
-                jsr setValue
-
-                lda relocator.BASE_ADDRESS
-                ldy player.offHiPlayer
-                ldx player.offHiPlayer + 1
-                jsr setValue
+                lda relocator.BASE_PAGE
+                ldy #player.offBasicEnd - player
+                jsr setPlayerValue
+                ldy #player.offHiPlayer - player
+                jsr setPlayerValue
 
                 jsr isRsid
-                ldy player.offRsid
-                ldx player.offRsid + 1
-                jsr setValue
-
-                cmp #$01
-                bne +
-                jsr setSpeedFlags             ; set all speed flags to 1
+                ldy #player.offRsid - player
+                jsr setPlayerValue
+                beq +
+                jsr setSpeedFlags   ; set all speed flags to 1
 +
                 jsr isBasic
-                ldy player.offBasic
-                ldx player.offBasic + 1
-                jsr setValue
-                cmp #$00
+                ldy #player.offBasic - player
+                jsr setPlayerValue
                 beq noBasic
 
                 ; it's a BASIC tune so jump to $A7AE
                 lda #$ae
-                ldy player.offInit
-                ldx player.offInit + 1
-                jsr setValue
+                ldy #player.offInit - player
+                jsr setPlayerValue
                 lda #$a7
                 jsr writeNextAddress
 
 noBasic         ldy #$7e            ; read lo-byte of load end address
                 jsr readHeader
-                ldy player.offLoEnd
-                ldx player.offLoEnd + 1
-                jsr setValue
+                ldy #player.offLoEnd - player
+                jsr setPlayerValue
 
                 ldy #$7f            ; read hi-byte of load end address
                 jsr readHeader
-                ldy player.offhiEnd
-                ldx player.offhiEnd + 1
-                jsr setValue
+                ldy #player.offhiEnd - player
+                jsr setPlayerValue
 
                 jsr getInitHi
                 jsr getBankInit
-                ldy player.offInitBank
-                ldx player.offInitBank + 1
-                jsr setValue
+                ldy #player.offInitBank - player
+                jsr setPlayerValue
 
                 jsr getPlayHi
                 jsr getBankPlay
-                ldy player.offPlayBank
-                ldx player.offPlayBank + 1
-                jsr setValue
+                ldy #player.offPlayBank - player
+                jsr setPlayerValue
 
                 jsr isPlayZero
                 bne playNotZero
 
                 ; play address is zero
                 lda #$01
-                ldy player.offPlayNull1
-                ldx player.offPlayNull1 + 1
-                jsr setValue
-                ldy player.offPlayNull2
-                ldx player.offPlayNull2 + 1
-                jsr setValue
+                ldy #player.offPlayNull1 - player
+                jsr setPlayerValue
+                ldy #player.offPlayNull2 - player
+                jsr setPlayerValue
 
                 lda #$ea            ; NOP
-                ldy player.offInitAfter
-                ldx player.offInitAfter + 1
-                jsr setValue
+                ldy #player.offInitAfter - player
+                jsr setPlayerValue
                 jsr writeNextAddress ; write another NOP
-                jmp continueInitPlayer
+                bne continueInitPlayer  ; always, AC is non-zero
 
 playNotZero     lda #$85            ; STA $01
-                ldy player.offInitAfter
-                ldx player.offInitAfter + 1
-                jsr setValue
+                ldy #player.offInitAfter - player
+                jsr setPlayerValue
                 lda #$01
                 jsr writeNextAddress
 
 continueInitPlayer
                 lda D018_VALUE
-                ldy player.offD018
-                ldx player.offD018 + 1
-                jsr setValue
+                ldy #player.offD018 - player
+                jsr setPlayerValue
 
                 lda DD00_VALUE
-                ldy player.offDD00
-                ldx player.offDD00 + 1
-                jsr setValue
+                ldy #player.offDD00 - player
+                jsr setPlayerValue
 
-                ldy #$77
-                jsr readHeader
-                lsr
-                lsr
-                and #$03
-                tax
-                and #$01
-                bne +                 ; when PAL flag is set then always write 0 (therefore jump to lsr)
-                txa
-+               lsr                   ; value is 1 for NTSC, otherwise 0 for PAL / UNKNOWN clock. If PAL is set then value is always 0.
-                ldy player.offClock
-                ldx player.offClock + 1
-                jsr setValue
+                jsr getClockFlag
+                ldy #player.offClock - player
+                jsr setPlayerValue
 
                 lda C64_CLOCK
-                ldy player.offPalNtsc
-                ldx player.offPalNtsc + 1
-                jsr setValue
+                ldy #player.offPalNtsc - player
+                jsr setPlayerValue
 
                 lda #$00
                 sta CANT_PAUSE
@@ -1540,47 +1228,100 @@ continueInitPlayer
                 lda SONG_TO_PLAY    ; read current song
                 jsr calcSpeedFlag
                 jsr setSpeedFlags
+                bne noExtraPlayWithFF   ; do not use extra player when speed flag is 1
 
-                cmp #$01            ; do not use extra player when speed flag is 1
+                lda EXTRA_PLAYER_LOCATION
+                beq noExtraPlayer
+
+enableExtraPlayerCalls
+                jsr isPlayZero
+                beq noExtraPlayWithFF
+
+                ldy #player.offExtraPlay1 - player
+                jsr writeExtraPlayerJsr
+
+extraPlayForFF  ldy #player.offExtraPlay2 - player
+                jsr writeExtraPlayerJsr
+
+                lda #$4c            ; JMP
+                ldy #player.offExtraPlay3 - player
+                jsr setPlayerValue
+                lda #<extraPlayer.initMain      ; lo-byte of extra player init routine
+                .cerror <extraPlayer.initMain == 0, "the lo-byte of extraPlayer.initMain must not be zero"
+                bne writeExtraPlayerHi          ; always
+
+writeExtraPlayerJsr
+                lda #$20            ; JSR
+                jsr setPlayerValue
+                lda #$00            ; lo-byte of extra player
+writeExtraPlayerHi
+                jsr writeNextAddress
+                lda EXTRA_PLAYER_LOCATION
+                jmp writeNextAddress
+
+noExtraPlayWithFF
+                jsr isPlayZero
                 bne +
-                jmp noExtraPlayWithFF
+
+                lda #$01
+                sta CANT_PAUSE      ; can't pause tune when play address is zero since it runs in its own IRQ
 
 +               lda EXTRA_PLAYER_LOCATION
-                bne +
-                jmp noExtraPlayer
-+               jmp enableExtraPlayerCalls
+                beq noExtraPlayer
+
+                jsr isBasic         ; when BASIC tune then always play song in an endless loop and don't allow subtune changes via keyboard
+                beq playInLoop
+
+                lda SCREEN_LOCATION ; read screen hi-byte
+                and #$f0
+                cmp #$d0            ; when screen is located at $Dxxx then don't allow extra player since screen cannot be updated
+                beq playInLoop
+
+                ; remove loop so that extra player is called for subtune selection via keyboard
+                lda #$60
+                ldy #player.offPlayLoop - player
+                jsr setPlayerValue
+
+playInLoop      ldy #player.offExtraPlay1 - player
+                jsr writeNops
+                bne extraPlayForFF  ; always, AC is non-zero
+
+noExtraPlayer   ldy #player.offExtraPlay1 - player
+                jsr writeNops
+                ldy #player.offExtraPlay2 - player
+writeNops       lda #$ea            ; NOP
+                jsr setPlayerValue
+                jsr writeNextAddress
+                jmp writeNextAddress
 
                 .enc 'screen'
-PALLbl          .text '/ PAL', 0
-NTSCLbl         .text '/ NTSC', 0
+; labels sharing their tails with other labels
+labels
 PALNTSCLbl      .text '/ PAL / NTSC', 0
+NTSCLbl         = PALNTSCLbl + 6
 UnknownLbl      .text '/ UNKNOWN', 0
-S6581Lbl        .text '6581', 0
-S8580Lbl        .text '8580', 0
+SUnknownLbl     = UnknownLbl + 2
 S65818580Lbl    .text '6581 / 8580', 0
-SUnknownLbl     .text 'UNKNOWN', 0
+S8580Lbl        = S65818580Lbl + 7
+PALLbl          .text '/ PAL', 0
+S6581Lbl        .text '6581', 0
+                .cerror * - labels > 256, "labels must not exceed 256 bytes"
 
-                ;     'ÀÁÂÃÄÅÆàáâãäåæÈÉÊËèéêëÌÍÎÏìíîïÒÓÔÕÖØòóôõöøÙÚÛÜùúûüÇçÑñÝŸýÿß'
-PETSCII         .text 'AAAAAAAAAAAAAAEEEEEEEEIIIIIIIIOOOOOOOOOOOOUUUUUUUUCCNNYYYYB'
-                .byte $64   ; PETSCII underscore
-                .byte 0
+LBL_CLOCK = 4
+labelOffsets    .byte SUnknownLbl - labels, S6581Lbl - labels, S8580Lbl - labels, S65818580Lbl - labels
+                .byte UnknownLbl - labels, PALLbl - labels, NTSCLbl - labels, PALNTSCLbl - labels
+
+                ; Replacement of accented characters (Windows-1252), indexed by the low five
+                ; bits so upper and lower case share one entry:
+                ;
+                ;   $c0-$cf  ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏ   $e0-$ef  àáâãäåæçèéêëìíîï  ->  AAAAAAACEEEEIIII
+                ;   $d0-$df  ÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß   $f0-$fe  ðñòóôõö÷øùúûüýþ   ->  DNOOOOOXOUUUUYPB
+                ;   $9f Ÿ and $ff ÿ -> Y (handled in printData)
+accentScreen    .text 'AAAAAAACEEEEIIII'    ; $c0-$cf / $e0-$ef
+                .text 'DNOOOOOXOUUUUYPB'    ; $d0-$df / $f0-$ff (except $ff)
                 .enc 'none'
 
 SIDMagic        .text 'SID'
-
-ASCII           .byte $c0, $c1, $c2, $c3, $c4, $c5, $c6             ; all A variants
-                .byte $e0, $e1, $e2, $e3, $e4, $e5, $e6             ; all a variants
-                .byte $c8, $c9, $ca, $cb                            ; all E variants
-                .byte $e8, $e9, $ea, $eb                            ; all e variants
-                .byte $cc, $cd, $ce, $cf                            ; all I variants
-                .byte $ec, $ed, $ee, $ef                            ; all i variants
-                .byte $d2, $d3, $d4, $d5, $d6, $d8                  ; all O variants
-                .byte $f2, $f3, $f4, $f5, $f6, $f8                  ; all o variants
-                .byte $d9, $da, $db, $dc                            ; all U variants
-                .byte $f9, $fa, $fb, $fc                            ; all u variants
-                .byte $c7, $e7, $d1, $f1, $dd, $9f, $fd, $ff, $df   ; other chars
-                .byte '_'
-                .byte 0
 
                 ;examples special characters:
                 ; /HVSC/C64Music/MUSICIANS/W/Walt/Maelkeboetten.sid (Mæclkebøtten)

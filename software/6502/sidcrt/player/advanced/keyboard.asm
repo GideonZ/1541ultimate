@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2019 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   Routines for handling key presses for changing song, fast forward
@@ -15,59 +15,54 @@
 ;     + and - for increasing/decreasing the song selection
 ;     runstop for going back to Ultimate menu
 ;     space for pausing/resuming playback
+;     S for toggling the screen on/off
 ;
 ; Use 64tass version 1.53.1515 or higher to assemble the code
 ;-----------------------------------------------------------------------
 
 handleKeyboard  ldx #7
--               ldy keyRow,x
-                sty $dc00
+                ldy #$7f            ; row 8
+-               sty $dc00
                 lda $dc01
                 cmp #$ff
                 bne keyPressed
                 sta currentKey,x
+                tya
+                ror                 ; C = 1, select the previous row
+                tay
                 dex
                 bne -               ; ignore row 1 (x = 0) since those keys are not supported for now
 
 .if INCLUDE_RUNSTOP==1
                 lda runStopPressed  ; check if runstop key is pressed and released
                 beq +
-                lda #$00
-                sta runStopPressed
+                stx runStopPressed  ; XR = 0
                 jmp gotoUltimateMenu
 +
 .fi
-                ldy #0
-                jmp fastForward
+fastForward     stx @w $0000        ; XR = 0: no key pressed, stop fast forward. XR = 7: <- key pressed
+skipKeyCheck    rts
 
 keyPressed      cmp currentKey,x
-                beq notReleased
+                beq skipKeyCheck    ; key not released
                 sta currentKey,x
 
-                cpx #$06            ; check for row 7 (which is not handled)
-                beq skipKeyCheck
+                cpx #$06
+                bcc checkS          ; row 2 - 6
+                beq skipKeyCheck    ; row 7 is not handled
 
-                cpx #$01
-                bne +
-                jsr handleRow2
-+
-                cpx #$05
-                beq handleRow6
-                cpx #$07            ; check for runstop to exit player, <- key to fastforward tune and space to pause
-                bne checkNumKeys
-
+                ; row 8: runstop, <-, space, 1 and 2
 .if INCLUDE_RUNSTOP==1
                 cmp #$7f            ; check if runstop key is pressed
-                bne noRunStop
-                lda #$01
-                sta runStopPressed
-noRunStop
+                bne +
+                stx runStopPressed  ; XR = 7
++
 .fi
                 ldy cantPause
-                bne checkOtherKeys
+                bne checkFastFwd
 
                 cmp #$ef            ; check if space key is pressed
-                bne checkOtherKeys
+                bne checkFastFwd
 
                 lda pauseTune
                 sta $d418           ; toggle volume off
@@ -76,71 +71,56 @@ sid3            sta $d418
                 eor #$1f
                 sta pauseTune
 pause           sta @w $0000
-notReleased     rts
+                rts
 
-checkOtherKeys  cmp #$fd
-                bne checkNumKeys
-                ldy #$01
-                sty fastForwardOn
-fastForward     sty @w $0000
-skipKeyCheck    rts
+checkFastFwd    cmp #$fd            ; check if <- key is pressed
+                beq fastForward     ; XR = 7
+                ldx #$00            ; keys 1 and 2 are handled as row 0, so they select tune 1 and 2
 
-checkNumKeys    ldy pauseTune
-                bne skipKeyCheck
-
-                ; handle keys 0-9
-                tay
-                and #$7f
-                cmp #$7e
-                beq +
-                cmp #$77
-                bne skipKeyCheck
-+
-                txa
-                asl
-                tax
-                tya
-                lsr
-                lda #$00
-                adc tuneSelect,x
-                cmp maxSong
-                beq setCurrentSong
-                bcs skipKeyCheck
-                jmp setCurrentSong
-
-handleRow2      pha
-                and #$7f
+checkS          and #$7f            ; ignore the key in bit 7
+                cpx #$01
+                bne checkKeys
                 cmp #$5f            ; check for S and shift-S key
-                bne +
+                bne checkKeys
                 lda $d011           ; toggle screen on/off
                 eor #$10
                 sta $d011
-+               pla
                 rts
 
-handleRow6      ldy pauseTune
+                ; keys 1 - 0 are in bit 0 and bit 3 of row 0 (1, 2) and row 2 - 5,
+                ; + and - are in bit 0 and bit 3 of row 6
+checkKeys       ldy pauseTune
                 bne skipKeyCheck
+                cmp #$77            ; check for key in bit 3
+                beq +               ; C = 1
+                cmp #$7e            ; check for key in bit 0
+                bne skipKeyCheck
+                clc
++               txa
+                rol                 ; AC = row * 2 + bit 3 key, C = 0
+                cmp #10
+                bcs plusMinus       ; row 6
 
-                cmp #$fe
-                beq plusKey
-                cmp #$f7
-                beq minKey
+                tay                 ; YR = tune
+                sbc maxSong         ; C = 0 when tune <= maxSong
+                bcc setCurrentSong
                 rts
 
-minKey          dec currentSong
-                lda currentSong
-                cmp #$ff
-                bne +
-                lda maxSong
-                jmp setCurrentSong
+plusMinus       lsr                 ; C = 0: + key, C = 1: - key
+                ldy currentSong
+                bcc plusKey
+                bne +               ; - key
+                ldy maxSong         ; select last song when at first song
+                iny
++               dey
+                bcs setCurrentSong  ; C = 1
 
-plusKey         lda currentSong
-                inc currentSong
-                cmp maxSong
+plusKey         cpy maxSong
                 bcc +
-                lda #0
-setCurrentSong  sta currentSong
-+               jmp selectSubTune
+                ldy #$ff            ; select first song when at last song
++               iny
+setCurrentSong  sty currentSong
+                jmp selectSubTune
 
 .if INCLUDE_RUNSTOP==1
 gotoUltimateMenu
@@ -173,9 +153,8 @@ busyUCI         inc $d021
                 rts
 .fi
                 .section data
-keyRow          .byte $fe, $fd, $fb, $f7, $ef, $df, $bf, $7f
 currentKey      .byte 0, 0, 0, 0, 0, 0, 0, 0
-tuneSelect      .byte 0, 0, 2, 2, 4, 4, 6, 6, 8, 8, 0, 0, 0, 0, 0, 0
-fastForwardOn   .byte 0
+.if INCLUDE_RUNSTOP==1
 runStopPressed  .byte 0
+.fi
                 .send data

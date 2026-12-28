@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2019 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   This is the advanced SID player that will display a clock with time bar
@@ -71,19 +71,18 @@ player          jsr $0006           ; init player
 
 loop            jsr extraPlayer
 
-                bit $d011
-                bmi +
--               bit $d011
-                bpl -
--               bit $d011
-                bmi -
-                bpl loop
-+
--               bit $d011
-                bmi -
--               bit $d011
-                bpl -
-                bmi loop
+                ; wait for the next frame by detecting that the raster line wraps around
+-               ldx $d012
+                lda $d011
+                cpx $d012
+                bne -
+                asl
+                txa
+                ror
+                cmp lastLine
+                sta lastLine
+                bcs -
+                bcc loop
 
 init            sei
                 lda @w *+2
@@ -385,8 +384,7 @@ sidModelIndex   .byte 0, 5, 10
 
 extraPlayLoc    .byte 0
 
-speedUpFrame    .byte 0
-delayFrame      .byte 0
+frameAdjust     .byte 0   ; set by clock.countClock, cleared by timebar.countTimeBar: 1 = skip a frame, 2 = extra frame
 
 currentSong     .byte 0
 maxSong         .byte 0
@@ -404,10 +402,8 @@ maxSongDigit3   .byte 0
 
 speedFlags      .byte 0, 0, 0, 0
 
-songLengthBin   .byte 0, 0
-songLengthFrm   .byte 0, 0
-
 afterInitDone   .byte 0
+lastLine        .byte 0   ; raster line / 2 at the last check, used for detecting a new frame
 
 sp              .byte 0  ; used for storing the stackpointer
 songLength      .byte $00, $00
