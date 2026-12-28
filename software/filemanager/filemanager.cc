@@ -1585,11 +1585,12 @@ FRESULT FileManager::fcopy(const char *path, const char *filename, const char *d
             ret = fopen(sp, filename, FA_READ, &fi);
             if (fi) {
                 File *fo = 0;
-                char dest_name[100];
-                strncpy(dest_name, dest_filename, 100);
+                char dest_name[INFO_SIZE + 4];
+                strncpy(dest_name, dest_filename, INFO_SIZE);
+                dest_name[INFO_SIZE - 1] = 0;
                 // This may look odd, but files inside a D64 for instance, do not have the extension in the filename anymore
-                // so we add it here.
-                set_extension(dest_name, info->extension, 100);
+                // so we add it here. A name that has it is left as it is: the field holds three characters only.
+                ensure_extension(dest_name, info->extension, sizeof(dest_name));
                 uint8_t writeflags = (overwrite)? (FA_WRITE|FA_CREATE_ALWAYS) : (FA_WRITE|FA_CREATE_NEW);
                 ret = fopen(dp, dest_name, writeflags, &fo);
                 if (fo) {

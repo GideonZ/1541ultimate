@@ -1,5 +1,6 @@
 #include "pattern.h"
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <cctype>
@@ -311,6 +312,17 @@ void add_extension(char *buffer, const char *ext, int buf_size)
     while(*ext) {
         buffer[name_len++] = tolower(*(ext++));
     } buffer[name_len] = 0;
+}
+
+// Adds the extension, unless the name already ends in it as get_extension() sees it: in the
+// first three characters, in any case.
+void ensure_extension(char *buffer, const char *ext, int buf_size)
+{
+    char current[4];
+    get_extension(buffer, current);
+    if (strcasecmp(current, ext) != 0) {
+        add_extension(buffer, ext, buf_size);
+    }
 }
 
 int fix_filename(char *buffer)

@@ -49,6 +49,7 @@ SRCS_CC	 =  small_printf.cc \
 			embedded_d64.cc \
 			embedded_fat.cc \
 			embedded_iso.cc \
+			embedded_t64.cc \
 			size_str.cc \
 			config.cc \
 			iec_drive.cc \
@@ -60,6 +61,7 @@ SRCS_CC	 =  small_printf.cc \
 			init_function.cc \
 			d64.cc \
 			mountcache.cc \
+			filecopy.cc \
 			d81.cc \
 			testdrive.cc
 
