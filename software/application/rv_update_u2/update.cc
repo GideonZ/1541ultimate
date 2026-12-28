@@ -48,12 +48,12 @@ void do_update(void)
         write_api_files(_rest_api_openapi_u2_yaml_start, _rest_api_openapi_u2_yaml_end);
 
         if (choice == 1) {
-            flash_buffer(flash2, screen, FLASH_ID_BOOTFPGA, &_rv700au_b_start, &_rv700au_b_end, "", "Audio FPGA w/ RiscV CPU");
+            write_image(flash2, FLASH_ID_BOOTFPGA, &_rv700au_b_start, &_rv700au_b_end, "", "Audio FPGA w/ RiscV CPU");
         } else {
-            flash_buffer(flash2, screen, FLASH_ID_BOOTFPGA, &_rv700dd_b_start, &_rv700dd_b_end, "", "Dual Drive FPGA w/ RiscV");
+            write_image(flash2, FLASH_ID_BOOTFPGA, &_rv700dd_b_start, &_rv700dd_b_end, "", "Dual Drive FPGA w/ RiscV");
         }
-        flash_buffer(flash2, screen, FLASH_ID_BOOTAPP,  &_boot2_bin_start,  &_boot2_bin_end,  BOOT_VERSION, "Secondary bootloader");
-        flash_buffer(flash2, screen, FLASH_ID_APPL,     &_ultimate_bin_start,  &_ultimate_bin_end,  APPL_VERSION, "Ultimate Application");
+        write_image(flash2, FLASH_ID_BOOTAPP,  &_boot2_bin_start,  &_boot2_bin_end,  BOOT_VERSION, "Secondary bootloader");
+        write_image(flash2, FLASH_ID_APPL,     &_ultimate_bin_start,  &_ultimate_bin_end,  APPL_VERSION, "Ultimate Application");
 
         write_protect(flash2, 1024);
     }

@@ -60,8 +60,8 @@ void do_update(void)
         write_tokenizer_files();
         write_api_files(_rest_api_openapi_u2_yaml_start, _rest_api_openapi_u2_yaml_end);
 
-        flash_buffer(flash2, screen, FLASH_ID_BOOTFPGA, &_u2p_ecp5_impl1_bit_start, &_u2p_ecp5_impl1_bit_end, "", "Runtime FPGA");
-        flash_buffer(flash2, screen, FLASH_ID_APPL,     &_ultimate_app_start,     &_ultimate_app_end,  APPL_VERSION, "Ultimate Application");
+        write_image(flash2, FLASH_ID_BOOTFPGA, &_u2p_ecp5_impl1_bit_start, &_u2p_ecp5_impl1_bit_end, "", "Runtime FPGA");
+        write_image(flash2, FLASH_ID_APPL,     &_ultimate_app_start,     &_ultimate_app_end,  APPL_VERSION, "Ultimate Application");
 
         write_protect(flash2, 2048);
     }

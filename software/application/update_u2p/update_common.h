@@ -1,5 +1,6 @@
 // This file defines the common functions used in the updaters
 #include "prog_flash.h"
+#include "flash_with_retry.h"
 #include <stdio.h>
 #include "itu.h"
 #include "host.h"
@@ -74,6 +75,18 @@ static void turn_off()
 
     while(1)
         ;
+}
+
+static void write_image_at(Flash *flash, int address, bool header, void *start, void *end, const char *version, const char *descr)
+{
+    flash_with_retry(flash, screen, user_interface, address, header, start, end, version, descr);
+}
+
+static void write_image(Flash *flash, int id, void *start, void *end, const char *version, const char *descr)
+{
+    t_flash_address image_address;
+    flash->get_image_addresses(id, &image_address);
+    write_image_at(flash, image_address.start, image_address.has_header, start, end, version, descr);
 }
 
 static void reset_config(Flash *fl)

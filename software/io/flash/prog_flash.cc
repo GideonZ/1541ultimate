@@ -52,12 +52,14 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
     int page_size = flash->get_page_size();
     int page = address / page_size;
     char *p;
-    char *verify_buffer = new char[page_size]; // is never freed, but the hell we care!
+    char *verify_buffer = new char[page_size];
+    uint8_t *bin = NULL;
+    bool ok = true;
 
     //console_print(screen, "            \n");
     if(header) {
         console_print(screen, "Flashing  \033\027%s\033\037,\n  version \033\027%s\033\037..\n", descr, version);
-        uint8_t *bin = new uint8_t[length+16];
+        bin = new uint8_t[length+16+page_size]; // the last page is written and verified whole
 
         // For backward compatibility reasons, the length is always stored as BIG ENDIAN
         // The bootloader should deal with this, regardless of the endianness of the CPU.
@@ -87,9 +89,10 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
 				last_sector = sector;
 				//printf("Erasing     %d   \n", sector);
 				if(!flash->erase_sector(sector)) {
-			        printf("Erase failed...\n");
+			        console_print(screen, "Erase failed on sector %d.\n", sector);
 					last_sector = -1;
-					return false;
+					ok = false;
+					break;
 				}
 			}
 		}
@@ -115,11 +118,15 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
         if(retry != -2) {
 			last_sector = -1;
             printf("Programming failed...\n");
-            return false;
+            ok = false;
+            break;
         }
         page ++;
         p += page_size;
         length -= page_size;
     }
-    return true;
+    // An updater may try again after a failure, so these can't be left behind
+    delete[] verify_buffer;
+    delete[] bin;
+    return ok;
 }
