@@ -438,8 +438,8 @@ void Dos::parse_command(Message *command, Message **reply, Message **status) {
         }
         command->length = 2 + strlen(destination) + 1;
         cd(command, reply, status);
-        if ((command->message[1] == DOS_CMD_COPY_UI_PATH) && (*status != &c_status_ok)) {
-            break; // the directory is gone: report it, do not claim a path
+        if (*status != &c_status_ok) {
+            break;
         }
         // fallthrough
 
