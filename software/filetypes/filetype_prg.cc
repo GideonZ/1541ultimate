@@ -170,6 +170,7 @@ SubsysResultCode_e FileTypePRG :: execute_st(SubsysCommand *cmd)
         } else {
             c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DMA_LOAD_RAW, run_code, cmd->path.c_str(), cmd->filename.c_str());
         }
+        c64_command->browser_path = cmd->path;
         c64_command->execute();
         if (cmd->user_interface) {
             cmd->user_interface->menu_response_to_action = menu_action;

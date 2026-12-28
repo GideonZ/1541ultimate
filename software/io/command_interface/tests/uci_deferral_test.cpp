@@ -4,6 +4,7 @@
  * UCI Server task (one queue item at a time) and the target's own task.
  */
 #include "command_intf.h"
+#include "launch_path.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -512,6 +513,19 @@ static void test_gateware_reset_first(void)
     expect_next_command_works();
 }
 
+// The reset interrupt ends what COPY_UI_PATH may report; a capture made after it is good.
+static void test_launch_path_reset(void)
+{
+    current = "launch-path";
+    char buf[LAUNCH_PATH_MAX];
+    launch_path_set("/Usb0/games");
+    CHECK(launch_path_get(buf, sizeof(buf)) && !strcmp(buf, "/Usb0/games"));
+    c64_reset();
+    CHECK(!launch_path_get(buf, sizeof(buf)));
+    launch_path_set("/Usb0/games");
+    CHECK(launch_path_get(buf, sizeof(buf)));
+}
+
 // The queue is full when a C64 flag raises the interrupt, so its post is dropped.
 static void test_full_queue_in_irq(void)
 {
@@ -677,6 +691,7 @@ int main(int argc, char **argv)
         { "preempt",      test_wake_preempts },
         { "older",        test_older_report_after_newer },
         { "gw-reset",     test_gateware_reset_first },
+        { "launch-path",  test_launch_path_reset },
         { "irq-full",     test_full_queue_in_irq },
         { "drop-new",     test_new_command_dropped },
         { "drop-abort",   test_abort_dropped },
