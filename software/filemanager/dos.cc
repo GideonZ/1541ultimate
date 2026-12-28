@@ -429,6 +429,9 @@ void Dos::parse_command(Message *command, Message **reply, Message **status) {
                 strlen(destination) + 1);
         command->length = 2 + strlen(destination) + 1;
         cd(command, reply, status);
+        if (*status != &c_status_ok) {
+            break;
+        }
         // fallthrough
 
     case DOS_CMD_GET_PATH:
