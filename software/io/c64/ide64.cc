@@ -760,8 +760,10 @@ void Ide64 :: cmd_identify(void)
 FRESULT Ide64 :: open_image(const char *fullpath, File **f, bool &readonly)
 {
     FileManager *fm = FileManager :: getFileManager();
-    readonly = false;
-    FRESULT fres = fm->fopen(fullpath, FA_READ | FA_WRITE, f);
+    // Not every file system refuses to open for writing what it can't write (ISO)
+    FileInfo info(INFO_SIZE);
+    readonly = (fm->fstat(fullpath, info) == FR_OK) && !info.is_writable();
+    FRESULT fres = readonly ? FR_WRITE_PROTECTED : fm->fopen(fullpath, FA_READ | FA_WRITE, f);
     if (fres != FR_OK) {
         fres = fm->fopen(fullpath, FA_READ, f);
         readonly = true;
