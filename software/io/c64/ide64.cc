@@ -803,7 +803,7 @@ void Ide64 :: attach_locked(File *f, const char *fullpath, bool readonly)
 // For the mount popup; buf must hold 128 bytes. Lines fit a 40 column screen.
 void Ide64 :: describe_drive(char *buf)
 {
-    sprintf(buf, "IDE64 drive: %u sectors (%u MB)\nCHS %u/%u/%u, %s\nReset the C64 so IDEDOS finds it.",
+    sprintf(buf, "IDE64 drive: %u sectors (%u MB)\nCHS %u/%u/%u, %s\nReboot the C64 so IDEDOS finds it.",
             drive.size, drive.size >> 11, drive.cylinders, drive.heads, drive.sectors,
             drive.readonly ? "read only" : "read/write");
 }
