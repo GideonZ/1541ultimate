@@ -58,6 +58,7 @@ typedef struct {
 #define IDE64_READ_AHEAD     32   // sectors, for sequential reads
 
 #define IDE64_PRESENT_IRQ    0x80
+#define IDE64_IRQ_CALLS_MAX  20   // in a row, before the interrupt line is given up
 
 #define ATA_STAT_DRDY        0x40
 #define ATA_STAT_ERR         0x01
@@ -102,6 +103,8 @@ class Ide64 : public ConfigurableObject
     volatile uint8_t *usb_rx;
     volatile uint8_t *usb_tx;
     TaskHandle_t taskHandle;
+    volatile uint8_t irq_calls;   // since the task last enabled the interrupt; normally one
+    volatile bool irq_line_stuck; // the interrupt line stays active for another reason: poll instead
     SemaphoreHandle_t mutex;
     uint8_t present_mask;
     volatile bool abort_request; // mount/unmount wants the drive

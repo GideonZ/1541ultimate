@@ -151,6 +151,8 @@ Ide64 :: Ide64()
     rtc_dirty = false;
     rtc_changed = 0;
     taskHandle = NULL;
+    irq_calls = 0;
+    irq_line_stuck = false;
     present_mask = 0;
     startup_pending = false;
     abort_request = false;
@@ -183,8 +185,16 @@ void Ide64 :: init(void)
         startup_pending = true;
         present_mask |= 0x01;
     }
+    // The handler notifies the task, so the task has to exist before the interrupt is enabled
+    if (xTaskCreate(Ide64 :: task, "IDE64", configMINIMAL_STACK_SIZE, this, PRIO_DRIVER, &taskHandle) != pdPASS) {
+        printf("IDE64: can't create the task\n");
+        taskHandle = NULL;
+        startup_pending = false;
+        present_mask = 0;
+        available = false;
+        return;
+    }
     install_high_irq(ITU_IRQHIGH_IDE64, Ide64 :: irq, this);
-    xTaskCreate(Ide64 :: task, "IDE64", configMINIMAL_STACK_SIZE, this, PRIO_DRIVER, &taskHandle);
     usb_regs[4] = IDE64_USB_FLUSH; // not connected
     if (cfg->get_value(CFG_IDE64_PCLINK)) {
         xTaskCreate(Ide64 :: pclink_task, "IDE64 PCLink", configMINIMAL_STACK_SIZE, this, PRIO_DRIVER, NULL);
@@ -197,12 +207,19 @@ uint8_t Ide64 :: irq(void *context)
     BaseType_t woken = pdFALSE;
 
     ide->regs->present = ide->present_mask; // IRQ off until the task has handled the events
+    if (++(ide->irq_calls) > IDE64_IRQ_CALLS_MAX) {
+        // The IDE64 is off, so it is the other source on this line, which can't be acknowledged here.
+        // Switch the line off, or this handler would be called without end. The task polls from now on.
+        ioWrite8(ITU_IRQ_HIGH_EN, ioRead8(ITU_IRQ_HIGH_EN) & ~(1 << ITU_IRQHIGH_IDE64));
+        ide->irq_line_stuck = true;
+    }
     vTaskNotifyGiveFromISR(ide->taskHandle, &woken);
     return (uint8_t)woken;
 }
 
 void Ide64 :: write_present(void)
 {
+    irq_calls = 0;
     regs->present = present_mask | IDE64_PRESENT_IRQ;
 }
 
@@ -230,7 +247,7 @@ void Ide64 :: run(void)
         }
 
         write_present();
-        ulTaskNotifyTake(pdTRUE, configTICK_RATE_HZ / 2);
+        ulTaskNotifyTake(pdTRUE, irq_line_stuck ? 1 : configTICK_RATE_HZ / 2);
 
         uint8_t ev = regs->events;
 
