@@ -54,6 +54,9 @@ typedef struct {
 #define IDE64_RTC_RAM_SIZE   32
 #define IDE64_RTC_FLASH_FILE "/flash/ide64.rtc" // RTC RAM while no image is mounted
 
+#define IDE64_CACHE_SECTORS  64   // 32 KB
+#define IDE64_READ_AHEAD     32   // sectors, for sequential reads
+
 #define IDE64_PRESENT_IRQ    0x80
 
 #define ATA_STAT_DRDY        0x40
@@ -108,6 +111,16 @@ class Ide64 : public ConfigurableObject
 
     uint8_t sector_data[512];
 
+    // Sectors on their way to or from the image file: whole commands and read ahead
+    // go to the storage in one transfer
+    uint8_t *cache;
+    uint32_t cache_lba;
+    int cache_count;       // valid sectors for reading, 0 = none
+    uint32_t read_next;    // sector after the last one read, to recognize sequential reads
+    bool sync_pending;     // the directory entry (date) of the image is still to be updated
+    TickType_t last_write;
+    TickType_t last_access;
+
     // DS1302 RAM (the IDEDOS settings), saved next to the mounted image
     uint8_t rtc_ram[IDE64_RTC_RAM_SIZE];
     mstring rtc_file;
@@ -139,6 +152,9 @@ class Ide64 : public ConfigurableObject
     void complete(uint8_t error);
     bool get_lba(uint32_t &lba);
     void set_command_block(uint32_t lba);
+    bool fill_cache(uint32_t lba, int wanted, int ahead);
+    int  write_cache(uint32_t lba, int count);
+    void sync_image(void);
     void cmd_read(void);
     void cmd_write(void);
     void cmd_verify(void);

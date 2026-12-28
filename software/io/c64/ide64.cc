@@ -155,6 +155,13 @@ Ide64 :: Ide64()
     startup_pending = false;
     abort_request = false;
     available = true;
+    cache = new uint8_t[IDE64_CACHE_SECTORS * 512];
+    cache_lba = 0;
+    cache_count = 0;
+    read_next = 0xFFFFFFFF;
+    sync_pending = false;
+    last_write = 0;
+    last_access = 0;
     mutex = xSemaphoreCreateMutex();
 
     register_store(0x49444536, "IDE64 Settings", ide64_config);
@@ -234,6 +241,12 @@ void Ide64 :: run(void)
         if (rtc_dirty && ((ev & IDE64_EV_RESET) || ((xTaskGetTickCount() - rtc_changed) > 2 * configTICK_RATE_HZ))) {
             rtc_save();
         }
+        if (!(ev & IDE64_EV_CMD) && ((xTaskGetTickCount() - last_access) > configTICK_RATE_HZ / 4)) {
+            cache_count = 0; // idle: the image file may be changed from outside
+        }
+        if (sync_pending && ((ev & IDE64_EV_RESET) || ((xTaskGetTickCount() - last_write) > configTICK_RATE_HZ / 2))) {
+            sync_image();
+        }
         xSemaphoreGive(mutex);
 
         if (ev & IDE64_EV_RESET) {
@@ -252,6 +265,7 @@ void Ide64 :: run(void)
             regs->events = IDE64_EV_CMD;
             xSemaphoreTake(mutex, portMAX_DELAY);
             execute(regs->command);
+            last_access = xTaskGetTickCount();
             xSemaphoreGive(mutex);
         }
     }
@@ -442,6 +456,7 @@ void Ide64 :: execute(uint8_t command)
         complete(0);
         break;
     case 0xE7: // FLUSH CACHE
+        sync_pending = false;
         complete((drive.file->sync() == FR_OK) ? 0 : (ATA_ERR_UNC | ATA_ERR_ABRT));
         break;
     case 0x94: case 0x95: case 0x96: case 0x97: case 0x99: // power management: accepted
@@ -455,6 +470,73 @@ void Ide64 :: execute(uint8_t command)
     }
 }
 
+// Read sectors from the image into the cache: 'wanted' of them, or 'ahead' if that is more
+bool Ide64 :: fill_cache(uint32_t lba, int wanted, int ahead)
+{
+    int count = (ahead > wanted) ? ahead : wanted;
+    if (count > IDE64_CACHE_SECTORS) {
+        count = IDE64_CACHE_SECTORS;
+    }
+    if ((uint32_t)count > drive.size - lba) {
+        count = drive.size - lba;
+    }
+    cache_count = 0;
+    for (;;) {
+        uint32_t transferred = 0;
+        uint32_t bytes = (uint32_t)count << 9;
+        if ((drive.file->seek(lba << 9) == FR_OK) &&
+            (drive.file->read(cache, bytes, &transferred) == FR_OK)) {
+            if (transferred < bytes) { // beyond the end of the file: zeros, as VICE does
+                memset(cache + transferred, 0, bytes - transferred);
+            }
+            cache_lba = lba;
+            cache_count = count;
+            return true;
+        }
+        if (count == 1) {
+            return false;
+        }
+        count = 1; // a later sector may be the bad one
+    }
+}
+
+// Write sectors from the cache to the image. Returns how many were written.
+int Ide64 :: write_cache(uint32_t lba, int count)
+{
+    uint32_t transferred = 0;
+    uint32_t end = (lba + count) << 9;
+    if (!count) {
+        return 0;
+    }
+    bool grows = (end > drive.file->get_size()); // before seek(), which already extends the file
+    if (drive.file->seek(lba << 9) != FR_OK) {
+        return 0;
+    }
+    if (drive.file->write(cache, (uint32_t)count << 9, &transferred) != FR_OK) {
+        transferred &= ~511;
+        if (transferred == ((uint32_t)count << 9)) {
+            transferred = 0;
+        }
+    }
+    // The data is on the storage now. What sync() adds is the directory entry: only the
+    // date, unless the file grew. Doing that for every command is slow on some USB
+    // sticks, so it waits until the drive is idle.
+    last_write = xTaskGetTickCount();
+    sync_pending = true;
+    if (grows) {
+        sync_image();
+    }
+    return transferred >> 9;
+}
+
+void Ide64 :: sync_image(void)
+{
+    sync_pending = false;
+    if (drive.file && (drive.file->sync() != FR_OK)) {
+        printf("IDE64: could not update the directory entry of %s\n", drive.name.c_str());
+    }
+}
+
 void Ide64 :: cmd_read(void)
 {
     uint32_t lba;
@@ -464,26 +546,24 @@ void Ide64 :: cmd_read(void)
         complete(ATA_ERR_IDNF);
         return;
     }
-    if (drive.file->seek(lba << 9) != FR_OK) {
-        complete(ATA_ERR_IDNF);
-        return;
-    }
+    int ahead = (lba == read_next) ? IDE64_READ_AHEAD : 0;
+
     for (int k = 0; k < count; k++, lba++) {
-        uint32_t transferred = 0;
         if (lba >= drive.size) {
             set_command_block(lba);
             complete(ATA_ERR_IDNF);
             return;
         }
-        if (drive.file->read(sector_data, 512, &transferred) != FR_OK) {
-            set_command_block(lba);
-            complete(ATA_ERR_UNC | ATA_ERR_ABRT);
-            return;
+        if ((lba < cache_lba) || (lba - cache_lba >= (uint32_t)cache_count)) {
+            if (!fill_cache(lba, count - k, ahead)) {
+                set_command_block(lba);
+                complete(ATA_ERR_UNC | ATA_ERR_ABRT);
+                return;
+            }
         }
-        if (transferred < 512) { // beyond the end of the file: zeros, as VICE does
-            memset(sector_data + transferred, 0, 512 - transferred);
-        }
+        memcpy(sector_data, cache + ((lba - cache_lba) << 9), 512);
         copy_to_fpga(sector_data);
+        read_next = lba + 1;
         regs->error = 0;
         regs->status = ATA_STAT_DRDY;
         if (k < count - 1) {
@@ -501,6 +581,7 @@ void Ide64 :: cmd_write(void)
 {
     uint32_t lba;
     int count = regs->nsect ? regs->nsect : 256;
+    int gathered = 0; // sectors in the cache, not written yet: the ones before lba
 
     if (!get_lba(lba)) {
         complete(ATA_ERR_IDNF);
@@ -510,13 +591,10 @@ void Ide64 :: cmd_write(void)
         complete(ATA_ERR_WP | ATA_ERR_ABRT);
         return;
     }
-    if (drive.file->seek(lba << 9) != FR_OK) {
-        complete(ATA_ERR_IDNF);
-        return;
-    }
+    cache_count = 0; // the buffer is used for the new data
     for (int k = 0; k < count; k++, lba++) {
-        uint32_t transferred = 0;
         if (lba >= drive.size) {
+            write_cache(lba - gathered, gathered);
             set_command_block(lba);
             complete(ATA_ERR_IDNF);
             return;
@@ -524,18 +602,24 @@ void Ide64 :: cmd_write(void)
         regs->error = 0;
         regs->status = ATA_STAT_DRDY;
         regs->control = IDE64_CTRL_ARM | IDE64_CTRL_DATA_OUT;
-        if (!wait_buffer()) {
-            drive.file->sync();
+        if (!wait_buffer()) { // reset or unmount: keep what the C64 has sent
+            write_cache(lba - gathered, gathered);
             return;
         }
-        copy_from_fpga(sector_data);
-        if ((drive.file->write(sector_data, 512, &transferred) != FR_OK) || (transferred != 512)) {
-            set_command_block(lba);
-            complete(ATA_ERR_UNC | ATA_ERR_ABRT);
-            return;
+        copy_from_fpga(cache + (gathered << 9));
+        gathered++;
+        if ((gathered == IDE64_CACHE_SECTORS) || (k == count - 1)) {
+            uint32_t first = lba + 1 - gathered;
+            int written = write_cache(first, gathered);
+            if (written != gathered) {
+                set_command_block(first + written);
+                complete(ATA_ERR_UNC | ATA_ERR_ABRT);
+                return;
+            }
+            gathered = 0;
         }
     }
-    complete((drive.file->sync() == FR_OK) ? 0 : (ATA_ERR_UNC | ATA_ERR_ABRT));
+    complete(0);
 }
 
 void Ide64 :: cmd_verify(void)
@@ -1075,6 +1159,9 @@ void Ide64 :: unmount(void)
 // The drive must be locked
 void Ide64 :: detach_locked(void)
 {
+    cache_count = 0;
+    read_next = 0xFFFFFFFF;
+    sync_pending = false;
     if (drive.file) {
         drive.file->sync();
         FileManager :: getFileManager()->fclose(drive.file);
