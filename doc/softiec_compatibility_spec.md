@@ -124,6 +124,7 @@ in `roms/1541.bin` rather than any manual.
 | **HD** | *CMD HD Hard Drive User's Manual*, 4th edition, January 1991. The scan linked on issue #877, [primrosebank.net scan](http://www.primrosebank.net/computers/pet/documents/CMD-HDD-Manual_OCR.pdf). Page numbers are the manual's own, e.g. 9-15, B-2. A second copy is on [archive.org](https://archive.org/details/cmd-hd-series-user-manual-4th-ed-2nd-printing-feb-1993-creative-micro-designs-inc). |
 | **HDR** | [*CMD HD Manual Remaster V0.2*](https://archive.org/details/cmd-hd-manual-remaster). Same text, cleaner typesetting. Used to resolve OCR damage in HD. |
 | **IDE** | [*The IDE64 Project user's guide*](https://s3.amazonaws.com/com.c64os.resources/weblog/sd2iecdocumentation/manuals/IDE64_Users_Guide.pdf), IDEDOS 0.90, 24 February 2019. Section numbers as printed. Linked by the reporter on #877. |
+| **IDS** | `ideservd` 0.35i, 24 May 2025, the PC server of the IDE64's PCLink, by the author of IDEDOS: [`ideserv-latest.zip`](https://singularcrew.hu/idedos/ideserv-latest.zip), SHA-256 `8d99e6398e4c033c3a26bcf7724a294fd479c987f116f3a341dd320e9933f104`. Paths are `src/...`, and `IDS README` is its `src/README.md`. It shows the files of a host file system to IDEDOS, which is what this drive does in IDE64 mode, and is a source for that mode only (rule 3a of section 1.2). |
 | **RL** | [*CMD RAMLink User's Manual*](https://archive.org/details/CMD_RamLink_Users_Manual). |
 | **ROM** | [`roms/1541.bin`](../roms/1541.bin) in this repository, 16384 bytes, mapping to `$C000..$FFFF`. Quoted disassembly was produced from that file. |
 | **SD** | SDU and SDM together: a citation reads `SD` only where SDU and SDM carry the same behaviour at the commits their rows name, which was checked for every function, constant and README passage this document cites. Where they differ, the citation names SDU or SDM, and the requirement says what the other one does. |
@@ -162,6 +163,10 @@ This specification applies it as follows.
    mapping of SI-140 to SI-148. SI-076's `L` is a CMD command (HD 9-30); only its
    sd2iec citation, for the toggle, is SDM's.
 3. Where IDE and SD disagree, SD wins, and the difference is recorded in section 16.
+3a. IDE64 mode (SI-116) is a setting, off by default, for one client, IDEDOS. For what
+   SI-116, SI-116a and SI-116b state, and only with the mode on, IDE is normative, and IDS
+   where IDE is silent, because IDE describes disks of its own and IDS a host file system.
+   Where the drive still answers differently from them, section 16 says why.
 4. Where a source disagrees with the reporter's own measurement on real hardware,
    neither wins on authority. The disagreement is resolved from a primary source that
    can settle it, normally the 1541 ROM in `roms/1541.bin`, and section 16 states the
@@ -893,6 +898,8 @@ from the original hardware. This drive follows SDM here, because reading is what
 command means on a Commodore drive and because a write through `,M` would be a second
 way to write a file that `,W` and `,A` already cover. Test: `Suite11-SI070-ModifyOpen`.
 
+In IDE64 mode a name can also carry a type that is not one of these (SI-116a).
+
 **SI-071.** `N[n]:name[,id]` creates or formats a disk image, as sd2iec does, because
 this drive has no formattable medium of its own. Source: SD README under `N:` and
 `SD fat_format_image()`:
@@ -938,6 +945,7 @@ other name. Sources: `SD should_save_raw()`, which `SD fat_open()` consults only
 extension will always be written without an x00 header and without any additional PRG
 file extension." A file written raw lists under its host name with the type an unknown
 extension lists as (section 14.1). Test: `Suite11-SI072-RawNames`.
+In IDE64 mode that is the extension itself, so `GAME.D64` lists as `GAME` of type `D64` (SI-116a).
 
 ### 7.2 Scratch, rename, copy
 
@@ -947,6 +955,7 @@ Directories are skipped. The answer is
 `01, FILES SCRATCHED,<count>,00` with the count in the track variable, per SI-033.
 Sources: HD 9-27; `SD parse_scratch()`; IDE 15.2.2, whose examples include
 `@S/STUFF/:*=OLD,*=BAK,/STUFF/BAK/:*`. Test: `Suite11-SI150-NameLists`.
+The type behind the `=` in those examples is taken in IDE64 mode only (SI-116a).
 
 **SI-074.** `R[n][path]:newname=[[n][path]:]pattern` renames a file or a subdirectory.
 When the source path and the destination path differ, the entry moves. An empty new
@@ -976,6 +985,7 @@ as well. An x00 file (SI-144) moved this way takes the host name of its new CBM 
 subdirectory is renamed under its own name: `U do_rename()` resolves the source with
 directories allowed, and `CreateIecName()` reports `e_folder` for one, so the
 destination is built without a file type extension. See C14.
+In IDE64 mode either name can carry a type, which can change that of the file (SI-116a).
 The directory half was reported on 917 as `@"MD:A` followed by `@"R:B=A` answering
 `62,FILE NOT FOUND`, and the reporter's `finit` hits it when it renames `OS` through a
 temporary name.
@@ -1589,16 +1599,19 @@ standard protocol, or JiffyDOS with a JiffyDOS KERNAL. Tests: `Suite11-SI116-IDE
 extension as its type, as the IDE64's PC server `ideservd` lists it: `GAME.D64` is `"GAME"`
 `D64`, where it is `"GAME.D64"` `SEQ` with the mode off. IDEDOS has types of any three
 characters, and its file manager copies a file under the name and type it lists with. The rules
-are those of `fillname()` in ideservd 0.35i:
+are those of `IDS fillname()`:
 
 * The type starts behind the last dot and is cut to three characters (`PIC.JPEG` is `JPE`). A
   type of one character is followed by two shifted spaces, so that it is not one of the letters
   that stand for a CBM type. A character a type cannot have shows as `$A4`.
+* The short time stamped format (SI-139) has one letter for the type. Such a type shows there
+  as `?`, and a blank one as a space, as IDE section 6, table 2 has it. The `D` of `D64` would
+  be that of a directory.
 * A file without an extension has a blank type. A dot at the start of a name is part of it.
 * `PRG`, `SEQ`, `USR`, `REL`, x00 files, directories and the entries of a disk image list as
   types they always do.
 * A host name longer than 16 characters, also of a PRG or a directory, is shortened as
-  ideservd's `shorten()` does it, where it is cut with the mode off (SI-141). It leaves out
+  `IDS shorten()` does it, where it is cut with the mode off (SI-141). It leaves out
   spaces and punctuation, then vowels, then doubled characters, then any, no more than needed
   and spread over the whole name; a letter behind a left out space becomes a shifted one. Names
   that differ at the end only, such as the parts of a game, so list apart, and the file manager,
@@ -1624,13 +1637,22 @@ answers `33` and scratches neither.
 A name without a type means what it does with the mode off, so `GAME.D64` still works in every
 command, and `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64` that lists as `GAME`. A name
 is taken for a new PRG, SEQ, USR or REL file as SI-035 has it, and for a file of another type
-only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type. Tests:
-`Suite11-SI116a-IDE64Types`, `Suite11-SI116a-LongNames`, `parse`.
+only by a file of the same type. The other commands (`C`, `L`, `EL`, `CD`) take no type.
+
+Sources: IDE section 1, "Filenames can be 16 characters long plus a 3 character file type";
+section 4, "Everything after the last dot or after the last comma will be used as file type", for
+the files of a CD-ROM; 6.2 for `=D64` in a listing; 7.1 and 7.2 for `NAME,TYPE`; section 7, where
+a type "must be at least two characters long" or is one of the letters; 15.2.2 for `S:FILE=PRG`
+and `S:*=BAK`; 15.2.3 for `R:NEW,SEQ=OLD,PRG`. `IDS README`, "File naming", and `IDS fillname()`
+for a host file's name and type, the padding of a type of one character and the `$A4`;
+`IDS shorten()` for the long names, which IDE does not have. The differences are C18 and C19.
+Tests: `Suite11-SI116a-IDE64Types`, `Suite11-SI116a-LongNames`, `parse`.
 
 **SI-116b.** With "IDE64 Mode" on, a listing of a host directory has the directories first and then
 the files, each in the order the file system gives them. The listing of a disk image keeps the
-order of its directory, and which file a pattern opens does not change. This is not from
-`ideservd`, which lists in the order of the host. Test: `Suite11-SI116b-DirsFirst`.
+order of its directory, and which file a pattern opens does not change. Source: IDE section 9,
+where IDEDOS's own file manager shows "directories ... sorted to the top"; here `LOAD"$"` has them
+there too. IDS lists in the order of the host. Test: `Suite11-SI116b-DirsFirst`.
 
 ---
 
@@ -1770,6 +1792,8 @@ in the long format, and "there are 3 spaces 0x20 characters following the CBM fi
 before the start of the date ... Except, on SoftIEC there's only one space. And there are
 none of the $01 padding bytes after the time."
 
+In IDE64 mode the single letter of a type that is not a CBM type is `?` (SI-116a).
+
 ### 13.2 Filters
 
 **SI-134.** `LOAD"$[n][path][:pattern[=tp]]"` filters by name and type. `tp` is `P`,
@@ -1779,6 +1803,7 @@ branch (DIR)". `D` is accepted as a synonym for `B`, which is an sd2iec extensio
 GSD warns that "If filtering a directory programmatically, B should be used for
 compatibility with CMD storage devices. D is only supported by sd2iec", and IDE 6.2
 in fact maps `D` to DEL. `H` additionally shows hidden files.
+In IDE64 mode `tp` can also be a type of two or three characters (SI-116a).
 
 `H` is not a type but a flag: a listing leaves out every entry that carries the hidden
 attribute unless `H` asks for them, and it sets no type bit, so `$:*=H` lists what `$:*`
@@ -1946,6 +1971,10 @@ reads back name for name on SDM, and on SDU only for names that need no escaping
 or stick written by an Ultimate must read back on SDM in extension mode 5, and the
 reverse. SDU is not party to it, for the reason above. Nothing in this specification may change the mapping except
 where SI-142 states a difference and its reason.
+IDE64 mode does not change it: SI-116a changes which name and type a listing shows for a host
+file that has no CBM type or a name over sixteen characters, neither of which the mapping
+produces. A file created there with a type of its own, `NAME,D64`, is `NAME.d64`, its name
+mapped as SI-141 has it, and reads back on SDM as any host file with that extension does.
 
 **SI-141.** The rules, from the shared implementation and SDM README:
 
@@ -1983,6 +2012,9 @@ it shows. What differs is the name the two devices print for the same file. A fi
 drive creates has a name of at most sixteen characters (SI-150), so two files list under
 one name only when another tool wrote them.
 
+In IDE64 mode the long name is shortened instead, so that names which differ at the end only
+list apart (SI-116a).
+
 **SI-142.** `*` and `?` are escaped as SI-141 escapes the other characters, and a
 create of a name containing either is refused per SI-032, as `SDM a76deb2` does.
 Scratch, `RD` and an open by pattern match through a directory scan, so a pattern
@@ -2003,6 +2035,10 @@ and the code implements it with the rendered-name fallback in
 `resolve_existing_iec_path()` and `find_rendered_iec_child()`. The
 warning in that document stands: the fallback must not be used for `S`, because
 scratching by a heuristic match deletes the wrong file.
+
+A scratch matches the names a listing shows. In IDE64 mode a listed name can be a shortened one
+(SI-116a), which is not a heuristic match: the name has to be the listed one in full, and one
+that two files of a type share is refused rather than guessed at.
 
 ### 14.2 x00 wrappers
 
@@ -2213,6 +2249,7 @@ the file is written, saved or a new relative file: two long names that agree in 
 first sixteen characters are one name, and the second create answers `63`. A name that is
 only looked up is compared in full (SI-136), so a host file whose name is longer than
 sixteen characters is still reachable by it. Test: `Suite11-SI150-CreatedNameLength`.
+A type given in IDE64 mode is not part of the sixteen characters (SI-116a).
 
 ### 15.2 Behaviour that must not change
 
@@ -2295,6 +2332,9 @@ left for someone else to answer before the work can start.
 | C14 | `R` across directories | IDE 15.2.3 renames or moves a file between directories. `SD parse_rename()` answers `62,FILE NOT FOUND` when the two paths differ. HD 9-26 says the two names must be in the same partition. | **The move wins** (SI-074). Precedence rule 3 would put SD over IDE, but the drive already moved the entry, a test asserts it, and no program has been named that needs the `62`; taking the move away would break working programs to satisfy a rule of precedence. |
 | C15 | The two identification bytes in a listing header | 917 reports that this drive prints `00 2a` where a CMD HD prints `hd 1h`, and calls the difference harmless. `SD dirheader[]` prints the disk id `IK` and the DOS version `2A`. | **Keep `00 2a`.** The field is a claim about the device: `1H` is the CMD HD's own DOS version, and a drive that answers `UI` with its own identification string (SI-114) should not print a CMD HD's version in its listings. sd2iec prints a made up id and `2A` for the same reason, so the shape of the current answer is the one an sd2iec-like device gives. |
 | C16 | The low byte of a line's link pointer | 917 reports that a CMD HD prints `01 01` on every line and that this drive prints something else. SD README defines the low byte as `(filesize MOD 254)+2`, and GSD documents it. | **Keep the remainder** (SI-133). It is what sd2iec does, its author documented it, and it is the only way a program can learn a file's exact length from a listing. A program that reads the link as an end-of-program marker is unaffected, because the byte is never 0 and the high byte stays 1. |
+| C17 | The type of a host file that has no CBM type, in IDE64 mode | SI-072 and this drive with the mode off list `GAME.D64` as `SEQ` under its whole name. IDE takes the extension as the type for a CD-ROM (section 4), and `IDS fillname()` does for a PC's files. | **The extension is the type** (SI-116a), with the mode on only. IDEDOS's file manager copies a file under the name and type it lists with, and names it with both in a copy, a delete and a rename, so any other answer changes the file's name on the way. |
+| C18 | A name without a type in IDE64 mode | IDE 7.2 and 15.2.2: no type means any type, "so watch out! As there's no way to recover a deleted file". | **What it means with the mode off** (SI-116a): `S:GAME` and `LOAD"GAME"` do not touch a `GAME.D64`. A program written for this drive goes on working when the mode is turned on, and a scratch without a type does not take files of other types with it. The file manager is not affected, as it sends the type. |
+| C19 | Two long host names that shorten to one name | `IDS README`: "If duplicates come up they're filtered out, so some files might be missing." | **Both are listed** (SI-116a), an open and a rename take the first, and a scratch of that name without wildcards answers `33`, because it could delete the wrong one. |
 
 
 ## 17. Tests
@@ -2433,6 +2473,8 @@ differently from one of its sources, for a reason given below the requirement.
 | SI-077 | `EL`, `EU` and `A` act on every entry a name matches, directories included, where SDM skips directories and `A` takes the first match. SDU has none of these commands |
 | SI-100a | An `M-W` to `$0077` moves the whole drive to the number in the low five bits of its first byte and does not read the talk address, where a 1541 stores each byte it is sent; a number outside 8 to 30 answers `30`, where `SD handle_memwrite()` takes any value |
 | SI-103 | The resets over the bus keep the write protect of `W-1` and the device number of `U0>`, where `U`+shifted J on sd2iec restarts the device and loses both |
+| SI-116a | IDE64 mode only: a name without a type does not stand for every type, where IDE 7.2 and 15.2.2 have it so (C18), and files whose shortened names are alike are all listed, where IDS leaves out all but one (C19) |
+| SI-116b | IDE64 mode only: directories are listed before files, where IDS lists in the order of the host |
 | SI-120 | A write sets the drive's own clock, an offset from the system clock that a reset clears, where a CMD drive and sd2iec set their clock chip; the day of week a write carries is not kept; a write is refused when the day is not a day of that month, which `SD parse_timewrite()` does not check, and every field is read at its documented width |
 | SI-123 | A clock write is exactly as long as its form and its marker is `AM` or `PM`, where `SD parse_timewrite()` ignores what it does not recognise |
 | SI-136 | A second `*` matches in the middle of a name, where CBM DOS and sd2iec stop at the first; a pattern is compared in full, where `SD match_name()` stops after sixteen characters; and a letter matches in either ASCII case, where CBM DOS and sd2iec compare bytes |
@@ -2563,7 +2605,7 @@ further rule of the requirement it follows and is numbered that way so that the 
 already cited elsewhere keep their meaning.
 
 Section 18.1 is the index of the five deliberately unsupported requirements and of the
-twenty-one that are in force and answer differently from one of their sources. Everything else
+twenty-three that are in force and answer differently from one of their sources. Everything else
 in sections 2 to 15 is in force as written. Section 19 is what is out of scope, which is
 a different thing: those are capabilities this drive does not have rather than commands
 it declines to implement.

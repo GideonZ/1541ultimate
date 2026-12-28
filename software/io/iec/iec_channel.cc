@@ -1526,6 +1526,9 @@ int IecChannel::read_dir_entry(void)
         break;
     case e_stamp_short:
         buffer[28 - chars] = 32; // space out second letter of file type
+        if (other_type && type_text[0]) { // the D of D64 would be that of a directory (SI-116a)
+            buffer[27 - chars] = '?';
+        }
         cbmdos_time(dt, (char *)buffer + 29 - chars, false);
         prefetch_max = pad_stamped_entry(buffer, 29 - chars + 13, 42);
         break;

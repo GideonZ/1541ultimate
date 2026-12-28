@@ -2965,6 +2965,27 @@ static void s11_si116a_ide64_types(FileManager *fm, IecDrive *dr)
     n = read_directory_stream(testname, dr, "$:*.D64", on, sizeof(on));
     REQUIRE(s11_listed_type(on, n, "GAME", "D64") && !s11_listed_type(on, n, "GAME", "PRG"));
 
+    // The short time stamped listing has one letter for a type. A type of no letter there shows
+    // as '?', as IDEDOS shows it: the D of D64 would be that of a directory.
+    static const struct { const char *name; char letter; } letters[] = {
+        { "\"PIC\"", '?' }, { "\"CODE\"", '?' }, { "\"MAIN\"", '?' }, { "\"README\"", ' ' },
+        { "\"AVRYLONGNMFORGAM\"", '?' }, { "\"NOTES\"", 'S' }, { "\"INNER\"", 'P' }, { "\"SUB.DIR\"", 'D' },
+    };
+    n = read_directory_stream(testname, dr, "$=T:*", on, sizeof(on));
+    for (unsigned k = 0; k < sizeof(letters) / sizeof(letters[0]); k++) {
+        int len = strlen(letters[k].name), at = -1;
+        for (int i = 0; i + 24 <= n; i++) {
+            if (!memcmp(on + i, letters[k].name, len)) {
+                at = i + 19;
+            }
+        }
+        REQUIRE(at >= 0);
+        printf("%s: %s has the letter '%c' in the short format\n", testname, letters[k].name, on[at]);
+        REQUIRE((on[at] == letters[k].letter) && (on[at + 1] == ' '));
+    }
+    n = read_directory_stream(testname, dr, "$=T:*=L", on, sizeof(on));
+    REQUIRE(s11_listed_type(on, n, "GAME", "D64"));
+
     // Every file opens under the name and type it lists with, and under its full name.
     for (int i = 0; i < count; i++) {
         char name[32];
