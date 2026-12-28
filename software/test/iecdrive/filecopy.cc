@@ -54,7 +54,7 @@ void execute_suite13(FileManager *fm)
 
     // The two names of the issue, which both became foo.bar, and others that lost something.
     static const char *names[] = {
-        "foo.bar1234", "foo.bar5678", "photo.jpeg", "GAME.PRG", "noext", "a.b.c.config", "x.c",
+        "foo.bar1234", "foo.bar5678", "photo.jpeg", "GAME.PRG", "V1.PRG2", "noext", "a.b.c.config", "x.c",
         "sub.folder/deep.html",
         "a name of more than a hundred characters, which is still one that a FAT medium and the browser can hold.text",
     };
@@ -82,26 +82,36 @@ void execute_suite13(FileManager *fm)
     REQUIRE(fm->fcopy("/Fat/cpfrom", "foo.bar1234", "/Fat/cpto", "foo.bar1234", false) == FR_EXIST);
     REQUIRE(fm->fcopy("/Fat/cpfrom", "foo.bar1234", "/Fat/cpto", "foo.bar1234", true) == FR_OK);
 
-    // A tape image holds "V1.2" as a program, and the type is not in the name.
-    uint8_t t64[64 + 32 + 3];
-    memset(t64, 0, sizeof(t64));
-    strcpy((char *)t64, "C64S tape image file");
-    t64[0x21] = 1; // version
-    t64[0x22] = 1; // one entry, which is used
-    t64[0x24] = 1;
-    memset(t64 + 0x28, ' ', 24);
-    t64[0x40] = 1;
-    t64[0x41] = 0x82;
-    t64[0x42] = 0x01; // from $0801 to $0804
-    t64[0x43] = 0x08;
-    t64[0x44] = 0x04;
-    t64[0x45] = 0x08;
-    t64[0x48] = 64 + 32;
-    memset(t64 + 0x50, ' ', 16);
-    memcpy(t64 + 0x50, "V1.2", 4);
-    put(testname, fm, "/Fat/cpfrom/tape.t64", t64, sizeof(t64));
-    REQUIRE(fm->fcopy("/Fat/cpfrom/tape.t64", "V1.2", "/Fat/cpto", "V1.2", false) == FR_OK);
-    REQUIRE(listed(fm, "/Fat/cpto", "V1.2.prg"));
+    // Programs in a tape image. The type is not in the name, also when that looks like it.
+    static const char *taped[][2] = {
+        { "V1.2", "V1.2.prg" }, { "V1.PRG2", "V1.PRG2.prg" }, { "PLAIN", "PLAIN.prg" }, { "V1.PRG", "V1.PRG" },
+    };
+    REQUIRE(fm->create_dir("/Fat/cptape") == FR_OK);
+    for (int i = 0; i < 4; i++) {
+        uint8_t t64[64 + 32 + 3];
+        memset(t64, 0, sizeof(t64));
+        strcpy((char *)t64, "C64S tape image file");
+        t64[0x21] = 1; // version
+        t64[0x22] = 1; // one entry, which is used
+        t64[0x24] = 1;
+        memset(t64 + 0x28, ' ', 24);
+        t64[0x40] = 1;
+        t64[0x41] = 0x82;
+        t64[0x42] = 0x01; // from $0801 to $0804
+        t64[0x43] = 0x08;
+        t64[0x44] = 0x04;
+        t64[0x45] = 0x08;
+        t64[0x48] = 64 + 32;
+        memset(t64 + 0x50, ' ', 16);
+        memcpy(t64 + 0x50, taped[i][0], strlen(taped[i][0]));
+        sprintf(path, "/Fat/cpfrom/tape%d.t64", i);
+        put(testname, fm, path, t64, sizeof(t64));
+        FRESULT res = fm->fcopy(path, taped[i][0], "/Fat/cptape", taped[i][0], false);
+        printf("%s: tape %s: %s, as %s: %d\n", testname, taped[i][0], FileSystem::get_error_string(res), taped[i][1],
+               listed(fm, "/Fat/cptape", taped[i][1]));
+        REQUIRE(res == FR_OK);
+        REQUIRE(listed(fm, "/Fat/cptape", taped[i][1]));
+    }
 
     // A disk image: the browser gives the name with the type, which is not added twice.
     static uint8_t blank[174848];
@@ -121,6 +131,12 @@ void execute_suite13(FileManager *fm)
     REQUIRE(fm->fcopy("/Fat/cpfrom/disk.d64", "V3.4.seq", "/Fat/cpto", "V3.4.seq", false) == FR_OK);
     check_byte(testname, fm, "/Fat/cpto/V3.4.seq", 77);
     REQUIRE(!listed(fm, "/Fat/cpto", "V3.4.seq.seq"));
+    put(testname, fm, "/Fat/cpfrom/disk.d64/V5.PRG2.prg", &byte, 1);
+    REQUIRE(fm->fcopy("/Fat/cpfrom/disk.d64", "V5.PRG2.prg", "/Fat/cpto", "V5.PRG2.prg", false) == FR_OK);
+    REQUIRE(listed(fm, "/Fat/cpto", "V5.PRG2.prg"));
+    // A file gets the name that is asked for, also without the extension of the source.
+    REQUIRE(fm->fcopy("/Fat/cpfrom", "photo.jpeg", "/Fat/cpto", "picture", false) == FR_OK);
+    REQUIRE(listed(fm, "/Fat/cpto", "picture"));
     // And into one.
     REQUIRE(fm->fcopy("/Fat/cpfrom", "GAME.PRG", "/Fat/cpfrom/disk.d64", "GAME.PRG", false) == FR_OK);
     REQUIRE(listed(fm, "/Fat/cpfrom/disk.d64", "GAME"));
@@ -131,6 +147,7 @@ void execute_suite13(FileManager *fm)
     p->cd("/Fat");
     fm->delete_recursive(p, "cpfrom");
     fm->delete_recursive(p, "cpto");
+    fm->delete_recursive(p, "cptape");
     fm->release_path(p);
     printf("[%s] passed\n", testname);
 }

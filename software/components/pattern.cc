@@ -314,13 +314,11 @@ void add_extension(char *buffer, const char *ext, int buf_size)
     } buffer[name_len] = 0;
 }
 
-// Adds the extension, unless the name already ends in it as get_extension() sees it: in the
-// first three characters, in any case.
+// Adds the extension, unless the name already ends in exactly that one, in any case.
 void ensure_extension(char *buffer, const char *ext, int buf_size)
 {
-    char current[4];
-    get_extension(buffer, current);
-    if (strcasecmp(current, ext) != 0) {
+    const char *dot = strrchr(buffer, '.');
+    if (!dot || (strcasecmp(dot + 1, ext) != 0)) {
         add_extension(buffer, ext, buf_size);
     }
 }
