@@ -27,11 +27,11 @@ spool() { # name perl-expression
 printer() { # name perl-expression, on iec_printer.cc (built as the Makefile does)
     want "$1" || return 0
     mkdir -p "$tmp/p"
-    cp ../iec_printer.h ../printer_spool.h "$tmp/p/"
+    cp ../iec_printer.h ../printer_spool.h ../plotter_1520.h "$tmp/p/"
     sed 's|(int) FS_ROOT "printer"|0|' ../iec_printer.cc | perl -0pe "$2" > "$tmp/p/iec_printer.cc"
     sed 's|(int) FS_ROOT "printer"|0|' ../iec_printer.cc > "$tmp/p/orig.cc"
     if cmp -s "$tmp/p/orig.cc" "$tmp/p/iec_printer.cc"; then echo "$1: MUTATION DID NOT APPLY"; return 1; fi
-    if ! $CXX -std=c++14 -fpermissive -w -DPRINTER_SPOOL_HOST_TEST -DIEC_PRINTER_FLUSH_WAIT_MS=300 -Ihost_printer -Ihost_rtos -I"$tmp/p" -I. printer_cmd_test.cpp "$tmp/p/iec_printer.cc" -lpthread -o "$tmp/p/t" 2>"$tmp/err"; then
+    if ! $CXX -std=c++14 -fpermissive -w -DPRINTER_SPOOL_HOST_TEST -DIEC_PRINTER_FLUSH_WAIT_MS=300 -Ihost_printer -Ihost_rtos -I"$tmp/p" -I. printer_cmd_test.cpp "$tmp/p/iec_printer.cc" ../plotter_1520.cc -lpthread -o "$tmp/p/t" 2>"$tmp/err"; then
         echo "$1: does not compile"; cat "$tmp/err"; return 1; fi
     timeout 300 "$tmp/p/t" > "$tmp/out" 2>&1; verdict "$1" $?
 }

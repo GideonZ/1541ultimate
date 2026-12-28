@@ -76,7 +76,7 @@ uint8_t IecPrinter::ascii_lut[256] =
 
 /* =======  User interface menu items */
 
-static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR" };
+static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR", "SVG (1520 plotter)" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
 static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter" };
 static const char *pr_cch[] = { "USA/UK", "Denmark", "France/Italy", "Germany", "Spain", "Sweden", "Switzerland" };
@@ -86,9 +86,9 @@ static const char *pr_ich[] = { "International 1", "International 2", "Israel", 
 
 static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_ENABLE,     CFG_TYPE_ENUM,   "IEC printer",       "%s", en_dis, 0,  1, 0 },
-    { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  5, 4 },
+    { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  7, 4 },
     { CFG_PRINTER_FILENAME,   CFG_TYPE_STRING, "Output file",       "%s", NULL,   1, 31, (int) FS_ROOT "printer" },
-    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  3, 2 },
+    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  4, 2 },
     { CFG_PRINTER_DENSITY,    CFG_TYPE_ENUM,   "Ink density",       "%s", pr_ink, 0,  3, 1 },
     { CFG_PRINTER_PAGETOP,    CFG_TYPE_VALUE,  "Page top margin (default is 5)", "%d", NULL, 0, IEC_PRINTER_PAGE_LINES-1, 5 },
     { CFG_PRINTER_PAGEHEIGHT, CFG_TYPE_VALUE,  "Page height (default is 60)",    "%d", NULL, 1, IEC_PRINTER_PAGE_LINES+1, 60 },
@@ -98,6 +98,60 @@ static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_IBM_CHAR,   CFG_TYPE_ENUM,   "IBM table 2",       "%s", pr_ich, 0,  5, 0 },
     { 0xFF,                   CFG_TYPE_END,    "",                  "",   NULL,   0,  0, 0 }
 };
+
+/* =======  The files of the plotter */
+
+PlotterFile::PlotterFile()
+{
+    fm = FileManager::getFileManager();
+    f = NULL;
+    basename = "";
+    page_num = 0;
+}
+
+void PlotterFile::set_filename(const char *name)
+{
+    eject();
+    basename = name;
+    page_num = 0;
+}
+
+bool PlotterFile::file_do_open(bool new_page)
+{
+    FRESULT fres = FR_OK;
+
+    f = NULL;
+    if (new_page)
+    {
+        /* The first number that is free */
+        do {
+            sprintf(filename, "%s-%03d.svg", basename, page_num++);
+            fres = fm->fopen(filename, FA_WRITE | FA_CREATE_NEW, &f);
+        } while ((fres == FR_EXIST) && (page_num < 1000));
+    }
+    else
+    {
+        fres = fm->fopen(filename, FA_WRITE, &f);
+    }
+    if (fres != FR_OK)
+    {
+        printf("Can't open plotter file %s: %s\n", filename, FileSystem :: get_error_string(fres));
+        f = NULL;
+    }
+    return (f != NULL);
+}
+
+bool PlotterFile::file_do_write(uint32_t pos, const char *data, int length)
+{
+    uint32_t bytes = 0;
+    return (f->seek(pos) == FR_OK) && (f->write(data, length, &bytes) == FR_OK) && (bytes == (uint32_t)length);
+}
+
+void PlotterFile::file_do_close(void)
+{
+    fm->fclose(f);
+    f = NULL;
+}
 
 /* =======  Subsystem creation and registration */
 
@@ -517,6 +571,12 @@ t_channel_retval IecPrinter::push_data(uint8_t b)
 
 t_channel_retval IecPrinter::_push_data(uint8_t b)
 {
+    if (output_type == PRINTER_SVG_OUTPUT)
+    {
+        plotter.data(b);
+        return IEC_OK;
+    }
+
     if (output_type == PRINTER_ASCII_OUTPUT)
     {
         if ((buffer[buffer_pointer] = ascii_lut[b]))
@@ -589,6 +649,8 @@ t_channel_retval IecPrinter::push_ctrl(uint16_t b)
             break;
         default:
             value = (uint8_t)(b & 7);
+            if ((b & 0xF8) != 0x60)     /* open, close, or a channel above 7: the plotter ignores them */
+                value |= IEC_PRINTER_OTHER_CMD;
     }
 
     return spool.push((PRINTER_EVENT_CMD << 8) | value) ? IEC_OK : IEC_BYTE_LOST;
@@ -612,6 +674,18 @@ t_channel_retval IecPrinter::push_ctrl(uint16_t b)
 
 t_channel_retval IecPrinter::_push_command(uint8_t b)
 {
+    if (output_type == PRINTER_SVG_OUTPUT)
+    {
+        if (b == 0xFF)
+            plotter.eoi();
+        else
+            plotter.listen((b < 8) ? b : -1);
+        return IEC_OK;
+    }
+
+    if (b < 0xFE)
+        b &= ~IEC_PRINTER_OTHER_CMD;
+
     switch(b) {
         case 0xFE: // Received printer OPEN
         case 0x00: // CURSOR UP (graphics/upper case) mode (default)
@@ -693,6 +767,7 @@ int IecPrinter::_reset(void)
 {
     buffer_pointer = 0;
     mps->Reset();
+    plotter.reset();
 
     return IEC_OK;
 }
@@ -775,7 +850,14 @@ void IecPrinter::task(IecPrinter *p)
                 break;
 
             default:
-                p->spool.wait();
+                /* Nothing to do. A drawing is made a complete file when the C64 has been quiet for a while */
+                if (p->plotter.busy())
+                {
+                    if (!p->spool.wait(pdMS_TO_TICKS(IEC_PRINTER_PLOTTER_IDLE_MS)))
+                        p->plotter.finish();
+                }
+                else
+                    p->spool.wait();
                 break;
         }
     }
@@ -801,6 +883,7 @@ int IecPrinter::set_filename(const char *file)
 {
     output_filename = file;
     mps->setFilename((char *)output_filename);
+    plotter.set_filename(output_filename);
 
     return IEC_OK;
 }
@@ -1051,6 +1134,7 @@ int IecPrinter::set_ibm_charset(int d)
 *         1 = ASCII                                                     *
 *         2 = PNG (greyscale printer emulation)                         *
 *         3 = PNG (color printer emulation)                             *
+*         4 = SVG (Commodore 1520 plotter)                              *
 *                                                                       *
 *-----------------------------------------------------------------------*
 * Outputs:                                                              *
@@ -1081,6 +1165,10 @@ int IecPrinter::set_output_type(int t)
         case 3: // PNG color output format
             new_output_type = PRINTER_PNG_OUTPUT;
             mps->setColorMode(is_color=true);
+            break;
+
+        case 4: // SVG, drawn by a plotter
+            new_output_type = PRINTER_SVG_OUTPUT;
             break;
     }
 
@@ -1163,6 +1251,10 @@ int IecPrinter::close_file(void) // file should be open
 {
     switch (output_type)
     {
+        case PRINTER_SVG_OUTPUT:
+            plotter.eject();
+            break;
+
         case PRINTER_PNG_OUTPUT:
             if (buffer_pointer > 0)
             {

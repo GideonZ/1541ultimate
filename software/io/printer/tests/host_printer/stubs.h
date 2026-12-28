@@ -41,6 +41,8 @@ typedef int FRESULT;
 #define FA_WRITE 1
 #define FA_OPEN_ALWAYS 2
 #define FA_CREATE_NEW 4
+#define FR_OK 0
+#define FR_EXIST 8
 
 struct JSON_Object;
 struct StreamTextLog { };
