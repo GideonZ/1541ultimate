@@ -62,6 +62,7 @@ SRCS_CC	 =  small_printf.cc \
 			d64.cc \
 			mountcache.cc \
 			filecopy.cc \
+			deletehidden.cc \
 			d81.cc \
 			testdrive.cc
 

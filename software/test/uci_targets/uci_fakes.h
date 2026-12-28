@@ -251,7 +251,8 @@ public:
 
 class HomeDirectory {
 public:
-    static const char *getHomeDirectory(void) { return "/Usb0"; }
+    static const char *home; // what the setting says
+    static const char *getHomeDirectory(void) { return home; }
 };
 
 class Rtc {

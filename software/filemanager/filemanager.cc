@@ -564,7 +564,8 @@ static void delete_directory_list(IndexedList<FileInfo *> *list)
     delete list;
 }
 
-FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern)
+// Hidden files, and those whose name starts with a dot, are only listed when asked for.
+FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern, bool hidden)
 {
     lock();
 
@@ -584,8 +585,10 @@ FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, con
             res = dir->get_entry(info);
             if (res != FR_OK)
                 break;
-            if ((info.lfname[0] == '.') || (info.attrib & AM_HID))
+            if (!hidden && ((info.lfname[0] == '.') || (info.attrib & AM_HID)))
                 continue; // skip files to be hidden.
+            if (!strcmp(info.lfname, ".") || !strcmp(info.lfname, ".."))
+                continue; // the directory itself and its parent
             if (matchPattern && (strlen(matchPattern) > 0) && !pattern_match(matchPattern, info.lfname, false)) {
                 continue;
             }
@@ -1371,7 +1374,8 @@ FRESULT FileManager::delete_recursive(Path *path, const char *name)
         if (info->is_directory()) {
             path->cd(name);
             IndexedList<FileInfo *> *dirlist = new IndexedList<FileInfo *>(16, NULL);
-            FRESULT get_dir_result = get_directory(path, *dirlist, NULL);
+            // with the hidden files, or the directory would not be empty in the end
+            FRESULT get_dir_result = get_directory(path, *dirlist, NULL, true);
             if (get_dir_result == FR_OK) {
                 for (int i = 0; i < dirlist->get_elements(); i++) {
                     FileInfo *el = (*dirlist)[i];
