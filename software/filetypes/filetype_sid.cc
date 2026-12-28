@@ -38,6 +38,16 @@ const uint32_t magic_rsid = 0x44495352; // little endian
 
 const int string_offsets[4] = {0x16, 0x36, 0x56, 0x76};
 
+const int METADATA_OFFSET = 0x16;     // start of name, author and released area
+const int METADATA_SIZE = 0x60;       // 96 bytes shared by name, author and released
+const int METADATA_FIELD_SIZE = 0x20; // fixed field size of the v1-v4 layout and the visible size in the player
+
+const uint8_t FLAGS_HI_EMBEDDED_SONG_LENGTHS = 0x04; // v5: flags bit 10, in the high byte of the flags at +76
+const int V5_SONG_LENGTH_ENTRY_SIZE = 4;              // BCD MM SS, BCD 0H TU (milliseconds)
+const int MAX_SONGS = 256;
+const int MAX_HEADER_VERSION = 5;
+const uint32_t SID_HEADER_SIZE_V1 = 0x76;
+
 const uint8_t petscii[59] = {'A', 'A', 'A', 'A', 'A', 'A', 'A', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'E',
                              'E', 'E', 'E', 'e', 'e', 'e', 'e', 'I', 'I', 'I', 'I', 'i', 'i', 'i', 'i',
                              'O', 'O', 'O', 'O', 'O', 'O', 'o', 'o', 'o', 'o', 'o', 'o', 'U', 'U', 'U',
@@ -61,6 +71,108 @@ cart_def sid_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RA
 cart_def mus_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RAM };
 
 #define swap(p) (((p) >> 8) | ((p) << 8))
+
+/*
+ * SID file format v5 stores name, author and released as variable length,
+ * null-terminated strings in the shared 96-byte area at +16. This function
+ * converts that layout back to the fixed 32-byte fields at +16, +36 and +56,
+ * truncating fields longer than 32 characters, because that is what the
+ * SID player cartridge displays.
+ *
+ * When the v5 parse does not yield three non-empty fields, the area already
+ * uses the fixed 32-byte layout (as required by the spec fallback) and is
+ * left untouched.
+ *
+ * output: full_metadata - the complete, untruncated fields (null-terminated)
+ *                         when the v5 layout was found
+ *         returns true when the v5 layout was found and converted
+ */
+static bool convertV5Metadata(uint8_t *header, char full_metadata[3][METADATA_SIZE + 1])
+{
+    const uint8_t *area = &header[METADATA_OFFSET];
+    int field_start[3];
+    int field_length[3];
+    int pos = 0;
+
+    for (int f = 0; f < 3; f++) {
+        if (f > 0) {
+            // skip null terminator and padding to locate the next field
+            while ((pos < METADATA_SIZE) && (area[pos] == 0)) {
+                pos++;
+            }
+        }
+        field_start[f] = pos;
+        while ((pos < METADATA_SIZE) && (area[pos] != 0)) {
+            pos++;
+        }
+        field_length[f] = pos - field_start[f];
+
+        if (field_length[f] == 0) {
+            return false; // missing or empty field: fall back to the fixed layout
+        }
+        if ((f < 2) && (pos >= METADATA_SIZE)) {
+            return false; // name and author must be null-terminated: fall back
+        }
+    }
+
+    uint8_t converted[METADATA_SIZE];
+    memset(converted, 0, METADATA_SIZE);
+    for (int f = 0; f < 3; f++) {
+        memcpy(full_metadata[f], &area[field_start[f]], field_length[f]);
+        full_metadata[f][field_length[f]] = 0;
+
+        int len = field_length[f];
+        if (len > METADATA_FIELD_SIZE) {
+            len = METADATA_FIELD_SIZE;
+        }
+        memcpy(&converted[f * METADATA_FIELD_SIZE], &area[field_start[f]], len);
+    }
+    memcpy(&header[METADATA_OFFSET], converted, METADATA_SIZE);
+    return true;
+}
+
+static bool isBcd(uint8_t b) { return ((b >> 4) <= 9) && ((b & 0x0F) <= 9); }
+
+static int bcdToBin(uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); }
+
+static uint8_t binToBcd(int v) { return uint8_t(((v / 10) << 4) | (v % 10)); }
+
+/*
+ * Converts one v5 song length entry (BCD minutes, BCD seconds, BCD milliseconds
+ * as a big-endian word) into the SSL format (BCD minutes, BCD seconds). The
+ * number of seconds is rounded up when the milliseconds are 500 or more, and
+ * songs longer than 0 but shorter than 1 second are set to 1 second.
+ * Invalid entries are written as 0:00, which selects the default song length.
+ */
+static void convertV5SongLength(const uint8_t *entry, uint8_t *ssl)
+{
+    ssl[0] = 0;
+    ssl[1] = 0;
+
+    if (!isBcd(entry[0]) || !isBcd(entry[1]) || (entry[1] > 0x59) || (entry[2] > 0x09) || !isBcd(entry[3])) {
+        return;
+    }
+
+    int minutes = bcdToBin(entry[0]);
+    int seconds = bcdToBin(entry[1]);
+    int milliseconds = entry[2] * 100 + bcdToBin(entry[3]);
+
+    if ((milliseconds >= 500) || ((minutes == 0) && (seconds == 0) && (milliseconds > 0))) {
+        // round up at 500 ms, and play songs shorter than 1 second for 1 second,
+        // since 0:00 selects the default song length
+        seconds++;
+        if (seconds == 60) {
+            seconds = 0;
+            minutes++;
+            if (minutes > 99) { // 99:59 is the maximum that fits
+                minutes = 99;
+                seconds = 59;
+            }
+        }
+    }
+    ssl[0] = binToBcd(minutes);
+    ssl[1] = binToBcd(seconds);
+}
 
 static void initSidCart(void *object, void *param)
 {
@@ -144,6 +256,10 @@ FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
     header_valid = false;
     number_of_songs = 0;
     cmd = NULL;
+    load_length = 0;
+    song_length_entries = 0;
+    has_embedded_song_lengths = false;
+    full_metadata_valid = false;
 
     path_string = node->getPath()->get_path();
     file_string = node->getName();
@@ -168,6 +284,10 @@ FileTypeSID ::FileTypeSID(const char *filename, const char *sslfile, bool mus)
     header_valid = false;
     number_of_songs = 0;
     cmd = NULL;
+    load_length = 0;
+    song_length_entries = 0;
+    has_embedded_song_lengths = false;
+    full_metadata_valid = false;
 
     file_string = filename;
     ssl_filename = sslfile;
@@ -227,13 +347,22 @@ int FileTypeSID ::readHeader(void)
     return 0;
 }
 
-void FileTypeSID ::processHeader(void)
+SubsysResultCode_e FileTypeSID ::processHeader(void)
 {
     header_version = ((int)sid_header[0x04]) << 8;
     header_version |= (int)sid_header[0x05];
 
     data_offset = uint32_t(sid_header[0x06]) << 8;
     data_offset |= sid_header[0x07];
+
+    if ((header_version < 1) || (header_version > MAX_HEADER_VERSION)) {
+        printf("Unsupported SID file version: %d\n", header_version);
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
+    if (data_offset < SID_HEADER_SIZE_V1) {
+        printf("Invalid data offset in SID header: %04x\n", data_offset);
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
 
     if (data_offset < 0x7C) {
         // convert header to V2 header
@@ -247,12 +376,46 @@ void FileTypeSID ::processHeader(void)
         sid_header[0x07] = 0x7C;
     }
 
+    full_metadata_valid = false;
+    if (header_version >= 5) {
+        // must happen before createMusHeader, which keeps the title at +16
+        full_metadata_valid = convertV5Metadata(sid_header, full_metadata);
+    }
+
     number_of_songs = ((int)sid_header[0x0e]) << 8;
     number_of_songs |= (int)sid_header[0x0f];
+
+    bool valid_number_of_songs = (number_of_songs >= 1) && (number_of_songs <= MAX_SONGS);
+    if (!valid_number_of_songs) {
+        printf("Invalid number of songs: %d, using 1\n", number_of_songs);
+        number_of_songs = 1;
+        sid_header[0x0e] = 0;
+        sid_header[0x0f] = 1;
+    }
+
+    // a start song of 0 or beyond the number of songs selects the first song
+    int start_song = ((int)sid_header[0x10]) << 8;
+    start_song |= (int)sid_header[0x11];
+    if ((start_song < 1) || (start_song > number_of_songs)) {
+        sid_header[0x10] = 0;
+        sid_header[0x11] = 1;
+    }
+
+    // must be determined before createMusHeader, which clears the flags
+    song_length_entries = 0;
+    if ((header_version >= 5) && (sid_header[0x76] & FLAGS_HI_EMBEDDED_SONG_LENGTHS)) {
+        if (valid_number_of_songs) {
+            song_length_entries = number_of_songs;
+        } else {
+            // the size of the song length table is unknown when the number of songs is invalid
+            printf("Embedded song lengths ignored.\n");
+        }
+    }
 
     if ((sid_header[0x77] & 1) == 1) {
         createMusHeader();
     }
+    return SSRET_OK;
 }
 
 int FileTypeSID ::createMusHeader(void)
@@ -352,11 +515,18 @@ void FileTypeSID ::showInfo()
 {
     StreamTextLog stream(1024);
 
-    char new_name[36];
+    char new_name[METADATA_SIZE + 1];
     for (int b = 0; b < 3; b++) {
-        int len = string_offsets[b + 1] - string_offsets[b];
-        memcpy(new_name, &sid_header[string_offsets[b]], len);
-        new_name[len] = 0;
+        int len;
+        if (full_metadata_valid) {
+            // v5: show the complete field, not limited to the 32 characters of the player screen
+            len = strlen(full_metadata[b]);
+            memcpy(new_name, full_metadata[b], len + 1);
+        } else {
+            len = string_offsets[b + 1] - string_offsets[b];
+            memcpy(new_name, &sid_header[string_offsets[b]], len);
+            new_name[len] = 0;
+        }
 
         // convert special characters not in petscii to their equivalent
         for (int j = 0; j < len; j++) {
@@ -393,9 +563,9 @@ int FileTypeSID ::fetch_context_items(IndexedList<Action *> &list)
     if (!header_valid) {
         if (mus_file && !sid_file) {
             createMusHeader();
-        } else {
-            readHeader();
-            processHeader();
+        } else if ((readHeader() != 0) || (processHeader() != SSRET_OK)) {
+            // don't process or offer to play a header that could not be read or is invalid
+            header_valid = false;
         }
 
         if (!header_valid) {
@@ -501,7 +671,11 @@ void FileTypeSID ::readSongLengths(void)
     memset(sid_rom + 0x3000, 0, 512);
 
     uint32_t songLengthsArrayLength = 0;
-    if (fm->fopen(path_string.c_str(), ssl_filename.c_str(), FA_READ, &sslFile) == FR_OK) {
+    if (has_embedded_song_lengths) {
+        // song lengths embedded in the SID file take precedence over an external SSL file
+        memcpy(sid_rom + 0x3000, embedded_song_lengths, number_of_songs * 2);
+        printf("Embedded song lengths used for %d songs.\n", number_of_songs);
+    } else if (fm->fopen(path_string.c_str(), ssl_filename.c_str(), FA_READ, &sslFile) == FR_OK) {
         sslFile->read(sid_rom + 0x3000, 512, &songLengthsArrayLength);
         printf("Song length array loaded. %d bytes\n", songLengthsArrayLength);
         fm->fclose(sslFile);
@@ -545,6 +719,34 @@ void FileTypeSID ::readSongLengths(void)
     }
 }
 
+// reads the v5 song length table at the end of the SID file and converts it to the SSL format
+SubsysResultCode_e FileTypeSID ::readEmbeddedSongLengths(uint32_t table_offset)
+{
+    uint8_t buffer[64 * V5_SONG_LENGTH_ENTRY_SIZE];
+    uint32_t bytes_read;
+
+    if (file->seek(table_offset) != FR_OK) {
+        return SSRET_FILE_SEEK_FAILED;
+    }
+
+    memset(embedded_song_lengths, 0, sizeof(embedded_song_lengths));
+    for (int song_index = 0; song_index < song_length_entries;) {
+        int count = song_length_entries - song_index;
+        if (count > 64) {
+            count = 64;
+        }
+        uint32_t size = count * V5_SONG_LENGTH_ENTRY_SIZE;
+        if ((file->read(buffer, size, &bytes_read) != FR_OK) || (bytes_read != size)) {
+            return SSRET_FILE_READ_FAILED;
+        }
+        for (int i = 0; i < count; i++, song_index++) {
+            convertV5SongLength(&buffer[i * V5_SONG_LENGTH_ENTRY_SIZE], &embedded_song_lengths[song_index * 2]);
+        }
+    }
+    has_embedded_song_lengths = true;
+    return SSRET_OK;
+}
+
 bool FileTypeSID ::tryLoadStereoMus(int offset)
 {
     if (mus_file) {
@@ -562,7 +764,7 @@ bool FileTypeSID ::tryLoadStereoMus(int offset)
                 return false;
             }
 
-            int offsetEnd = loadFile(strFile, offset);
+            int offsetEnd = loadFile(strFile, offset, 65536);
             if (offsetEnd > offset) {
                 end = offsetEnd;
                 return true;
@@ -608,6 +810,8 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     }
 
     int bytesToSkip = 0;
+    uint32_t file_size = file->get_size();
+    has_embedded_song_lengths = false;
 
     if (mus_file && !sid_file) {
         createMusHeader();
@@ -623,12 +827,30 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         if (file->read(sid_header, 0x7E, &bytes_read) != FR_OK) {
             return SSRET_FILE_READ_FAILED;
         }
-        if ((*magic != magic_rsid) && (*magic != magic_psid)) {
+        if ((cpu_to_32le(*magic) != magic_rsid) && (cpu_to_32le(*magic) != magic_psid)) {
             printf("Filetype not as expected. (%08x)\n", *magic);
             return SSRET_ERROR_IN_FILE_FORMAT;
         }
 
-        processHeader();
+        SubsysResultCode_e result = processHeader();
+        if (result != SSRET_OK) {
+            return result;
+        }
+
+        if (song_length_entries) {
+            // v5: the song length table occupies the final bytes of the file and is not part of the C64 data
+            uint32_t table_size = song_length_entries * V5_SONG_LENGTH_ENTRY_SIZE;
+            if (file_size < data_offset + 2 + table_size) {
+                printf("Invalid song length table.\n");
+                return SSRET_ERROR_IN_FILE_FORMAT;
+            }
+            file_size -= table_size;
+
+            result = readEmbeddedSongLengths(file_size);
+            if (result != SSRET_OK) {
+                return result;
+            }
+        }
 
         if ((sid_header[0x77] & 1) == 1) {
             start = 0x1000; // sidplayer music data at $1000
@@ -645,16 +867,18 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
             start |= sid_header[0x09];
 
             if (start == 0) {
+                // the load address prefix is stored little-endian in the file and is not loaded
                 if (file->read(&start, 2, &bytes_read) != FR_OK) {
                     return SSRET_FILE_READ_FAILED;
                 }
+                start = le2cpu(start);
+                bytesToSkip = 2;
             }
-            bytesToSkip = 2;
-            start = le2cpu(start);
         }
     }
 
-    length = (file->get_size() - data_offset - bytesToSkip);
+    length = (file_size - data_offset - bytesToSkip);
+    load_length = length;
     end = start + length;
 
     sid_header[0x7e] = uint8_t(end & 0xFF);
@@ -770,7 +994,7 @@ void FileTypeSID ::load(void)
     // clear the entire memory
     memset((void *)(C64_MEMORY_BASE + 0x0340), 0x00, 0xFCC0);
 
-    int offsetLoadEnd = loadFile(file, start);
+    int offsetLoadEnd = loadFile(file, start, load_length);
     file = NULL;
 
     if (mus_file) {
@@ -814,11 +1038,11 @@ void FileTypeSID ::load(void)
     return;
 }
 
-int FileTypeSID ::loadFile(File *file, int offset)
+// loads at most max_length bytes from the current file position into C64 memory
+int FileTypeSID ::loadFile(File *file, int offset, int max_length)
 {
     // load file in C64 memory
     int total_trans = 0;
-    int max_length = 65536;
     uint32_t bytes_read;
 
     int block = (8192 - offset) & 0x1FF;
@@ -827,6 +1051,9 @@ int FileTypeSID ::loadFile(File *file, int offset)
     uint8_t *dest = (uint8_t *)(C64_MEMORY_BASE);
 
     while (max_length > 0) {
+        if (block > max_length) {
+            block = max_length; // don't load beyond the C64 data
+        }
         file->read(dma_load_buffer, block, &bytes_read);
         total_trans += bytes_read;
         if ((bytes_read + offset) > 65535) {

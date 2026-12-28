@@ -26,15 +26,22 @@ class FileTypeSID : public FileType
 	int number_of_songs;
 	bool mus_file;
 	bool sid_file;
+	int load_length;                       // number of bytes to load into C64 memory
+	int song_length_entries;               // v5: number of song length entries at the end of the file, 0 = none
+	bool has_embedded_song_lengths;        // v5: song lengths read from the end of the SID file
+	uint8_t embedded_song_lengths[0x200];  // in SSL format: minutes and seconds in BCD per song
+	bool full_metadata_valid;              // v5: full_metadata holds the untruncated name, author and released
+	char full_metadata[3][0x61];           // v5: untruncated name, author and released, null-terminated
 
 	SubsysResultCode_e prepare(bool);
 	void load(void);
-	int loadFile(File *file, int offset);
+	int loadFile(File *file, int offset, int max_length);
+	SubsysResultCode_e readEmbeddedSongLengths(uint32_t table_offset);
 	bool tryLoadStereoMus(int offset);
     SubsysResultCode_e execute(SubsysCommand *cmd);
     static SubsysResultCode_e execute_st(SubsysCommand *cmd);
     int readHeader(void);
-	void processHeader(void);
+	SubsysResultCode_e processHeader(void);
 	int createMusHeader(void);
     void showInfo(void);
     void readSongLengths(void);
