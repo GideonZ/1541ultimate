@@ -116,6 +116,7 @@ SubsysResultCode_e FileTypePRG :: execute_st(SubsysCommand *cmd)
 	File *file = 0;
 	SubsysCommand *drive_command;
 	SubsysCommand *c64_command;
+	SubsysResultCode_t result = { SSRET_OK };
 	
     int run_code = -1;
     int menu_action = MENU_HIDE;
@@ -158,8 +159,27 @@ SubsysResultCode_e FileTypePRG :: execute_st(SubsysCommand *cmd)
             printf("%s\n", FileSystem::get_error_string(fres));
 
             printf("Mounting %s to drive A\n", cmd->path.c_str());
-            drive_command = new SubsysCommand(cmd->user_interface, SUBSYSID_DRIVE_A, MENU_1541_MOUNT_D64, cmd->mode, 0, cmd->path.c_str());
-            drive_command->execute();
+            // The path is that of the disk image: "/Usb0/disk.d64/". The drive gets its folder and its name
+            // apart, because a changed disk that is in the drive can be saved first, into that folder.
+            const char *image = cmd->path.c_str();
+            int end = strlen(image);
+            if (end && (image[end - 1] == '/')) {
+                end--;
+            }
+            int start = end;
+            while (start && (image[start - 1] != '/')) {
+                start--;
+            }
+            mstring image_folder(image, 0, start - 1); // the last index is included
+            mstring image_name(image, start, end - 1);
+            drive_command = new SubsysCommand(cmd->user_interface, SUBSYSID_DRIVE_A, MENU_1541_MOUNT_D64, cmd->mode,
+                                              image_folder.c_str(), image_name.c_str());
+            result = drive_command->execute();
+            if (result.status != SSRET_OK) {
+                // Drive A still holds another disk, or none. Don't start a program from that.
+                C1541 :: report_mount_failure(cmd->user_interface, result.status);
+                return result.status;
+            }
             c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DMA_LOAD_MNT, run_code, cmd->path.c_str(), cmd->filename.c_str());
         } else if (run_code) {
             SubsysResultCode_e ret = ConfigIO :: S_load_associated_config(cmd);
@@ -170,7 +190,7 @@ SubsysResultCode_e FileTypePRG :: execute_st(SubsysCommand *cmd)
         } else {
             c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DMA_LOAD_RAW, run_code, cmd->path.c_str(), cmd->filename.c_str());
         }
-        c64_command->execute();
+        result = c64_command->execute();
         if (cmd->user_interface) {
             cmd->user_interface->menu_response_to_action = menu_action;
         }
@@ -178,7 +198,7 @@ SubsysResultCode_e FileTypePRG :: execute_st(SubsysCommand *cmd)
         printf("Error opening file. %s\n", FileSystem::get_error_string(fres));
         return SSRET_CANNOT_OPEN_FILE;
     }
-    return SSRET_OK;
+    return result.status;
 }
 
 SubsysResultCode_t FileTypePRG :: start_prg(const char *filename, bool run)
