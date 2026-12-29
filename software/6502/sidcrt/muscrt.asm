@@ -78,6 +78,7 @@ baseCrt         .binclude 'basecrt.asm'
                 bne -
 
                 jsr prepareSidHeader
+                jsr collectSids     ; also needed without screen, for resetting and muting all SIDs
 
                 ldy #$10            ; default song offset
                 jsr readHeader

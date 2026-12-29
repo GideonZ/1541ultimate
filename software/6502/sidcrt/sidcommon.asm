@@ -29,10 +29,11 @@ SID_INFO_RECORDS = $b230                  ; a 16 byte record per chip: the name 
 SID_NAME_LENGTH = 13
 
 ; The SIDs of the tune in RAM, collected by collectSids
+MAX_SIDS = extraPlayer.MAX_SIDS
 SIDS_ADDRESS = $0140                      ; address of each SID
 SIDS_CHIP = $0150                         ; per SID: index of the record of the chip that plays it,
                                           ; or $80 + label index of the detected SID model
-SID_COUNT = $a8                           ; number of SIDs
+SID_COUNT = SIDS_ADDRESS + MAX_SIDS       ; number of SIDs
 
 SYSTEM_SCREEN_LOCATION = $b4
 SONG_SCREEN_LOCATION = $b5
@@ -141,21 +142,31 @@ calculateExtraPlayerSize
 +               stx EXTRA_PLAYER_SIZE
                 rts
 
-; input: AC - SID address, YR - offset of the volume address field in the extra player header
-writeSidVolAddr pha
+; Set the base addresses of SID 2 and up in the extra player, which resets and mutes all
+; SIDs with them. The SIDs that the tune doesn't have are at $d400.
+setSidBases     ldy #extraPlayer.sidBases - extraPlayer
+                jsr setExtraPlayerValue ; $aa/$ab now point to the base address of SID 2, YR = 0
+                ldx #$01
+-               lda SIDS_ADDRESS,x
                 asl
                 asl
                 asl
                 asl
-                ora #$18
-                jsr setExtraPlayerValue
-                pla
+                jsr writeAddress    ; lo-byte
+                iny
+                lda SIDS_ADDRESS,x
                 lsr
                 lsr
                 lsr
                 lsr
                 ora #$d0
-                jmp writeNextAddress
+                jsr writeAddress    ; hi-byte
+                iny
+                iny                 ; the next STA instruction
+                inx
+                cpx #MAX_SIDS
+                bne -
+                rts
 
 getScreenLocationLastHi
                 lda SCREEN_LOCATION
@@ -353,7 +364,59 @@ prepareSidHeader
                 sta (SID_HEADER_LO),y
 +               rts
 
-runPlayer       lda PLAYER_LOCATION     ; save it, cleanupMemory clears it
+; Reset all SIDs of the tune: silence them, set and clear the test bit, then clear all
+; registers. Afterwards the volume is turned on, for tunes that don't set it.
+resetSids       ldy #$13
+resetSidStep    sty $a7             ; highest register to write
+                ldx #MAX_SIDS - 1   ; the SIDs that the tune doesn't have are at $d400
+resetSid        jsr setSidPointer
+                ldy $a7
+                tya
+                and #$04
+                asl                 ; A = $08 when Y = $14..$17, otherwise $00
+-               sta ($a5),y
+                dey
+                bpl -
+                dex
+                bpl resetSid
+-               bit $d011           ; wait for next frame
+                bpl -
+-               bit $d011
+                bmi -
+                ldy $a7
+                iny
+                cpy #$1c
+                bne resetSidStep
+
+                ldx #MAX_SIDS - 1
+-               jsr setSidPointer
+                lda #$0f            ; volume on
+                ldy #$18
+                sta ($a5),y
+                dex
+                bpl -
+                rts
+
+; output: $a5/$a6 - base address of SID XR
+setSidPointer   lda SIDS_ADDRESS,x
+                asl
+                asl
+                asl
+                asl
+                sta $a5
+                lda SIDS_ADDRESS,x
+                lsr
+                lsr
+                lsr
+                lsr
+                ora #$d0
+                sta $a6
+                rts
+
+runPlayer       lda EXTRA_PLAYER_LOCATION
+                bne +               ; the extra player resets the SIDs itself
+                jsr resetSids
++               lda PLAYER_LOCATION     ; save it, cleanupMemory clears it
                 pha
 
                 jsr cleanupMemory
@@ -856,7 +919,7 @@ printSidInfo    jsr detection.detectSystem
 
                 jsr printNeeds
                 inc CURRENT_LINE    ; empty line above the USES table
-                jsr collectSids
+                jsr detectSids
                 jsr printUses
 
                 ; SONG: the song number
@@ -955,14 +1018,18 @@ needsDone       inc CURRENT_LINE
                 rts
 
 ; Collect the address of each SID and the chip that plays it in SIDS_ADDRESS and SIDS_CHIP,
-; from the information of the firmware, or from the SID header without it. The SID model of
-; a SID that plays on an unknown chip is detected.
-collectSids     lda SID_INFO_VERSION
+; from the information of the firmware, or from the SID header without it.
+collectSids     ldx #MAX_SIDS - 1
+                lda #$40            ; $d400, for the SIDs that the tune doesn't have
+-               sta SIDS_ADDRESS,x
+                dex
+                bpl -
+                lda SID_INFO_VERSION
                 cmp #$01
                 bne sidsFromHeader
                 ldx SID_INFO_COUNT
                 beq sidsFromHeader
-                cpx #$10 + 1
+                cpx #MAX_SIDS + 1
                 bcs sidsFromHeader
                 stx SID_COUNT
 -               lda SID_INFO_ADDRESSES - 1,x
@@ -971,7 +1038,7 @@ collectSids     lda SID_INFO_VERSION
                 sta SIDS_CHIP - 1,x
                 dex
                 bne -
-                beq detectSids      ; always
+                rts
 
 sidsFromHeader  lda #$40            ; SID 1 is at $D400
                 sta SIDS_ADDRESS
@@ -989,7 +1056,9 @@ sidsFromHeader  lda #$40            ; SID 1 is at $D400
 -               sta SIDS_CHIP - 1,x
                 dex
                 bne -
+                rts
 
+; Detect the SID model of the SIDs that play on an unknown chip.
 detectSids      ldx #$00
 -               stx $a5
                 lda SIDS_CHIP,x
@@ -1031,13 +1100,11 @@ printUses       lda #LBL_USES
                 jsr setCurrentLinePosition  ; preserves YR
                 lda #8
                 jsr addToScreenPos
--               dey                 ; underline the header, except between the columns
-                lda #$63            ; thin horizontal line at the top of the character
-                cpy #USES_MODEL_COLUMN - 8 - 1
+-               dey                 ; underline the labels of the header, $aa/$ab point to it
+                lda ($aa),y
+                cmp #$20            ; space
                 beq +
-                cpy #USES_ADDRESS_COLUMN - 8 - 1
-                bne ++
-+               lda #$20
+                lda #$63            ; thin horizontal line at the top of the character
 +               jsr screenWrite
                 tya
                 bne -
@@ -1205,17 +1272,9 @@ setExtraPlayerVars
 +               ldy #extraPlayer.cantPauseLoc - extraPlayer     ; can't pause tune when it's an RSID tune or when play address is zero
                 jsr setExtraPlayerValue
 
-                jsr getSecondSidAddress
-                beq +
-                ldy #extraPlayer.sid2Vol - extraPlayer
-                jsr writeSidVolAddr
+                jsr setSidBases
 
-+               jsr getThirdSidAddress
-                beq +
-                ldy #extraPlayer.sid3Vol - extraPlayer
-                jsr writeSidVolAddr
-
-+               ldy #$15            ; push speed flag bytes at header offset $15-$12, byte 4 ($12) ends on top
+                ldy #$15            ; push speed flag bytes at header offset $15-$12, byte 4 ($12) ends on top
 -               jsr readHeader
                 pha
                 dey

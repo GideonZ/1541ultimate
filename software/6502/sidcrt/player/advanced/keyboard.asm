@@ -65,9 +65,8 @@ keyPressed      cmp currentKey,x
                 bne checkFastFwd
 
                 lda pauseTune
-                sta $d418           ; toggle volume off
-sid2            sta $d418
-sid3            sta $d418
+                ldx #$18            ; toggle volume off
+                jsr storeSids
                 eor #$1f
                 sta pauseTune
 pause           sta @w $0000

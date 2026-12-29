@@ -15,6 +15,8 @@
 ; Use 64tass version 1.53.1515 or higher to assemble the code
 ;-----------------------------------------------------------------------
 
+MAX_SIDS = 15                                       ; the number of SIDs a tune can have at most (SID file format V5)
+
 headersize      .word headerEnd - headersize
 codeSize        .word codeEnd
 playerLoc       .word player + 1                    ; offset of address of player
@@ -29,8 +31,7 @@ songNumLoc      .word songDigit + 1                 ; offset of address of scree
 sidModelLoc     .word sidModelWrite + 1             ; offset of address of screen location for system SID model
 c64ModelLoc     .word c64ModelWrite + 1             ; offset of address of screen location for system C64 model
 
-sid2Vol         .word keyboard.sid2 + 1             ; offset of address where SID volume of SID 2 is set
-sid3Vol         .word keyboard.sid3 + 1             ; offset of address where SID volume of SID 3 is set
+sidBases        .word sidBase2 + 1                  ; offset of address where the base address of SID 2 is set, followed by SID 3 and up every 3 bytes
 
 songNumSet      .word setSubTune + 1                ; offset of address where the sub tune number must be set
 
@@ -108,6 +109,7 @@ musTune         lda #$00
                 jsr detectSidModel
                 sta sidModel
                 jsr displaySysInfo
+                jsr resetSids
 
                 jsr fixTimer
                 jmp resetVariables
@@ -150,7 +152,8 @@ extraPlayer     lda afterInitDone
 selectSubTune   sei
                 lda #$00
                 sta $d01a
-                sta $d418
+                ldx #$18            ; volume off
+                jsr storeSids
 
                 lda #$7f
                 sta $dc0d
@@ -173,6 +176,7 @@ selectSubTune   sei
                 jsr detectSidModel
                 sta sidModel
                 jsr displaySysInfo
+                jsr resetSids
 
                 lda currentSong
 setSubTune      sta @w $0000
@@ -185,6 +189,33 @@ speedFlag3      sta @w $0000
                 ldx sp
                 txs                 ; reset stack pointer to its original state
                 jmp player
+
+; Reset all SIDs of the tune: silence them, set and clear the test bit, then clear all
+; registers. Afterwards the volume is turned on, for tunes that don't set it.
+resetSids       ldy #$13
+resetSidStep    tya
+                tax                 ; X = highest register to write
+                and #$04
+                asl                 ; A = $08 when Y = $14..$17, otherwise $00
+-               jsr storeSids
+                dex
+                bpl -
+-               bit $d011           ; wait for next frame
+                bpl -
+-               bit $d011
+                bmi -
+                iny
+                cpy #$1c
+                bne resetSidStep
+                lda #$0f            ; volume on
+                ldx #$18
+
+; Write AC to register XR of all SIDs of the tune.
+storeSids       sta $d400,x
+sidBase2        .rept MAX_SIDS - 1  ; SID 2 and up, set by the cartridge (the SIDs that the tune doesn't have stay at $d400)
+                sta $d400,x
+                .next
+                rts
 
 ; speed flag of tune 32 is also used for tunes 33 - 256
 ; (old implementation is not supported since current SID collections don't have them anymore)

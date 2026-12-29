@@ -252,25 +252,7 @@ endIrqInit
 
 ciaFixSet       stx @w ciaFix + 1
 
-playerStart
-                ; reset SID: silence it, set and clear the test bit, then clear all registers
-                ldy #$13
-resetSidLoop    tya
-                tax                 ; X = highest register to write
-                and #$04
-                asl                 ; A = $08 when Y = $14..$17, otherwise $00
--               sta $d400,x
-                dex
-                bpl -
--               bit $d011           ; wait for next frame
-                bpl -
--               bit $d011
-                bmi -
-                iny
-                cpy #$1c
-                bne resetSidLoop
-
-                lda #$0f
+playerStart     lda #$0f
                 sta $d418
 
 initBank        lda #$00
