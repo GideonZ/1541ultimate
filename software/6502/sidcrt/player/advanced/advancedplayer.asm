@@ -304,8 +304,8 @@ sidModelWrite   sta $0570,y
                 lda palntsc
                 and #$03
                 beq +
-                ldx #$07
-+
+                ldx #$04
++               ldy #$00            ; the clock has its own location
 -               lda c64ModelDesc,x
                 beq +
 c64ModelWrite   sta $0570,y
@@ -377,8 +377,8 @@ sidModel        .byte ?   ; 0 = 8580, 1 = 6581, 2 = unknown
 sidC64Model     .byte 0   ; 0 = PAL, 1 = NTSC
 
                 .enc 'screen'
-c64ModelDesc    .text ' / PAL', 0, ' / NTSC', 0
-sidModelDesc    .text '8580', 0, '6581', 0, 'UNKNOWN'  ; not needed to end with zero, since sidModelIndex starts with a zero
+c64ModelDesc    .text 'PAL', 0, 'NTSC', 0
+sidModelDesc    .text '8580', 0, '6581', 0, '????'  ; not needed to end with zero, since sidModelIndex starts with a zero
                 .enc 'none'
 sidModelIndex   .byte 0, 5, 10
 

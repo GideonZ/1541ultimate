@@ -26,9 +26,6 @@
 ;
 ;-----------------------------------------------------------------------
 
-CURRENT_LINE_CALC_LO =  $0ffb
-CURRENT_LINE_CALC_HI =  $0ffc
-
 MUS_NUMBER_OF_LINES = $0ffd
 MUS_INFO_LOCATION_LO = $b0
 MUS_INFO_LOCATION_HI = $b1
@@ -464,50 +461,6 @@ skipInfoDisplay lda #<screenData2
                 ldy #>screenData2
                 jsr writeScreenData
 
-                lda #<screenData3
-                ldy #>screenData3
-                jsr writeScreenData
-
-                ; write system label
-                lda #<screenData4
-                ldy #>screenData4
-                jsr writeScreenData
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                jsr getSecondSidAddress ; is second SID address defined?
-                beq noMoreSids
-
-                lda #1
-                jsr writeSidChipCount
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #2
-                jsr writeSidChipCount
-
-                jsr getThirdSidAddress ; is third SID address defined?
-                beq noMoreSids
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #3
-                jsr writeSidChipCount
-noMoreSids
-                ; write SONG label
-                lda #<screenData6
-                ldy #>screenData6
-                jsr writeScreenData
-
                 lda #(40 * 24) >> 8
                 clc
                 adc SCREEN_LOCATION
@@ -537,25 +490,6 @@ noMoreSids
 +               clc
                 adc MUS_NUMBER_OF_LINES
                 sta CURRENT_LINE
-
-                lda #(16 + 40 * 5)
-                ldy MUS_NUMBER_OF_LINES
-                beq +
--               clc
-                adc #40
-+               sta CURRENT_LINE_CALC_LO
-                bcc +
-                inc CURRENT_LINE_CALC_HI
-+               dey
-                bpl -
-
-                lda CURRENT_LINE_CALC_HI
-                clc
-                adc SCREEN_LOCATION
-                tax
-                lda CURRENT_LINE_CALC_LO
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr setVariableWord
 
                 jsr setCurrentLinePosition
 
@@ -599,20 +533,6 @@ screenData3     .byte $ff, $20, 40  ; empty line
                 .byte $00 ;end
 
 screenData2     .text 'TITLE :'
-                .byte $ff, $20, 33
-                .byte $00 ;end
-
-screenData4     .text 'SYSTEM: $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData5     .text 'NEEDS : $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData6     .byte $ff, $20, 40  ; empty line
-
-                .text 'SONG  :'
                 .byte $ff, $20, 33
                 .byte $00 ;end
 

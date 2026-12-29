@@ -126,30 +126,9 @@ writeScreenLabels
                 jsr writeScreenData ; $fe/$ff now points to screenData2
 
                 jsr canReleaseFieldSplit
-                bne +
--               jsr nextScreenByte  ; skip the year label (it contains no $00 before its end marker)
-                bne -
-                beq ++              ; always
-+               jsr writeNextScreenData ; write year label
-+               jsr writeNextScreenData ; write empty line, system label and SID label
-
-                jsr getSecondSidAddress ; is second SID address defined?
-                beq noMoreSids
-
-                lda #1
-                jsr writeSidChipCount
-                lda #2
-                jsr writeSidLabel
-
-                jsr getThirdSidAddress ; is third SID address defined?
-                beq noMoreSids
-
-                lda #3
-                jsr writeSidLabel
-noMoreSids
-                ; $fe/$ff points to screenData6
-                jsr writeNextScreenData ; write SONG label
-
+                beq +
+                jsr writeNextScreenData ; write year label (screenData2)
++
                 lda #(40 * 24) >> 8
                 clc
                 adc SCREEN_LOCATION
@@ -157,7 +136,9 @@ noMoreSids
                 lda #(40 * 24) & $ff
                 sta $f7
 
-                jsr writeNextScreenData ; write time bar (screenData7)
+                lda #<screenData7
+                ldy #>screenData7
+                jsr writeScreenData ; write time bar
 
                 pla
                 pha
@@ -227,13 +208,6 @@ splitReleasedField
 
                 lda #$08            ; system info is printed at line 8
 printSystemInfo sta CURRENT_LINE
-                jsr setCurrentLinePosition
-                lda $fe
-                clc
-                adc #16             ; system info starts at column 16
-                ldx $ff
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr setVariableWord
                 jmp printSidInfo
 
                 .include 'sidcommon.asm'
@@ -262,23 +236,8 @@ screenData1     .text '*** THE ULTIMATE C-64 SID PLAYER 3.0 ***'
                 .byte $ff, $20, 33
                 .byte $00 ;end
 
-; the blocks below are written in sequence with writeNextScreenData, so keep this order
+; screenData2 is written with writeNextScreenData after screenData1, so keep this order
 screenData2     .text 'YEAR  :'
-                .byte $ff, $20, 33
-                .byte $00 ;end
-
-screenData3     .byte $ff, $20, 40  ; empty line
-
-                .text 'SYSTEM: $D400 :'
-                .byte $ff, $20, 25
-
-screenData5     .text 'NEEDS : $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData6     .byte $ff, $20, 40  ; empty line
-
-                .text 'SONG  :'
                 .byte $ff, $20, 33
                 .byte $00 ;end
 

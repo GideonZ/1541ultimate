@@ -329,6 +329,66 @@ int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids)
     return count;
 }
 
+// without knowledge of the SID chips, the player detects the SID model of each SID
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]) __attribute__((weak));
+
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    for (int i = 0; i < count; i++) {
+        names[i][0] = 0;
+    }
+}
+
+/*
+ * Information for the player about the SID chips that play the tune, at $B200 of the
+ * player cartridge (after the song lengths at $B000):
+ *   $B200      version, SID_INFO_VERSION (otherwise the player has no information)
+ *   $B201      number of SIDs of the tune
+ *   $B210-$B21F address of each SID, e.g. $42 for $D420
+ *   $B220-$B22F index of the chip that plays each SID
+ *   $B230-     a 16 byte record per chip: the name in upper case ASCII, terminated by $00.
+ *              An empty name means that the player detects the SID model.
+ */
+#define SID_INFO_OFFSET    0x3200
+#define SID_INFO_VERSION   1
+#define SID_INFO_ADDRESSES 0x10
+#define SID_INFO_CHIPS     0x20
+#define SID_INFO_RECORDS   0x30
+#define SID_INFO_RECORD_SIZE 16
+#define SID_INFO_MAX_RECORDS ((256 - SID_INFO_RECORDS) / SID_INFO_RECORD_SIZE)
+
+static void writeSidChipInfo(uint8_t *info, int count, const t_sid_definition *requests)
+{
+    char names[MAX_SID_CHIPS][SID_CHIP_NAME_LENGTH + 1];
+    memset(names, 0, sizeof(names));
+    SidChipNames(count, requests, names);
+
+    memset(info, 0, 256);
+    info[1] = (uint8_t)count;
+    int records = 0;
+    for (int i = 0; i < count; i++) {
+        names[i][SID_CHIP_NAME_LENGTH] = 0;
+        int r;
+        for (r = 0; r < records; r++) {
+            if (!strcmp((char *)&info[SID_INFO_RECORDS + r * SID_INFO_RECORD_SIZE], names[i])) {
+                break;
+            }
+        }
+        if (r == records) {
+            if (records == SID_INFO_MAX_RECORDS) {
+                r = records - 1; // can't happen, there are fewer chips
+            } else {
+                strcpy((char *)&info[SID_INFO_RECORDS + r * SID_INFO_RECORD_SIZE], names[i]);
+                records++;
+            }
+        }
+        info[SID_INFO_ADDRESSES + i] = requests[i].baseAddress;
+        info[SID_INFO_CHIPS + i] = (uint8_t)r;
+        printf("SID %d at $D%02X0 plays on '%s'\n", i + 1, requests[i].baseAddress, names[i][0] ? names[i] : "(detect)");
+    }
+    info[0] = SID_INFO_VERSION;
+}
+
 // an unknown SID model accepts any SID, additional SID chips default to the model of SID #1
 static void setRequestedSidTypes(t_sid_definition *requests, int count)
 {
@@ -367,7 +427,11 @@ bool FileTypeSID ::ConfigSIDs(void)
     }
 
     setRequestedSidTypes(requests, count);
-    return SidAutoConfig(count, requests, force_ulti_sids);
+    bool configured = SidAutoConfig(count, requests, force_ulti_sids);
+
+    // the cartridge is already running, it reads the information after the handshake
+    writeSidChipInfo(C64 ::get_cartridge_rom_addr() + SID_INFO_OFFSET, count, requests);
+    return configured;
 }
 
 /*

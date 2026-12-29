@@ -901,6 +901,9 @@ U64Config :: U64Config() : SubSystem(SUBSYSID_U64)
 
     U64_ETHSTREAM_ENA = 0;
 	skipReset = false;
+    memset(autoSocketModel, 0, sizeof(autoSocketModel));
+    memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
+    memset(autoLedMirror, 0, sizeof(autoLedMirror));
 
     fm = FileManager::getFileManager();
     resetSemaphore = xSemaphoreCreateBinary();
@@ -2510,6 +2513,10 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
     // the first reset of the machine should not re-initialize the settings from the config
     skipReset = true;
 
+    memset(autoSocketModel, 0, sizeof(autoSocketModel));
+    memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
+    memset(autoLedMirror, 0, sizeof(autoLedMirror));
+
     if (!(cfg->get_value(CFG_PLAYER_AUTOCONFIG))) {
         printf("SID Player Autoconfig Disabled, not configuring.\n");
         return true;
@@ -2572,14 +2579,20 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
             continue;
         }
         uint8_t pairBit = getSocketPairBit(s);
+        uint8_t socketType = sockets.cfg->get_value((s == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
         for (int i = 0; i < count; i++) {
             if (plan.unit[i] != s) {
                 continue;
             }
+            uint8_t model = (requested[i].sidType == 1) ? 1 : 2; // either model sets the chip to 8580
             if (requested[i].baseAddress & pairBit) {
                 SetSecondSidType(s, requested[i].sidType);
+                if (socketType != SID_TYPE_ARM2SID) { // the model of its second SID can't be set
+                    autoSocketModel[s][1] = model;
+                }
             } else {
                 SetSidType(s, requested[i].sidType);
+                autoSocketModel[s][0] = model;
             }
         }
     }
@@ -2588,7 +2601,11 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
     for (int u = 2; u < SID_UNITS; u++) {
         if (plan.used[u]) {
             SetUltiSidType(u - 2, plan.sidType[u]);
+            if ((plan.sidType[u] == 1) || (plan.sidType[u] == 2)) {
+                autoUltiSidModel[u - 2] = plan.sidType[u];
+            }
         }
+        autoLedMirror[u - 2] = plan.ledMirror[u];
     }
 
     // both UltiSIDs share the range split, which splits each of them into up to 4 SIDs
@@ -2618,6 +2635,91 @@ int U64Config :: SidAutoConfigCheck(int count, t_sid_definition *requested, int 
     return mapped;
 }
 
+// the name of a SID chip in a socket, without the SID model
+static const char *socketChipName(uint8_t sidType)
+{
+    switch (sidType) {
+    case SID_TYPE_6581:
+    case SID_TYPE_8580:
+        return "MOS";
+    case SID_TYPE_FPGASID:
+    case SID_TYPE_FPGASID_DUKESTAH:
+        return "FPGASID";
+    case SID_TYPE_SWINSID:
+        return "SWINSID";
+    case SID_TYPE_ARMSID:
+        return "ARMSID";
+    case SID_TYPE_ARM2SID:
+        return "ARM2SID";
+    case SID_TYPE_SIDFX:
+        return "SIDFX";
+    case SID_TYPE_PDSID:
+        return "PDSID";
+    case SID_TYPE_SIDKICK:
+        return "SIDKICK";
+    case SID_TYPE_SIDKICK_PICO:
+        return "SKPICO";
+    default:
+        return "SID";
+    }
+}
+
+// the player shows the chip name and the SID model after the space in separate columns
+static void setChipName(char *name, const char *chip, uint8_t model)
+{
+    sprintf(name, "%s %s", chip, (model == 1) ? "6581" : (model == 2) ? "8580" : "????");
+}
+
+/*
+ * The name of the SID chip that plays each requested SID, for the SID player. The chip
+ * is found with the address decoding of the sockets and UltiSIDs, so that it also works
+ * when the SIDs are configured by the user. A socket is checked before the UltiSIDs,
+ * because an UltiSID that decodes the same address is muted or plays along. The SID
+ * model of a replacement chip is only known when the auto configuration set it.
+ */
+void U64Config :: SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    const uint8_t base[SID_UNITS] = { C64_SID1_BASE_BAK, C64_SID2_BASE_BAK, C64_EMUSID1_BASE_BAK, C64_EMUSID2_BASE_BAK };
+    const uint8_t mask[SID_UNITS] = { C64_SID1_MASK_BAK, C64_SID2_MASK_BAK, C64_EMUSID1_MASK_BAK, C64_EMUSID2_MASK_BAK };
+    ConfigStore *sc = sockets.cfg;
+    ConfigStore *uc = ultisids.cfg;
+
+    for (int i = 0; i < count; i++) {
+        uint8_t address = requested[i].baseAddress;
+        strcpy(names[i], "NONE");
+        for (int u = 0; u < SID_UNITS; u++) {
+            if ((address & mask[u]) != base[u]) {
+                continue;
+            }
+            if (u < 2) {
+                uint8_t sidType = sc->get_value((u == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
+                if (!sc->get_value((u == 0) ? CFG_SOCKET1_ENABLE : CFG_SOCKET2_ENABLE) || (sidType == SID_TYPE_NONE)) {
+                    continue; // no SID chip in the socket
+                }
+                uint8_t model;
+                if ((sidType == SID_TYPE_6581) || (sidType == SID_TYPE_8580)) {
+                    model = sidType; // SID_TYPE_6581 = 1, SID_TYPE_8580 = 2
+                } else if (sidType == SID_TYPE_ARM2SID) {
+                    model = autoSocketModel[u][0]; // its second SID plays with the model of the first
+                } else {
+                    model = autoSocketModel[u][(address & getSocketPairBit(u)) ? 1 : 0];
+                }
+                setChipName(names[i], socketChipName(sidType), model);
+            } else {
+                if (autoLedMirror[u - 2]) {
+                    continue; // muted, it only follows a socket for the case LEDs
+                }
+                uint8_t model = autoUltiSidModel[u - 2];
+                if (!model) {
+                    model = uc->get_value((u == 2) ? CFG_EMUSID1_WAVES : CFG_EMUSID2_WAVES) + 1; // 0 = 6581, 1 = 8580
+                }
+                setChipName(names[i], "ULTISID", model);
+            }
+            break;
+        }
+    }
+}
+
 // these functions override the weak functions in FiletypeSID.. ;-)
 bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids)
 {
@@ -2627,6 +2729,11 @@ bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids)
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids)
 {
     return u64_configurator->SidAutoConfigCheck(count, requested, withUltiSids);
+}
+
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    u64_configurator->SidChipNames(count, requested, names);
 }
 
 extern "C" {

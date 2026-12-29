@@ -6,6 +6,7 @@ extern "C" {
     #include "sid_coeff.h"
 }
 #include "audio_select.h"
+#include "sid_config.h"
 #include <string.h>
 #include "menu.h"
 #include "flash.h"
@@ -286,3 +287,26 @@ void AudioConfig :: effectuate_settings()
     }
 }
 
+
+/*
+ * The name of the SID chip that plays each requested SID, for the SID player. The
+ * cartridge knows its own UltiSIDs. The other SIDs play on chips in the C64, which the
+ * cartridge can't see: the SID chip of the C64, its mirrors, or e.g. the second SID of
+ * a SIDFX at $DE00. The player detects the SID model of those.
+ */
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    ConfigStore *cfg = audio_configurator.cfg;
+    bool ultiSids = (getFpgaCapabilities() & CAPAB_STEREO_SID) && cfg;
+
+    for (int i = 0; i < count; i++) {
+        uint8_t address = requested[i].baseAddress;
+        if (ultiSids && cfg->get_value(CFG_AUDIO_SID_ENABLE_L) && (sid_offsets[cfg->get_value(CFG_AUDIO_SID_BASE_LEFT)] == address)) {
+            sprintf(names[i], "ULTISID %s", cfg->get_value(CFG_AUDIO_SID_WAVE_LEFT) ? "8580" : "6581");
+        } else if (ultiSids && cfg->get_value(CFG_AUDIO_SID_ENABLE_R) && (sid_offsets[cfg->get_value(CFG_AUDIO_SID_BASE_RIGHT)] == address)) {
+            sprintf(names[i], "ULTISID %s", cfg->get_value(CFG_AUDIO_SID_WAVE_RIGHT) ? "8580" : "6581");
+        } else {
+            names[i][0] = 0; // a SID chip in the C64
+        }
+    }
+}

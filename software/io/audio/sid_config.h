@@ -21,4 +21,11 @@ bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids);
 // withUltiSids returns the number it can map with forceUltiSids.
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
 
+// The name of the SID chip that plays each requested SID, for the SID player: upper case,
+// at most SID_CHIP_NAME_LENGTH characters, the chip followed by a space and the SID model,
+// e.g. "ARMSID 8580" or "ARMSID ????" when the model is unknown, or "NONE" when no chip
+// plays it. An empty name means that the player detects the SID model.
+#define SID_CHIP_NAME_LENGTH 13
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]);
+
 #endif /* SID_CONFIG_H_ */

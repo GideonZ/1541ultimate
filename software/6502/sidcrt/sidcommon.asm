@@ -15,8 +15,24 @@ INCLUDE_RUNSTOP = 1
 SID_MODE = $aa
 DMA_MODE = $ab
 
+OFFSET_MODEL_SCREEN_LOCATION = $ea        ; location at screen + $0300 -> $03ea
 OFFSET_SYSTEM_SCREEN_LOCATION = $ec       ; location at screen + $0300 -> $03ec
 OFFSET_SONG_SCREEN_LOCATION = $ee         ; location at screen + $0300 -> $03ee
+
+; Information from the firmware about the SID chips that play the tune
+SID_INFO_VERSION = $b200                  ; 1 when the information is present
+SID_INFO_COUNT = $b201                    ; number of SIDs of the tune
+SID_INFO_ADDRESSES = $b210                ; address of each SID, e.g. $42 for $D420
+SID_INFO_CHIPS = $b220                    ; index of the chip that plays each SID
+SID_INFO_RECORDS = $b230                  ; a 16 byte record per chip: the name in upper case ASCII,
+                                          ; terminated by $00. An empty name: detect the SID model.
+SID_NAME_LENGTH = 13
+
+; The SIDs of the tune in RAM, collected by collectSids
+SIDS_ADDRESS = $0140                      ; address of each SID
+SIDS_CHIP = $0150                         ; per SID: index of the record of the chip that plays it,
+                                          ; or $80 + label index of the detected SID model
+SID_COUNT = $a8                           ; number of SIDs
 
 SYSTEM_SCREEN_LOCATION = $b4
 SONG_SCREEN_LOCATION = $b5
@@ -687,93 +703,13 @@ setCurrentLinePosition
                 sta $ff
                 rts
 
-; Write a SID label followed by the SID number.
-; input: AC - SID number (1-3)
-writeSidLabel   pha
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-                pla
-
-; Write '#' and the SID number at column 4 and 5 of the line above $f7/$f8.
-; input: AC - SID number (1-3)
-writeSidChipCount
-                ora #'0'
-                pha
-                dec $f8             ; $f7/$f8 - $0100 + $dc = $f7/$f8 - 36
-                lda #'#'
-                ldy #$100 - 36
-                sta ($f7),y
-                iny
-                pla
-                sta ($f7),y
-                inc $f8
-                rts
-
-; input: AC - SID model from the header flags in bits 1-0 (ignored for the system info),
-;        XR - 0 for the system info, 1-3 for SID 1-3, $fe/$ff - start of the screen line
-printSingleSidInfo
-                and #$03
-                sta $a7             ; SID model from the header
-                cpx #$02            ; print the SID address for the second and third SID
-                bcc +
-
-                txa
-                adc #$7a - 2 - 1    ; carry is set: header offset $7a / $7b holds the address of SID 2 / 3
-                tay
-                jsr readHeader
-                ldy #10             ; column of the SID address
-                jsr printHex
-+
-                txa                 ; check if system info needs to be printed
-                beq systemInfo
-
-                ldy #$04            ; check version
-                jsr readHeader
-                cmp #$01
-                bne +
-                lda #$00            ; version 1 has no flags: unknown model and clock
-                sta $a7
-                beq ++              ; always
-+               ldy #$77
-                jsr readHeader
-+               lsr
-                lsr
-                and #$03
-                ora #LBL_CLOCK      ; clock label: unknown, PAL, NTSC or PAL / NTSC
-                sta $a6
-                lda $a7             ; model label: unknown, 6581, 8580 or 6581 / 8580
-                bpl printLabels     ; always
-
-systemInfo      lda C64_CLOCK
-                and #$03
-                cmp #$01            ; carry is set when NTSC
-                lda #LBL_CLOCK + 1  ; PAL or NTSC label
-                adc #$00
-                sta $a6
-
-                lda #$02            ; 8580 (0) -> 2, 6581 (1) -> 1, unknown (2) -> 0
-                sec
-                sbc SID_MODEL
-                bcs printLabels
-                lda #$00            ; unknown model
-
-; input: AC - index of the model label, $a6 - index of the clock label
-printLabels     pha
+; Start a line of the SID info: write the label at column 0 and move $fe/$ff to column 8.
+; input: AC - index of the label in labelOffsets
+startInfoLine   pha
                 jsr setCurrentLinePosition
-                lda #16             ; column of the SID model
-                jsr addToScreenPos
                 pla
                 jsr writeLabel
-
-                iny                 ; skip a space
-                tya
-                jsr addToScreenPos
-                lda $a6
-                jsr writeLabel
-
-                inc CURRENT_LINE
-                jmp setCurrentLinePosition
+                lda #8
 
 ; input: AC - value to add to the screen position at $fe/$ff
 addToScreenPos  clc
@@ -781,6 +717,30 @@ addToScreenPos  clc
                 sta $fe
                 bcc +
                 inc $ff
++               rts
+
+; Write a label followed by a space and move $fe/$ff behind it.
+; input: AC - index of the label in labelOffsets
+writeLabelSpace jsr writeLabel
+                iny
+                tya
+                bne addToScreenPos  ; always
+
+; Store the screen position at $fe/$ff in a variable for the extra player.
+; input: YR - offset of the variable
+setScreenPosVariable
+                lda $fe
+                ldx $ff
+                jmp setVariableWord
+
+; output: AC - SID model label index (0 = unknown, 1 = 6581, 2 = 8580)
+; input: AC - detected SID model (0 = 8580, 1 = 6581, 2 = unknown)
+modelLabel      sta TEMP
+                lda #$02
+                sec
+                sbc TEMP
+                bcs +
+                lda #$00            ; unknown model
 +               rts
 
 ; input: AC - index of the label in labelOffsets
@@ -802,7 +762,7 @@ writeString     ldy #$00
                 bne -
 +               rts
 
-; input: AC - value, YR - column
+; input: AC - value, YR - column, $fe/$ff - start of the screen line
 printHex        pha
                 lsr
                 lsr
@@ -817,7 +777,7 @@ printHexNibble
                 clc
                 adc #+'A' - '0' - 10 - $40
 +               adc #'0'
-                sta ($fe),y
+writeScreenChar jsr screenWrite
                 iny
                 rts
 
@@ -869,59 +829,42 @@ setupScreen     jsr copyChars
                 inc $f8             ; $f7/$f8 is now screen address
                 rts
 
-printSidInfo    jsr setCurrentLinePosition
-
-                jsr detection.detectSystem
+; Print the SYSTEM, NEEDS and USES lines of the SID info, followed by the SONG line.
+; input: CURRENT_LINE - line of the SYSTEM info
+printSidInfo    jsr detection.detectSystem
                 sta C64_CLOCK
                 sty SID_MODEL
                 stx SIDFX_DETECTED
 
-                ldx #$00            ; 0 indicates that system info is presented
-                jsr printSingleSidInfo
-
-                ldy #$77
-                jsr readHeader
-                lsr
-                lsr
-                lsr
-                lsr
-                sta TEMP
-                ldx #$01            ; first SID
-                jsr printSingleSidInfo
-
-                jsr getSecondSidAddress ; is second SID address defined?
-                beq noMoreSids2
-
-                ldy #$77
-                jsr readHeader
-                rol
-                rol
-                rol
-                and #$03            ; bits 7-6 of the flags, the model of the second SID
-                bne +
-                lda TEMP            ; unknown SID model for second SID so use the info of first SID
-+               ldx #$02            ; second SID
-                jsr printSingleSidInfo
-
-                jsr getThirdSidAddress ; is third SID address defined?
-                beq noMoreSids2
-
-                ldy #$76
-                jsr readHeader
-                and #$03            ; bits 9-8 of the flags, the model of the third SID
-                bne +
-                lda TEMP            ; unknown SID model for third SID so use the info of first SID
-+               ldx #$03            ; third SID
-                jsr printSingleSidInfo
-noMoreSids2
-                ; print number of songs
-                inc CURRENT_LINE
-                jsr setCurrentLinePosition
-                lda #8              ; column of the song number
-                jsr addToScreenPos
-                ldx $ff
-                ldy #OFFSET_SONG_SCREEN_LOCATION
+                ; SYSTEM: the clock of the C64
+                lda #LBL_SYSTEM
+                jsr startInfoLine
+                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
+                jsr setScreenPosVariable
+                jsr getScreenLocationLastHi         ; the extra player writes the SID model behind the visible
+                tax                                 ; screen, unless printUses moves it to the detected SID 1
+                lda #$e8
+                ldy #OFFSET_MODEL_SCREEN_LOCATION
                 jsr setVariableWord
+                lda C64_CLOCK
+                and #$03
+                cmp #$01            ; carry is set when NTSC
+                lda #LBL_CLOCK + 1  ; PAL or NTSC label
+                adc #$00
+                jsr writeLabel
+                inc CURRENT_LINE
+
+                jsr printNeeds
+                inc CURRENT_LINE    ; empty line above the USES table
+                jsr collectSids
+                jsr printUses
+
+                ; SONG: the song number
+                inc CURRENT_LINE
+                lda #LBL_SONG
+                jsr startInfoLine
+                ldy #OFFSET_SONG_SCREEN_LOCATION
+                jsr setScreenPosVariable
 
                 ; set sprite pointer
                 jsr getScreenLocationLastHi
@@ -935,6 +878,266 @@ noMoreSids2
                 jsr printNumOfSongs
                 pla
                 rts
+
+; NEEDS: the clock and the SID models that the tune needs, separated by a vertical line. The
+; model is shown once when all SIDs need the same model, otherwise the model of each SID is
+; shown (an unknown model as ????).
+printNeeds      lda #LBL_NEEDS
+                jsr startInfoLine
+                ldy #$04
+                jsr readHeader      ; version
+                lsr
+                beq +               ; version 1 has no flags: unknown clock and model
+                ldy #$77
+                jsr readHeader
++               sta TEMP            ; flags
+                lsr
+                lsr
+                and #$03
+                ora #LBL_CLOCK      ; clock label: unknown, PAL, NTSC or PAL / NTSC
+                jsr writeLabelSpace
+                lda #LBL_SEPARATOR  ; separates the clock from the SID models
+                jsr writeLabelSpace
+
+                lda TEMP
+                lsr
+                lsr
+                lsr
+                lsr
+                and #$03            ; model label of SID 1: unknown, 6581, 8580 or 6581 / 8580
+                sta $a5
+                sta $a6             ; an unknown model of SID 2 or 3 is the model of SID 1
+                sta $a7
+                ldx #$01            ; number of SIDs
+                jsr getSecondSidAddress
+                beq modelsRead
+                inx
+                lda TEMP
+                rol
+                rol
+                rol
+                and #$03            ; bits 7-6 of the flags, the model of SID 2
+                beq +
+                sta $a6
++               jsr getThirdSidAddress
+                beq modelsRead
+                inx
+                ldy #$76
+                jsr readHeader
+                and #$03            ; bits 9-8 of the flags, the model of SID 3
+                beq modelsRead
+                sta $a7
+modelsRead      lda $a5
+                cmp $a6
+                bne showModels
+                cmp $a7
+                bne showModels
+                ldx #$01            ; all SIDs need the same model
+                tay
+                bne showModels
+                lda #LBL_SID        ; unknown model
+                jsr writeLabelSpace
+                lda #LBL_UNKNOWN
+                jsr writeLabel
+                jmp needsDone
+
+showModels      stx TEMP            ; number of models to show
+                lda #$00
+                sta $a8
+-               ldx $a8
+                lda $a5,x
+                jsr writeLabelSpace
+                inc $a8
+                lda $a8
+                cmp TEMP
+                bne -
+needsDone       inc CURRENT_LINE
+                rts
+
+; Collect the address of each SID and the chip that plays it in SIDS_ADDRESS and SIDS_CHIP,
+; from the information of the firmware, or from the SID header without it. The SID model of
+; a SID that plays on an unknown chip is detected.
+collectSids     lda SID_INFO_VERSION
+                cmp #$01
+                bne sidsFromHeader
+                ldx SID_INFO_COUNT
+                beq sidsFromHeader
+                cpx #$10 + 1
+                bcs sidsFromHeader
+                stx SID_COUNT
+-               lda SID_INFO_ADDRESSES - 1,x
+                sta SIDS_ADDRESS - 1,x
+                lda SID_INFO_CHIPS - 1,x
+                sta SIDS_CHIP - 1,x
+                dex
+                bne -
+                beq detectSids      ; always
+
+sidsFromHeader  lda #$40            ; SID 1 is at $D400
+                sta SIDS_ADDRESS
+                ldx #$01
+                jsr getSecondSidAddress
+                beq +
+                sta SIDS_ADDRESS,x
+                inx
+                jsr getThirdSidAddress
+                beq +
+                sta SIDS_ADDRESS,x
+                inx
++               stx SID_COUNT
+                lda #$ff            ; unknown chip
+-               sta SIDS_CHIP - 1,x
+                dex
+                bne -
+
+detectSids      ldx #$00
+-               stx $a5
+                lda SIDS_CHIP,x
+                bmi detectSid       ; unknown chip
+                asl
+                asl
+                asl
+                asl
+                tay
+                lda SID_INFO_RECORDS,y
+                bne nextDetect      ; the name of the chip is known
+detectSid       lda SID_MODEL       ; the SID model at $D400 is already detected
+                ldy SIDS_ADDRESS,x
+                cpy #$40
+                beq +
+                tya
+                jsr detection.detectSidModelAt
++               jsr modelLabel
+                ora #$80
+                ldx $a5
+                sta SIDS_CHIP,x
+nextDetect      ldx $a5
+                inx
+                cpx SID_COUNT
+                bne -
+                rts
+
+; USES: a table of the chips that play the tune, with the SID model and the addresses of
+; the SIDs that each chip plays. A detected chip is named SID. The table ends before the
+; data of the time bar sprite, which is in the screen memory from row 22.
+USES_MODEL_COLUMN = 16
+USES_ADDRESS_COLUMN = 22
+USES_LAST_LINE = 19     ; followed by an empty line and the SONG line
+printUses       lda #LBL_USES
+                jsr startInfoLine
+                lda #LBL_USES_HEADER
+                jsr writeLabel      ; YR = length of the header
+                inc CURRENT_LINE
+                jsr setCurrentLinePosition  ; preserves YR
+                lda #8
+                jsr addToScreenPos
+-               dey                 ; underline the header, except between the columns
+                lda #$63            ; thin horizontal line at the top of the character
+                cpy #USES_MODEL_COLUMN - 8 - 1
+                beq +
+                cpy #USES_ADDRESS_COLUMN - 8 - 1
+                bne ++
++               lda #$20
++               jsr screenWrite
+                tya
+                bne -
+                inc CURRENT_LINE
+                sta $a5             ; SID to show the chip of, AC = 0
+usesLoop        ldx $a5
+                lda SIDS_CHIP,x
+                sta $a9             ; chip
+-               dex                 ; skip a chip that is already shown for an earlier SID
+                bmi +
+                cmp SIDS_CHIP,x
+                bne -
+                jmp nextChip
++               lda CURRENT_LINE
+                cmp #USES_LAST_LINE + 1
+                bcc +
+                rts                 ; no room for more chips
++               jsr setCurrentLinePosition
+                lda #8              ; column of the chip name
+                jsr addToScreenPos
+                lda $a9
+                bpl chipName
+                lda #LBL_SID        ; detected SID model
+                jsr writeLabel
+                lda #USES_MODEL_COLUMN - 8
+                jsr addToScreenPos
+                lda $a5
+                bne +
+                ldy #OFFSET_MODEL_SCREEN_LOCATION   ; the extra player detects the SID model of SID 1 again
+                jsr setScreenPosVariable
++               lda $a9
+                and #$7f
+                jsr writeLabel
+                jmp printAddresses
+
+                ; the name of the chip in the record, the SID model after the space is
+                ; shown in the model column
+chipName        asl
+                asl
+                asl
+                asl
+                tax
+                ldy #$00
+-               lda SID_INFO_RECORDS,x
+                beq printAddresses
+                cmp #$20            ; space
+                bne +
+                cpy #USES_MODEL_COLUMN - 8
+                bcs +               ; the name is too long, write the space
+                ldy #USES_MODEL_COLUMN - 8
+                bne ++              ; always
++               and #$3f            ; upper case ASCII to screen code
+                jsr writeScreenChar
++               inx
+                txa
+                and #$0f
+                cmp #SID_NAME_LENGTH
+                bne -
+
+printAddresses  lda $a5
+                sta $a7             ; SID to check
+                lda #USES_ADDRESS_COLUMN
+                sta $a6
+addressLoop     ldx $a7
+                lda SIDS_CHIP,x
+                cmp $a9
+                bne nextAddress
+                lda $a6
+                cmp #USES_ADDRESS_COLUMN + 3 * 6    ; three addresses per line
+                bcc +
+                inc CURRENT_LINE
+                ldx CURRENT_LINE
+                cpx #USES_LAST_LINE + 1
+                bcs usesDone        ; no room for more addresses
+                lda #USES_ADDRESS_COLUMN
+                clc
++               tay
+                adc #6
+                sta $a6
+                jsr setCurrentLinePosition  ; preserves YR
+                lda #'$'
+                jsr writeScreenChar
+                lda #'D' - $40      ; screen code
+                jsr writeScreenChar
+                ldx $a7
+                lda SIDS_ADDRESS,x
+                jsr printHex
+                lda #'0'
+                jsr writeScreenChar
+nextAddress     inc $a7
+                lda $a7
+                cmp SID_COUNT
+                bne addressLoop
+                inc CURRENT_LINE
+nextChip        inc $a5
+                lda $a5
+                cmp SID_COUNT
+                beq usesDone
+                jmp usesLoop
+usesDone        rts
 
 ; Player header fields whose location must be known by the extra player, as pairs of
 ; offset of the field in the extra player header and offset of the field in the player header.
@@ -964,7 +1167,7 @@ setExtraPlayerVars
                 ldx #extraPlayer.songNumLoc - extraPlayer
                 jsr setExtraPlayerWordFromVar
 
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
+                ldy #OFFSET_MODEL_SCREEN_LOCATION
                 ldx #extraPlayer.sidModelLoc - extraPlayer
                 jsr setExtraPlayerWordFromVar
 
@@ -1297,19 +1500,37 @@ writeNops       lda #$ea            ; NOP
                 .enc 'screen'
 ; labels sharing their tails with other labels
 labels
-PALNTSCLbl      .text '/ PAL / NTSC', 0
+PALNTSCLbl      .text 'PAL / NTSC', 0
 NTSCLbl         = PALNTSCLbl + 6
-UnknownLbl      .text '/ UNKNOWN', 0
-SUnknownLbl     = UnknownLbl + 2
 S65818580Lbl    .text '6581 / 8580', 0
 S8580Lbl        = S65818580Lbl + 7
-PALLbl          .text '/ PAL', 0
+ClockUnknownLbl .text 'CLOCK UNKNOWN', 0
+UnknownLbl      = ClockUnknownLbl + 6
+QuestionLbl     .text '????', 0
+PALLbl          .text 'PAL', 0
 S6581Lbl        .text '6581', 0
+SIDLbl          .text 'SID', 0
+SeparatorLbl    .byte $5d, 0        ; vertical line
+UsesHeaderLbl   .text 'NAME    MODEL ADDRESSES', 0
+SystemLbl       .text 'SYSTEM:', 0
+NeedsLbl        .text 'NEEDS :', 0
+UsesLbl         .text 'USES  :', 0
+SongLbl         .text 'SONG  :', 0
                 .cerror * - labels > 256, "labels must not exceed 256 bytes"
 
 LBL_CLOCK = 4
-labelOffsets    .byte SUnknownLbl - labels, S6581Lbl - labels, S8580Lbl - labels, S65818580Lbl - labels
-                .byte UnknownLbl - labels, PALLbl - labels, NTSCLbl - labels, PALNTSCLbl - labels
+LBL_SYSTEM = 8
+LBL_NEEDS = 9
+LBL_USES = 10
+LBL_SONG = 11
+LBL_SID = 12
+LBL_UNKNOWN = 13
+LBL_SEPARATOR = 14
+LBL_USES_HEADER = 15
+labelOffsets    .byte QuestionLbl - labels, S6581Lbl - labels, S8580Lbl - labels, S65818580Lbl - labels
+                .byte ClockUnknownLbl - labels, PALLbl - labels, NTSCLbl - labels, PALNTSCLbl - labels
+                .byte SystemLbl - labels, NeedsLbl - labels, UsesLbl - labels, SongLbl - labels
+                .byte SIDLbl - labels, UnknownLbl - labels, SeparatorLbl - labels, UsesHeaderLbl - labels
 
                 ; Replacement of accented characters (Windows-1252), indexed by the low five
                 ; bits so upper and lower case share one entry:

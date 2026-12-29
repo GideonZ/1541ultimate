@@ -66,6 +66,11 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
 	bool skipReset;
     TaskHandle_t resetTaskHandle;
     SidDevice *sidDevice[2];
+    // the SID models that the SID player auto configuration set, 0 = not set:
+    // per socket for the first and the second SID of the chip, and per UltiSID
+    uint8_t autoSocketModel[2][2];
+    uint8_t autoUltiSidModel[2];
+    bool autoLedMirror[2];    // the UltiSID is muted and follows a socket for the case LEDs
     //alt_irq_context irq_context;
     bool temporary_stop;
 
@@ -200,6 +205,7 @@ public:
 
     bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids);
     int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
+    void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]);
     static void show_sid_addr(UserInterface *intf, ConfigItem *it);
 
     volatile uint8_t *access_socket_pre(int socket);
