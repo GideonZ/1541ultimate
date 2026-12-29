@@ -14,7 +14,8 @@ struct TestPlotter : Plotter1520 {
     std::string file;
     int pages, opens;
     bool is_open, full;
-    TestPlotter() : pages(0), opens(0), is_open(false), full(false) { }
+    size_t limit;           /* the room on the disk: what fits of a write is written */
+    TestPlotter() : pages(0), opens(0), is_open(false), full(false), limit((size_t) -1) { }
     bool file_do_open(bool new_page)
     {
         opens++;
@@ -25,9 +26,17 @@ struct TestPlotter : Plotter1520 {
     bool file_do_write(uint32_t pos, const char *data, int length)
     {
         if (full) return false;
+        if (pos + length > limit) {
+            if (pos < limit) write_at(pos, data, limit - pos);
+            return false;
+        }
+        write_at(pos, data, length);
+        return true;
+    }
+    void write_at(uint32_t pos, const char *data, int length)
+    {
         if (file.size() < pos + length) file.resize(pos + length, '?');
         file.replace(pos, length, data, length);
-        return true;
     }
     void file_do_close(void) { is_open = false; }
 
@@ -127,6 +136,49 @@ int main()
         p.send(1, "D,30,0\r");
         CHECK(p.paths() == BLACK "M20 0L30 0" END);
         CHECK(p.pages == 2);
+    }
+    {   /* the disk gets full while a drawing goes on: what was complete stays, and the file is whole */
+        for (int more = 0; more < 5000; more += (more < 40) ? 1 : 37) {
+            TestPlotter p;
+            p.send(1, "D,100,0\r");
+            std::string first = p.paths();
+            p.limit = p.file.size() + more;
+            int fitted = 0;
+            for (int i = 0; i < 600; i++) {
+                char s[24];
+                if (!(i % 50)) { sprintf(s, "%d\r", i / 50); p.send(2, s); }
+                sprintf(s, "D,%d,%d\r", 100 + i % 300, -i);
+                p.send(1, s);
+                if (i % 100 == 99) p.finish();
+            }
+            p.eject();
+            std::string f = p.file;
+            size_t end = f.find("</g>\n</svg>\n");
+            bool whole = (f.size() <= p.limit) && (f.compare(0, 5, "<svg ") == 0) && (end != std::string::npos) &&
+                         (f.find_first_not_of(" \n", end + 12) == std::string::npos);
+            bool kept = f.compare(PLOTTER_HEADER_SIZE, first.size(), first) == 0;
+            /* nothing but complete paths in between */
+            size_t at = PLOTTER_HEADER_SIZE;
+            while (whole && (at < end)) {
+                size_t next = f.find("\"/>\n", at);
+                whole = (f.compare(at, 14, "<path stroke=\"") == 0) && (next < end) &&
+                        (f.find_first_not_of("ML-. 0123456789", at + 23) == next);
+                at = next + 4;
+                fitted++;
+            }
+            CHECK(whole && kept);
+            CHECK((more < 2500) || (fitted > 1));       /* and what still fitted is there as well */
+            if (!whole || !kept) { printf("  with room for %d more bytes\n", more); break; }
+        }
+    }
+    {   /* a disk with room for an empty drawing only */
+        TestPlotter p;
+        p.limit = PLOTTER_HEADER_SIZE + 30;
+        p.send(1, "D,100,0\r");
+        p.finish();
+        CHECK(!p.is_open && p.file.compare(0, 5, "<svg ") == 0);
+        CHECK(p.file.compare(PLOTTER_HEADER_SIZE, 12, "</g>\n</svg>\n") == 0);
+        CHECK(p.file.find_first_not_of(' ', PLOTTER_HEADER_SIZE + 12) == std::string::npos);
     }
     printf("plotter: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

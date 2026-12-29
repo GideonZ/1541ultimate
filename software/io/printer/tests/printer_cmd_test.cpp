@@ -378,6 +378,62 @@ static void test_toggle_burst_full_list(void)
     CHECK(rec.file_closes == 1);
 }
 
+/* One transmission to the plotter. ctrl: the byte after LISTEN, or -1 when the program gave no secondary address */
+static void send(IecPrinter *p, int ctrl, const char *s)
+{
+    p->push_ctrl(SLAVE_CMD_ATN);
+    if (ctrl >= 0) p->push_ctrl(ctrl);
+    for (; *s; s++) p->push_data((uint8_t) *s);
+    p->push_ctrl(SLAVE_CMD_EOI);
+}
+
+/* The plotter: which transmissions draw, and what starts a new file */
+static void test_plotter(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(4);
+    host_cfg->values[0x30] = 6;
+    iec_if = IecInterface::get_iec_interface();
+    host_start_tasks = true;
+    IecPrinter *p = new IecPrinter;
+    UserInterface ui;
+
+    /* neither an OPEN with a name nor a CLOSE is text, and the channels above 7 don't exist */
+    send(p, 0xF0, "HELLO");
+    send(p, 0xE0, "HELLO");
+    send(p, 0x68, "HELLO");
+    /* a channel after LISTEN is that channel, not text: this only moves the pen */
+    send(p, 0x61, "M,100,0\r");
+    usleep(100000);
+    CHECK(rec.files_created == 0);
+
+    /* OPEN 4,6: the KERNAL sends no secondary address, and that is text */
+    send(p, -1, "HELLO\r");
+    CHECK(wait_until([] { return rec.files_created == 1; }, 2000));
+
+    /* other settings leave the drawing alone, before and after its file was completed */
+    host_cfg->values[0x30] = 7; p->effectuate_settings();
+    host_cfg->values[0x33] = 2; p->effectuate_settings();
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until(file_closed, 3000));
+    host_cfg->values[0x30] = 6; p->effectuate_settings();
+    send(p, 0x61, "D,300,0\r");
+    usleep(100000);
+    CHECK(rec.files_created == 1);
+
+    /* a new name, the other mode and Flush/Eject start a new file */
+    host_cfg->strings[0x31] = "/other"; p->effectuate_settings();
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 2; }, 2000));
+    host_cfg->values[0x32] = 5; p->effectuate_settings();
+    send(p, 0x61, "D,300,0\r");
+    CHECK(wait_until([] { return rec.files_created == 3; }, 2000));
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 4; }, 2000));
+}
+
 /* One test in a thread with a bounded time: a test that blocks fails a check, it does not hang. */
 struct Bounded {
     void (*fn)(void);
@@ -426,6 +482,7 @@ int main(void)
     RUN(test_settings_configure_bus);
     RUN(test_toggle_burst);
     RUN(test_toggle_burst_full_list);
+    RUN(test_plotter);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

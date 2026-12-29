@@ -16,6 +16,7 @@
 #define PLOTTER_HEIGHT      999     /* up and down from the origin */
 #define PLOTTER_BUFFER_SIZE 1024
 #define PLOTTER_HEADER_SIZE 256
+#define PLOTTER_TAIL_SIZE   16      /* room in the buffer for what completes the file */
 
 class Plotter1520
 {
@@ -53,6 +54,7 @@ class Plotter1520
     int buffered;
     uint32_t file_pos;              /* where the buffer goes: behind the last line written */
     bool page_started, file_open, path_open, write_error;
+    bool path_open_saved;           /* how the file on the disk ends */
     int path_colour, path_length;
     int last_x, last_y;             /* tenths of a step */
     int top, bottom;                /* what the lines cover, in steps */
@@ -62,6 +64,8 @@ class Plotter1520
     void svg_point(char c, int px, int py);
     void svg_close_path(void);
     void write_buffer(void);
+    void write_header(void);
+    static int put_tail(char *s, bool in_path);
 
 protected:
     /* The file of the current page. open(true) starts a new one, open(false) goes on with it. */

@@ -143,7 +143,7 @@ Plotter1520 :: Plotter1520()
     wobble = 1;
     buffered = 0;
     file_pos = 0;
-    page_started = file_open = path_open = write_error = false;
+    page_started = file_open = path_open = write_error = path_open_saved = false;
     path_colour = path_length = 0;
     last_x = last_y = 0;
     top = bottom = 0;
@@ -582,7 +582,11 @@ void Plotter1520 :: draw_steps(int x0, int y0, int x1, int y1)
  * One SVG unit is one step. The header has a fixed length and is written again when the file is
  * finished, as only then the height is known. A finished file can still go on: the next lines
  * are written over its last line.
+ *
+ * Each write ends with what completes the file, and the next one starts on top of that. So when the
+ * disk is full, there is always room to complete the file again as it was before the failed write.
  */
+static const char path_end[] = "\"/>\n";
 static const char svg_end[] = "</g>\n</svg>\n";
 
 /* In tenths of a step; y goes up here, and down in the file */
@@ -601,6 +605,7 @@ void Plotter1520 :: svg_line(int x0, int y0, int x1, int y1)
             page_started = true;
             file_pos = PLOTTER_HEADER_SIZE;
             buffered = 0;
+            path_open_saved = false;
             top = (y0 > y1) ? y0 : y1;
             bottom = (y0 < y1) ? y0 : y1;
         }
@@ -614,9 +619,9 @@ void Plotter1520 :: svg_line(int x0, int y0, int x1, int y1)
         svg_close_path();
     }
     if (!path_open) {
-        svg_text("<path stroke=\"");
-        svg_text(colours[colour]);
-        svg_text("\" d=\"");
+        char s[32];                 /* in one piece: the file may be completed behind each svg_text */
+        sprintf(s, "<path stroke=\"%s\" d=\"", colours[colour]);
+        svg_text(s);
         path_open = true;
         path_colour = colour;
         path_length = 0;
@@ -652,7 +657,7 @@ void Plotter1520 :: svg_point(char c, int px, int py)
 void Plotter1520 :: svg_close_path(void)
 {
     if (path_open) {
-        svg_text("\"/>\n");
+        svg_text(path_end);
         path_open = false;
     }
 }
@@ -660,7 +665,7 @@ void Plotter1520 :: svg_close_path(void)
 void Plotter1520 :: svg_text(const char *s)
 {
     int length = strlen(s);
-    if (buffered + length > PLOTTER_BUFFER_SIZE) {
+    if (buffered + length > PLOTTER_BUFFER_SIZE - PLOTTER_TAIL_SIZE) {
         write_buffer();
     }
     memcpy(buffer + buffered, s, length);
@@ -668,13 +673,29 @@ void Plotter1520 :: svg_text(const char *s)
     path_length += length;
 }
 
+int Plotter1520 :: put_tail(char *s, bool in_path)
+{
+    return sprintf(s, "%s%s", in_path ? path_end : "", svg_end);
+}
+
 void Plotter1520 :: write_buffer(void)
 {
     if (buffered && !write_error) {
-        if (file_do_write(file_pos, buffer, buffered)) {
+        char tail[PLOTTER_TAIL_SIZE + 1];
+        int length = put_tail(tail, path_open);
+        memcpy(buffer + buffered, tail, length);
+        length += buffered;
+        if (file_do_write(file_pos, buffer, length)) {
             file_pos += buffered;
+            path_open_saved = path_open;
         } else {
+            /* A part of it may be in the file. Complete it as it was, and blank what is behind that:
+             * only the blanks can fail, where nothing was written either. */
             write_error = true;
+            memset(buffer, ' ', length);
+            put_tail(tail, path_open_saved);
+            memcpy(buffer, tail, strlen(tail));
+            file_do_write(file_pos, buffer, length);
         }
     }
     buffered = 0;
@@ -687,22 +708,24 @@ void Plotter1520 :: finish(void)
     }
     svg_close_path();
     write_buffer();
-    if (!write_error) {
-        /* 5 mm above and below the drawing; the paper is 114 mm wide */
-        int y0 = -(top + 9) / 10 - 25;
-        int height = (top - bottom + 9) / 10 + 50;
-        file_do_write(file_pos, svg_end, sizeof(svg_end) - 1);
-        int n = sprintf(buffer, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"114mm\" height=\"%d.%dmm\" "
-                "viewBox=\"-45 %d 570 %d\" style=\"background:#fff\">\n"
-                "<g fill=\"none\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
-                height / 5, (height % 5) * 2, y0, height);
-        memset(buffer + n, ' ', PLOTTER_HEADER_SIZE - n);
-        buffer[PLOTTER_HEADER_SIZE - 2] = '>';
-        buffer[PLOTTER_HEADER_SIZE - 1] = '\n';
-        file_do_write(0, buffer, PLOTTER_HEADER_SIZE);
-    }
+    write_header();
     file_do_close();
     file_open = false;
+}
+
+void Plotter1520 :: write_header(void)
+{
+    /* 5 mm above and below the drawing; the paper is 114 mm wide */
+    int y0 = -(top + 9) / 10 - 25;
+    int height = (top - bottom + 9) / 10 + 50;
+    int n = sprintf(buffer, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"114mm\" height=\"%d.%dmm\" "
+            "viewBox=\"-45 %d 570 %d\" style=\"background:#fff\">\n"
+            "<g fill=\"none\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"",
+            height / 5, (height % 5) * 2, y0, height);
+    memset(buffer + n, ' ', PLOTTER_HEADER_SIZE - n);
+    buffer[PLOTTER_HEADER_SIZE - 2] = '>';
+    buffer[PLOTTER_HEADER_SIZE - 1] = '\n';
+    file_do_write(0, buffer, PLOTTER_HEADER_SIZE);
 }
 
 void Plotter1520 :: eject(void)

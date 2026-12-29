@@ -62,7 +62,7 @@ static const char *en_dis[] = { "Disabled", "Enabled" };
 struct Record {
     std::atomic<int> configure, readdress, form_feed, mps_reset, file_opens, file_closes, progress_shown, progress_hidden, popups;
     std::atomic<int> progress_steps, ui_violations;   /* steps drawn; screen use in a state or a task where it is not allowed */
-    std::atomic<int> file_is_open;
+    std::atomic<int> file_is_open, files_created;
     char popup_text[128];
     std::atomic<int> interpreted_bytes;
     Record() { reset(); }
@@ -70,6 +70,7 @@ struct Record {
     {
         configure = readdress = form_feed = mps_reset = file_opens = file_closes = 0;
         popups = 0; popup_text[0] = 0; progress_steps = ui_violations = 0;
+        files_created = 0;
         progress_shown = progress_hidden = file_is_open = interpreted_bytes = 0;
     }
 };
@@ -183,8 +184,9 @@ struct FileManager {
         *f = new File;
         return 0;
     }
-    FRESULT fopen(const char *, int, File **f)
+    FRESULT fopen(const char *, int flags, File **f)
     {
+        if (flags & FA_CREATE_NEW) rec.files_created++;
         rec.file_opens++;
         *f = new File;
         return 0;

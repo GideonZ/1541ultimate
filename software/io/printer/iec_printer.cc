@@ -105,14 +105,17 @@ PlotterFile::PlotterFile()
 {
     fm = FileManager::getFileManager();
     f = NULL;
-    basename = "";
+    basename[0] = 0;
     page_num = 0;
 }
 
 void PlotterFile::set_filename(const char *name)
 {
+    if (!strncmp(basename, name, sizeof(basename) - 1))
+        return;         /* this comes with a change of any setting: the drawing goes on */
     eject();
-    basename = name;
+    strncpy(basename, name, sizeof(basename) - 1);
+    basename[sizeof(basename) - 1] = 0;
     page_num = 0;
 }
 
@@ -678,6 +681,8 @@ t_channel_retval IecPrinter::_push_command(uint8_t b)
     {
         if (b == 0xFF)
             plotter.eoi();
+        else if (b == 0xFE)
+            plotter.listen(0);      /* text, if no channel follows: OPEN 4,6 */
         else
             plotter.listen((b < 8) ? b : -1);
         return IEC_OK;

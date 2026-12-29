@@ -90,9 +90,9 @@ class PlotterFile : public Plotter1520
 {
         FileManager *fm;
         File *f;
-        const char *basename;
+        char basename[64];          /* its own copy: the caller changes the string before it says so */
         int page_num;
-        char filename[48];
+        char filename[80];
 
     protected:
         bool file_do_open(bool new_page);
