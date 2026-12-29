@@ -2356,6 +2356,64 @@ static int planSidMapping(int count, const t_sid_definition *req, const t_sid_re
     return plan->mapped;
 }
 
+/*
+ * The case LEDs show the envelopes of an UltiSID. When the tune only plays on the
+ * SID sockets, the UltiSIDs are mapped on the same addresses as the sockets, while
+ * they stay muted in the mixer. UltiSID 1 follows the socket that plays SID 1 and
+ * UltiSID 2 the other socket, so "UltiSID1-A" shows SID 1. When a socket plays both
+ * SIDs of a dual-SID chip, the range split puts its first SID on A and its second on
+ * B. Without a split mode for the extra address pin bit, the UltiSID only follows
+ * the first SID.
+ */
+static void planLedMirror(int count, const t_sid_definition *req, const t_sid_resources *res, t_sid_plan *plan)
+{
+    if (plan->used[2] || plan->used[3] || !(plan->used[0] || plan->used[1])) {
+        return; // the UltiSIDs play SIDs, or nothing plays on the sockets
+    }
+
+    int first = -1; // the socket that plays the first mapped SID
+    for (int i = 0; (i < count) && (first < 0); i++) {
+        first = plan->unit[i];
+    }
+    if (first < 0) {
+        return;
+    }
+    int order[2] = { first, 1 - first };
+
+    uint8_t bits = 0;
+    int splitMode = 0;
+    for (int s = 0; s < 2; s++) {
+        uint8_t pairBit = res->socketPairBit[s];
+        if (!plan->used[s] || !pairBit || (plan->mask[s] & pairBit)) {
+            continue; // the socket plays one SID
+        }
+        for (int m = 1; m < 5; m++) { // the split modes with one address bit
+            if (split_bits[m] == pairBit) {
+                bits = pairBit;
+                splitMode = m;
+            }
+        }
+    }
+
+    for (int k = 0; k < 2; k++) {
+        int s = order[k];
+        int u = 2 + k;
+        if (!plan->used[s]) {
+            continue;
+        }
+        uint8_t base = plan->base[s];
+        uint8_t mask = plan->mask[s];
+        uint8_t pairBit = res->socketPairBit[s];
+        if (pairBit && !(mask & pairBit) && (pairBit != bits)) {
+            mask |= pairBit; // no split mode for this address bit: follow the first SID only
+        }
+        plan->base[u] = base & ~bits;
+        plan->mask[u] = mask & ~bits;
+        plan->ledMirror[u] = true;
+    }
+    plan->splitMode = splitMode;
+}
+
 // the extra address pin bit that selects the second SID of a dual-SID chip in the socket, 0 = none
 uint8_t U64Config :: getSocketPairBit(int slot)
 {
@@ -2371,7 +2429,9 @@ int U64Config :: planSids(int count, t_sid_definition *requested, t_sid_plan *pl
         res.socketPairBit[s] = getSocketPairBit(s);
     }
     res.ultiSids = forceUltiSids || (GetSidType(2) != 0); // "Allow Autoconfig uses UltiSid"
-    return planSidMapping(count, requested, &res, plan);
+    int mapped = planSidMapping(count, requested, &res, plan);
+    planLedMirror(count, requested, &res, plan);
+    return mapped;
 }
 
 void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count)
@@ -2479,8 +2539,12 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
     }
 
     for (int u = 0; u < SID_UNITS; u++) {
-        if (!plan.used[u]) {
+        if (!plan.used[u] && !plan.ledMirror[u]) {
             continue;
+        }
+        if (plan.ledMirror[u]) {
+            printf("%s follows a SID socket at %02X/%02X for the case LEDs, muted in the mixer.\n",
+                    unitNames[u], plan.base[u], plan.mask[u]);
         }
         switch(u) {
         case 0:

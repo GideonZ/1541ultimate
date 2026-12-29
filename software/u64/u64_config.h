@@ -39,6 +39,7 @@ typedef struct {
     uint8_t sidType[SID_UNITS];       // SID model an UltiSID is set to: 1 = 6581, 2 = 8580, 3 = keep the settings
     int8_t unit[MAX_REQUESTED_SIDS];  // physical unit per requested SID, -1 = not mapped
     int mapped;                       // number of requested SIDs that are mapped
+    bool ledMirror[SID_UNITS];        // a muted UltiSID that follows a socket, for the case LEDs
 } t_sid_plan;
 
 class U64Config;
