@@ -32,6 +32,10 @@ class Plotter1520
     int paper_x, paper_y;           /* where the pen really is: it stops at the edge */
     int colour, size, dash;
     bool rotated, lower_case, quoted, pen_down;
+    bool realistic;                 /* draw as the mechanism does, not as it should */
+    int travel;                     /* steps with the pen up, since the last line */
+    int slack;                      /* of the carriage, in tenths of a step */
+    uint32_t wobble;
 
     void number_start(void);
     bool number_feed(uint8_t b);
@@ -41,6 +45,8 @@ class Plotter1520
     void carriage_return(void);
     void move(int to_x, int to_y, bool pen);
     void draw(int x0, int y0, int x1, int y1, int steps);
+    void draw_steps(int x0, int y0, int x1, int y1);
+    int shake(void);
 
     /* ---- the SVG file ---- */
     char buffer[PLOTTER_BUFFER_SIZE];
@@ -71,6 +77,7 @@ public:
     void data(uint8_t b);
     void eoi(void);                 /* the byte before this one was the last one */
     void reset(void);
+    void set_realistic(bool on) { realistic = on; }
 
     bool busy(void) { return file_open; }
     void finish(void);              /* make the file complete and close it; the page can go on */

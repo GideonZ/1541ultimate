@@ -18,6 +18,12 @@
 #define CHAR_WIDTH  6
 #define CHAR_TOP    7
 
+/* The mechanism, in tenths of a step. Estimated from the scans in the 1520 manual. */
+#define CARRIAGE_SLACK  4
+#define WOBBLE          1
+#define STRAIGHT_MAX    8       /* steps, before a straight line wobbles again */
+#define LONG_TRAVEL     30      /* steps: after this, the pen reaches the paper late */
+
 #define PATH_MAX_LENGTH 8000    /* some viewers are slow with one very long path */
 
 /* The strokes of the letters: the digits are steps in the directions of the numeric keypad
@@ -132,6 +138,9 @@ static const char *const colours[4] = { "#000", "#00c", "#080", "#d00" };
 
 Plotter1520 :: Plotter1520()
 {
+    realistic = false;
+    travel = slack = 0;
+    wobble = 1;
     buffered = 0;
     file_pos = 0;
     page_started = file_open = path_open = write_error = false;
@@ -261,6 +270,7 @@ void Plotter1520 :: number_done(void)
     switch (channel) {
     case 2:
         if (colour != (value & 3)) {
+            travel = LONG_TRAVEL;   /* the pens are changed at the left edge */
             colour = value & 3;
             pen_down = false;
         }
@@ -394,6 +404,9 @@ void Plotter1520 :: move(int to_x, int to_y, bool pen)
     if (!steps) {
         return;
     }
+    if (!pen) {
+        travel += steps;
+    }
     if (!off_paper_x(x) && !off_paper_y(y) && !off_paper_x(to_x) && !off_paper_y(to_y)) {
         paper_x += to_x - x;
         paper_y += to_y - y;
@@ -471,6 +484,10 @@ void Plotter1520 :: move(int to_x, int to_y, bool pen)
 /* A dashed line goes on where the last one stopped: a pen that is down is lifted first */
 void Plotter1520 :: draw(int x0, int y0, int x1, int y1, int steps)
 {
+    if (realistic) {
+        draw_steps(x0, y0, x1, y1);
+        return;
+    }
     if (!dash) {
         pen_down = true;
         svg_line(x0 * 10, y0 * 10, x1 * 10, y1 * 10);
@@ -486,6 +503,68 @@ void Plotter1520 :: draw(int x0, int y0, int x1, int y1, int steps)
                      x0 * 10 + dx * end / steps, y0 * 10 + dy * end / steps);
         }
     }
+}
+
+/* The same drawing gives the same file each time, so this is not really random */
+int Plotter1520 :: shake(void)
+{
+    wobble = wobble * 1103515245 + 12345;
+    return (int)((wobble >> 16) % (2 * WOBBLE + 1)) - WOBBLE;
+}
+
+/* Each step of the two motors, in the order of the ROM */
+void Plotter1520 :: draw_steps(int x0, int y0, int x1, int y1)
+{
+    int left_x = abs(x1 - x0), left_y = abs(y1 - y0);
+    int sign_x = (x1 < x0) ? -1 : 1, sign_y = (y1 < y0) ? -1 : 1;
+    bool x_longer = (left_x > left_y);
+    int longer = x_longer ? left_x : left_y;
+    int shorter = left_x + left_y - longer;
+    int accu = longer >> 1;
+    int late = (!pen_down && (travel >= LONG_TRAVEL)) ? 2 + shake() : 0;
+    int px = x0 * 10 + slack, py = y0 * 10;     /* the end of the last line */
+    int run = 0, run_x = 0, run_y = 0;          /* steps in the same direction */
+    bool ink = dash ? !pen_down : true;
+
+    if (late >= longer) {
+        late = longer - 1;
+    }
+    for (int i = 0; i < longer; i++) {
+        bool both = false;
+        accu -= shorter;
+        if (accu < 0) {
+            accu += longer;
+            both = true;
+        }
+        int dx = (x_longer || both) ? sign_x : 0;
+        int dy = (!x_longer || both) ? sign_y : 0;
+        bool turn = dash && i && !(i % dash);
+        if (run && (turn || (dx != run_x) || (dy != run_y) || (run >= STRAIGHT_MAX) || (i == late))) {
+            int nx = x0 * 10 + slack + shake(), ny = y0 * 10 + shake();
+            if (ink && (i > late)) {
+                svg_line(px, py, nx, ny);
+            }
+            px = nx;
+            py = ny;
+            run = 0;
+        }
+        if (turn) {
+            ink = !ink;
+        }
+        if (dx) {                   /* the carriage follows after the slack */
+            slack = (dx > 0) ? 0 : CARRIAGE_SLACK;
+        }
+        x0 += dx;
+        y0 += dy;
+        run_x = dx;
+        run_y = dy;
+        run++;
+    }
+    if (ink) {
+        svg_line(px, py, x0 * 10 + slack, y0 * 10);
+    }
+    pen_down = ink;
+    travel = 0;
 }
 
 /*********************************************************************/
