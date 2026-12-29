@@ -1621,6 +1621,9 @@ FRESULT DirInCBM::create(const char *filename, bool dir)
             break;
         }
         idx++;
+        if (idx >= 256) { // every entry is in use
+            return FR_DISK_FULL;
+        }
     } while (idx < 256);
 
     memset(&(p->aux_track), 0x00, 11); // set everything to zero
