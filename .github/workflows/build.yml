@@ -308,6 +308,23 @@ jobs:
           --user $(id -u):$(id -g) -e HOME=/tmp python:3.12-slim \
           python3 tests/lib/u64ctrl_ca_test.py
 
+      # The FPGA tools write to files in the workspace; this log has only make's
+      # error line. After a failure, print what they said: the errors and the last
+      # lines of each tool log, and from Quartus the clocks that miss timing.
+      - name: Show FPGA Tool Logs
+        if: failure()
+        run: |
+          find target/fpga \( -name '*.master.outlog' -o -name build.log -o -name build.log.new \) -print | sort | while read -r f; do
+            echo "::group::$f"
+            grep -n -E '^(ERROR|Error)|Critical Warning' "$f" | head -n 50 || true
+            echo "--- last lines ---"
+            tail -n 60 "$f"
+            echo "::endgroup::"
+          done
+          find target/fpga -name '*.sta.summary' -print | sort | while read -r f; do
+            grep -B1 -A1 -E '^Slack : -' "$f" | sed "s|^|$f: |" || true
+          done
+
       - name: Test Firmware Application Space
         if: always()
         run: |
