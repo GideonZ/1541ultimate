@@ -121,6 +121,8 @@ SubsysResultCode_e FileTypeD64 :: runDisk_st(SubsysCommand *cmd)
     char *drvId = "H";
     drvId[0] = 0x40 + c1541_A->get_current_iec_address();
     SubsysCommand *c64cmd = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DRIVE_LOAD, RUNCODE_MOUNT_LOAD_RUN, drvId, "*");
+    // the drive letter is the path of this command; COPY_UI_PATH wants the browser's
+    c64cmd->browser_path = cmd->path;
     c64cmd->execute();
 
     return SSRET_OK;
