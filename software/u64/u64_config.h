@@ -63,7 +63,6 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     t_hdmi_mode hdmiMode;
     
     FileManager *fm;
-	bool skipReset;
     TaskHandle_t resetTaskHandle;
     SidDevice *sidDevice[2];
     // the SID models that the SID player auto configuration set, 0 = not set:
@@ -71,6 +70,16 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     uint8_t autoSocketModel[2][2];
     uint8_t autoUltiSidModel[2];
     bool autoLedMirror[2];    // the UltiSID is muted and follows a socket for the case LEDs
+    // The SID channels of the mixer that the SID player auto configuration set for the
+    // tune. They are applied again whenever the mixer is reprogrammed from the settings,
+    // e.g. when the menu closes, until the next reset ends the tune.
+    struct {
+        bool active;
+        int count;
+        int8_t unit[MAX_REQUESTED_SIDS];               // physical unit per requested SID, -1 = not mapped
+        t_sid_definition requested[MAX_REQUESTED_SIDS];
+        uint8_t fmSockets;                             // bit s: socket s plays the FM OPL sound
+    } tuneMixer;
     //alt_irq_context irq_context;
     bool temporary_stop;
 
@@ -137,9 +146,11 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     void SetUltiSidType(int unit, uint8_t sidType);
     bool HasSecondSid(int slot);
     bool CanPlayFmOpl(int slot);
+    bool GetFmSocketAddress(int slot, uint8_t *fmBase, uint8_t *fmMask);
     uint8_t getSocketPairBit(int slot);
     int planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids);
     void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets);
+    void applyTuneMixer(void);
     static void unmapAllSids(void);
     static void reset_task(void *a);
     void run_reset_task();
@@ -163,8 +174,8 @@ public:
     static U64Config *getConfigurator() { return u64_configurator; }
 
     void ResetHandler();
-    // Reprogram the audio mixer from the stored settings; see
-    // u64_unmute_sids().
+    // Reprogram the audio mixer from the stored settings, with the SID channels of a
+    // playing tune (tuneMixer); see u64_unmute_sids().
     void restoreMixer(void) { mixercfg.effectuate_settings(); }
     void create_task_items(void);
     void update_task_items(bool writablePath);

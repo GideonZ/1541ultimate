@@ -905,7 +905,7 @@ U64Config :: U64Config() : SubSystem(SUBSYSID_U64)
     edid_size = 0;
 
     U64_ETHSTREAM_ENA = 0;
-	skipReset = false;
+    memset(&tuneMixer, 0, sizeof(tuneMixer));
     memset(autoSocketModel, 0, sizeof(autoSocketModel));
     memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
     memset(autoLedMirror, 0, sizeof(autoLedMirror));
@@ -1050,18 +1050,13 @@ void U64Config :: run_reset_task()
     while(1) {
         xSemaphoreTake(resetSemaphore, portMAX_DELAY);
 
-        printf("U64 reset handler. ");
-        if (! skipReset) {
-            printf("Resetting Settings\n");
-            effectuate_registered_settings();
-            sockets.effectuate_registered_settings();
-            mixercfg.effectuate_registered_settings();
-            ultisids.effectuate_registered_settings();
-            sidaddressing.effectuate_registered_settings();
-        } else {
-            printf("SKIP\n");
-        }
-        skipReset = false;
+        printf("U64 reset handler. Resetting Settings\n");
+        tuneMixer.active = false; // a reset ends the tune of the SID player
+        effectuate_registered_settings();
+        sockets.effectuate_registered_settings();
+        mixercfg.effectuate_registered_settings();
+        ultisids.effectuate_registered_settings();
+        sidaddressing.effectuate_registered_settings();
     }
 }
 
@@ -1336,10 +1331,18 @@ static void loadUltiSidFilter(int ultiSid, int curve)
 // on this hardware it happens where it cannot be heard.
 //
 // The first eight bytes of either mixer are the SID channels: UltiSID 1 and 2,
-// socket 1 and 2, right and left. SetMixerAutoSid zeroes the same eight in the
+// socket 1 and 2, right and left. applyTuneMixer zeroes the same eight in the
 // main mixer while it remaps them.
+//
+// While they are closed, setMixer and setSpeakerMixer leave them alone, so a
+// mixer setting changed in the menu does not open them before the menu closes.
+static bool u64_sids_muted = false;
+
+#define MIXER_SID_CHANNELS 4 // UltiSID 1 and 2, socket 1 and 2: the first eight bytes
+
 void u64_mute_sids(void)
 {
+    u64_sids_muted = true;
     volatile uint8_t *mixer = (volatile uint8_t *)U64_AUDIO_MIXER;
 
     for (int i = 0; i < 8; i++) {
@@ -1354,9 +1357,11 @@ void u64_mute_sids(void)
 }
 
 // From the stored settings, not from what was there before the mute: the mixer
-// registers are write-only and read back as zero.
+// registers are write-only and read back as zero. A playing tune of the SID
+// player gets its own SID channels back (tuneMixer).
 void u64_unmute_sids(void)
 {
+    u64_sids_muted = false;
     if (u64_configurator) {
         u64_configurator->restoreMixer();
     }
@@ -1369,7 +1374,16 @@ int U64Config :: setMixer(ConfigItem *it)
     ConfigStore *cfg = it->store;
     uint8_t master = volume_ctrl[cfg->get_value(CFG_MIXER_MASTER_VOL)];
 
+    // the SID channels stay closed while the freezer holds the machine, and follow
+    // the tune of the SID player while it plays
+    bool tune = u64_configurator && (u64_configurator->mixercfg.cfg == cfg) && u64_configurator->tuneMixer.active;
+    bool skipSids = u64_sids_muted || tune;
+
     for(int i=0; i<10; i++) {
+        if (skipSids && (i < MIXER_SID_CHANNELS)) {
+            mixer += 2;
+            continue;
+        }
         uint8_t vol = combine_mixer_gain(volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)], master);
         uint8_t pan = cfg->get_value(CFG_MIXER0_PAN + i);
         uint16_t panL = pan_ctrl[pan];
@@ -1378,6 +1392,9 @@ int U64Config :: setMixer(ConfigItem *it)
         uint8_t vol_right = (panR * vol) >> 8;
         *(mixer++) = vol_right;
         *(mixer++) = vol_left;
+    }
+    if (tune && !u64_sids_muted) {
+        u64_configurator->applyTuneMixer(); // with the volumes just set
     }
 #if U64 == 2
     if (u64_configurator && u64_configurator->mixercfg.cfg == cfg && u64_configurator->speakercfg.cfg) {
@@ -1417,6 +1434,10 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
         return 0;
     }
     for(int i=0; i<10; i++) {
+        if (u64_sids_muted && (i < MIXER_SID_CHANNELS)) {
+            mixer += 2; // closed by the freezer, see u64_mute_sids()
+            continue;
+        }
         uint8_t vol = volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)];
         *(mixer++) = vol;
         *(mixer++) = vol;
@@ -2045,8 +2066,34 @@ bool U64Config :: CanPlayFmOpl(int slot)
     }
 }
 
+// An enabled socket whose configured address covers the registers of the FM OPL chip, $DF40
+// (address) and $DF50 (data) as on the SFX Sound Expander, has an FM chip, e.g. a SIDKick
+// Pico on an adapter board. Its chip is not detected as a SID, so it is found by its
+// address. Returns the configured address and mask of the socket.
+bool U64Config :: GetFmSocketAddress(int slot, uint8_t *fmBase, uint8_t *fmMask)
+{
+    static const uint8_t FM_OPL_ADDRESS = 0xF4; // $DF40, in the $Dxx0 notation of the SID base
+    static const uint8_t FM_OPL_DATA    = 0xF5; // $DF50
+
+    if ((slot > 1) || !sockets.cfg->get_value((slot == 0) ? CFG_SOCKET1_ENABLE : CFG_SOCKET2_ENABLE)) {
+        return false;
+    }
+    uint8_t base[4];
+    uint8_t mask[4];
+    uint8_t split[4];
+    get_sid_addresses(sidaddressing.cfg, base, mask, split);
+    fix_splits(base, mask, split);
+    uint8_t b = base[slot] & mask[slot];
+    if (((FM_OPL_ADDRESS & mask[slot]) != b) || ((FM_OPL_DATA & mask[slot]) != b)) {
+        return false; // e.g. $D400, or unmapped (01, which never matches)
+    }
+    *fmBase = base[slot];
+    *fmMask = mask[slot];
+    return true;
+}
+
 // sets the filter curve and combined waveforms of an UltiSID to the SID model, directly in the
-// hardware. The UltiSID settings are restored at the next reset that isn't skipped.
+// hardware. The UltiSID settings are restored at the next reset.
 void U64Config :: SetUltiSidType(int unit, uint8_t sidType)
 {
     if ((sidType != 1) && (sidType != 2)) {
@@ -2512,11 +2559,38 @@ int U64Config :: planSids(int count, t_sid_definition *requested, t_sid_plan *pl
     return mapped;
 }
 
+// Sets the SID channels of the mixer for the tune, and keeps them (tuneMixer) for when the
+// mixer is reprogrammed from the settings while the tune plays.
 // fmSockets: bit s set when socket s plays the FM OPL sound of the tune; its channel is
 // opened at the center, also when it plays no SID of the tune
 void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets)
 {
+    if (count > MAX_REQUESTED_SIDS) {
+        count = MAX_REQUESTED_SIDS;
+    }
+    tuneMixer.count = count;
+    for (int i = 0; i < count; i++) {
+        tuneMixer.unit[i] = unitOfSid[i];
+        tuneMixer.requested[i] = requested[i];
+    }
+    tuneMixer.fmSockets = fmSockets;
+    tuneMixer.active = true;
+
+    if (!u64_sids_muted) {
+        applyTuneMixer(); // otherwise when the freezer opens the SID channels again
+    }
+}
+
+// Programs the SID channels of the mixer for the tune (tuneMixer), with the volumes of the
+// settings: only the units that play the tune are opened.
+void U64Config :: applyTuneMixer(void)
+{
     static const uint8_t channelMap[4] = { 4, 6, 0, 2 };
+
+    int count = tuneMixer.count;
+    const int8_t *unitOfSid = tuneMixer.unit;
+    const t_sid_definition *requested = tuneMixer.requested;
+    uint8_t fmSockets = tuneMixer.fmSockets;
 
     uint8_t selectedSettings[4];
     uint8_t selectedVolumes[4];
@@ -2612,9 +2686,9 @@ void U64Config :: unmapAllSids(void)
 
 bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl)
 {
-    // the first reset of the machine should not re-initialize the settings from the config
-    skipReset = true;
-
+    // The player cartridge is already running, its reset has passed. The next reset ends the
+    // tune and restores the settings (run_reset_task).
+    tuneMixer.active = false; // set again by SetMixerAutoSid when the SIDs are configured
     memset(autoSocketModel, 0, sizeof(autoSocketModel));
     memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
     memset(autoLedMirror, 0, sizeof(autoLedMirror));
@@ -2713,25 +2787,42 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
     // both UltiSIDs share the range split, which splits each of them into up to 4 SIDs
     C64_EMUSID_SPLIT = C64_EMUSID_SPLIT_BAK = plan.splitMode;
 
-    printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s)  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %s\n",
-            C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
-            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK],
-            C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
-            C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
-
-    // the FM OPL sound of the tune comes out of the sockets with a chip that emulates it
+    // The FM OPL sound of the tune comes out of a socket that is configured on the FM OPL
+    // chip at $DF40, or out of a socket with a chip that emulates the FM OPL chip.
     uint8_t fmSockets = 0;
     if (fmOpl) {
         for (int s = 0; s < 2; s++) {
-            if (CanPlayFmOpl(s)) {
+            uint8_t fmBase, fmMask;
+            if (GetFmSocketAddress(s, &fmBase, &fmMask)) {
+                fmSockets |= (1 << s);
+                if (plan.used[s]) {
+                    printf("%s is configured on the FM OPL chip at $DF40, but plays a SID of the tune.\n", unitNames[s]);
+                    continue;
+                }
+                // no SID of the tune is in the FM OPL range, so its address stays as configured
+                if (s == 0) {
+                    C64_SID1_BASE = C64_SID1_BASE_BAK = fmBase;
+                    C64_SID1_MASK = C64_SID1_MASK_BAK = fmMask;
+                } else {
+                    C64_SID2_BASE = C64_SID2_BASE_BAK = fmBase;
+                    C64_SID2_MASK = C64_SID2_MASK_BAK = fmMask;
+                }
+                printf("%s is configured on the FM OPL chip at $DF40, it plays the FM OPL sound of the tune.\n", unitNames[s]);
+            } else if (CanPlayFmOpl(s)) {
                 fmSockets |= (1 << s);
                 printf("The FM OPL sound of the tune is played by %s.\n", unitNames[s]);
             }
         }
         if (!fmSockets) {
-            printf("The tune uses the FM OPL chip, but no socket has a chip that emulates it.\n");
+            printf("The tune uses the FM OPL chip, but no socket plays it.\n");
         }
     }
+
+    printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s)  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %s\n",
+            C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
+            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK],
+            C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
+            C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
 
     SetMixerAutoSid(plan.unit, count, requested, fmSockets);
     return (mapped == count);
