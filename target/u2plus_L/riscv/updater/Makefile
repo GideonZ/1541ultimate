@@ -132,6 +132,10 @@ ultimate.chk: ../ultimate/result/ultimate.app
 	@echo Calculating checksum of $(<F) binary to $(@F)..
 	@$(CHECKSUM) $< $(OUTPUT)/$(@F)
 
+# One object holds both images: take the sums again whenever it is made, also when an image
+# was replaced by one with an older date.
+u2p_ecp5_impl1.chk ultimate.chk: update_binaries.o
+
 UPDATE_CHK = $(CHK_BIN) ultimate.chk u2p_ecp5_impl1.chk
 
 $(OUTPUT)/checksums.h: $(UPDATE_CHK)

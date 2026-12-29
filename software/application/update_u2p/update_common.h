@@ -62,13 +62,13 @@ static void turn_off()
         ;
 }
 
-// Stops when the update was damaged on its way here. To be called before anything is written.
+// Stops when the update was damaged on its way here. To be called before any part of it is written.
 static void check_update(const t_update_part *parts, int count)
 {
     console_print(screen, "Checking the update.. ");
     const char *damaged = find_damaged_part(parts, count);
     if (damaged) {
-        console_print(screen, "\033\022BAD!\n\nDamaged: %s\nNothing was written.\nCopy the update file again.\n", damaged);
+        console_print(screen, "\033\022BAD!\n\nDamaged: %s\nYour firmware was not changed.\nCopy the update file again.\n", damaged);
         turn_off();
     }
     console_print(screen, "\033\025OK!\n\033\037");
