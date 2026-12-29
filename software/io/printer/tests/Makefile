@@ -4,7 +4,7 @@ CXXFLAGS := -std=c++11 -g -Wall -Wextra -Werror -DPRINTER_SPOOL_HOST_TEST -Ihost
 # mps_printer.h sits next to it). The copy needs one change for a 64 bit host: a string used as an int.
 CMDFLAGS := -std=c++14 -g -fpermissive -w -DPRINTER_SPOOL_HOST_TEST -DIEC_PRINTER_FLUSH_WAIT_MS=300 -Ihost_printer -Ihost_rtos -Ibuild -I. $(EXTRA)
 
-all: spool printer-cmd plotter
+all: spool printer-cmd plotter drawings
 
 # 'make EXTRA="-fsanitize=address,undefined"' for the sanitizers
 spool:
@@ -22,7 +22,12 @@ plotter:
 	$(CXX) $(CXXFLAGS) plotter_test.cpp ../plotter_1520.cc -o plotterTest
 	timeout 120 ./plotterTest
 
-clean:
-	rm -rf plotterTest plotterTest.dSYM spoolTest spoolTest.dSYM cmdTest cmdTest.dSYM build
+drawings:
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) drawing_test.cpp ../plotter_1520.cc -o drawingTest
+	timeout 120 ./drawingTest
 
-.PHONY: all spool printer-cmd plotter clean
+clean:
+	rm -rf drawingTest drawingTest.dSYM plotterTest plotterTest.dSYM spoolTest spoolTest.dSYM cmdTest cmdTest.dSYM build
+
+.PHONY: all spool printer-cmd plotter drawings clean
