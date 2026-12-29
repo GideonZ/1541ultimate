@@ -17,6 +17,7 @@
 #include "c1541.h"
 #include "endianness.h"
 #include "monitor_init.h"
+#include "launch_path_policy.h"
 #if U64 == 2
 #include "wifi.h"
 #endif
@@ -269,6 +270,11 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
     char buffer[64] = "memory";
     uint8_t *pb;
     SubsysResultCode_e result = SSRET_OK;
+
+    // COPY_UI_PATH: what this command does to the browser's launch directory. Cleared here,
+    // captured at the end, both with the subsystem mutex held, so no other launch can come
+    // between a browser launch and its capture.
+    launch_path_before_command(cmd->functionID);
 
     // Everything below that stops, resumes, resets or restarts the machine, or copies to or from
     // its memory by what freeze() recorded, runs with the ownership lock held from before it looks
@@ -701,6 +707,8 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             break;
     }
 
+    launch_path_after_command(cmd->functionID, cmd->user_interface != NULL,
+                              cmd->browser_path.c_str(), result == SSRET_OK);
     if (owned) {
         c64->unlock_ownership();
     }

@@ -30,6 +30,8 @@ Rtc rtc;
 void uci_fake_yield(void) { uci_fake::yields++; }
 
 // production: io/command_interface/command_intf.cc
+const char *HomeDirectory::home = "/Usb0";
+
 namespace uci_fake { extern bool c64_reset_pending; }
 bool c64_reset_is_pending(void) { return uci_fake::c64_reset_pending; }
 
@@ -156,6 +158,7 @@ void init(void)
 
 void reset(void)
 {
+    HomeDirectory::home = "/Usb0";
     next_subsys_result = SSRET_OK;
     subsys_calls.clear();
     io_log.clear();
