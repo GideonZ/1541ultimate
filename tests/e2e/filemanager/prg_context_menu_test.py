@@ -669,6 +669,8 @@ class Fixtures:
         self.d64 = f"{FIXTURE_PREFIX}{token}.d64"
         # Blank. It only has to occupy drive A when the mount of the D64 fails.
         self.other_disk = f"{FIXTURE_PREFIX}{token}other.d81"
+        # Never read: its mount fails at the question about the drive type.
+        self.g64 = f"{FIXTURE_PREFIX}{token}g.g64"
         # The same program behind a P00 header, under a host name that says nothing
         # about what it holds.
         self.p00 = f"{FIXTURE_PREFIX}{token}w.p00"
@@ -693,6 +695,7 @@ class Fixtures:
             self.p00: P00_BYTES,
             self.d64: build_d64(DISK_NAME, CBM_FILE_NAME, PRG_BYTES),
             self.other_disk: bytes(D81_SIZE),
+            self.g64: b"GCR-1541" + bytes(D64_SIZE),
         }
         with ftp_lib.session(host, password, timeout=30) as ftp:
             ftp_lib.make_dir(ftp, f"{TEMP_PATH}{self.target_dir}")
@@ -901,10 +904,15 @@ def open_disk_image(machine: Machine, fixtures: Fixtures) -> None:
     machine.select_entry(fixtures.d64)
 
 
+def open_g64_image(machine: Machine, fixtures: Fixtures) -> None:
+    machine.open_temp()
+    machine.select_entry(fixtures.g64)
+
+
 def run_action_failed_mount(machine: Machine, fixtures: Fixtures, open_entry, action: str) -> None:
     """The mount fails while another disk is in drive A, so nothing may be started.
 
-    A D64 needs a 1541, and drive A is a 1581 with a disk in it here. The browser asks
+    A D64 or G64 needs a 1541, and drive A is a 1581 with a disk in it here. The browser asks
     before it changes the drive type, and Cancel is a mount that fails every time.
     """
     prepare(machine)
@@ -1508,9 +1516,11 @@ def main() -> int:
         section("a mount that fails, with another disk in drive A")
         with check("seed a new D64, as Delete has emptied the last one"):
             fixtures.new_disk(rest_host, args.password)
-        for action, open_entry in (("Mount & Run", open_disk_prg), ("Real Run", open_disk_prg),
-                                   ("Run Disk", open_disk_image)):
-            run_case(f"{action} reports the failed mount and starts nothing",
+        for action, kind, open_entry in (("Mount & Run", "D64", open_disk_prg),
+                                         ("Real Run", "D64", open_disk_prg),
+                                         ("Run Disk", "D64", open_disk_image),
+                                         ("Run Disk", "G64", open_g64_image)):
+            run_case(f"{action} ({kind}) reports the failed mount and starts nothing",
                      lambda a=action, o=open_entry: run_action_failed_mount(
                          machine, fixtures, o, a))
 
