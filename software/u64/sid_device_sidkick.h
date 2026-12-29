@@ -34,11 +34,14 @@ class SidDeviceSidKick: public SidDevice {
     };
 
     SidKickConfig *config;
+    uint8_t sid2Type; // the SID2 type in the device configuration, 3 = none
 public:
     SidDeviceSidKick(int socket, volatile uint8_t *base, int subtype);
     virtual ~SidDeviceSidKick();
 
     void SetSidType(int type);
+    bool HasSecondSid(void);
+    void SetSecondSidType(int type);
     static int detect(volatile uint8_t *base);
 };
 

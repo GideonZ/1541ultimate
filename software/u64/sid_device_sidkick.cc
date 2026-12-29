@@ -45,6 +45,7 @@ SidDeviceSidKick::SidDeviceSidKick(int socket, volatile uint8_t *base, int subty
 {
     char name[40];
     sprintf(name, "SID Socket %d: SidKick%s", socket + 1, subtype ? " Pico" : "");
+    sid2Type = SID_TYPE_NONE;
     
     config = new SidDeviceSidKick :: SidKickConfig(this, name, sidkick_config);
     ConfigManager::getConfigManager()->add_custom_store(config);
@@ -123,6 +124,29 @@ void SidDeviceSidKick::SidKickConfig :: effectuate(void)
     set_effectuated();
 }
 
+// SID2 is a SID when its type is 6581, 8580 or 8580 DigiBoost (not none or Sound Expander)
+bool SidDeviceSidKick :: HasSecondSid(void)
+{
+    return (sid2Type <= SID_TYPE_8580_BOOST);
+}
+
+void SidDeviceSidKick :: SetSecondSidType(int type)
+{
+    volatile uint8_t *base = pre();
+    pre_mode = C64_MODE;
+    C64_MODE = MODE_ULTIMAX; // force I/O range on
+
+    base[0x1f] = 0xFF; // enter config mode
+    base[0x1e] = CFG_SID2_TYPE; // the configuration byte to update
+    base[0x1d] = (type != 1) ? SID_TYPE_8580_BOOST : SID_TYPE_6581; // same as SID1, see SetSidType
+    base[0x1f] = 0xfd; // leave config mode
+    wait_ms(5);
+
+    // Restore C64 mode
+    C64_MODE = pre_mode;
+    post();
+}
+
 int SidDeviceSidKick::SidKickConfig:: S_cfg_pdsid_type(ConfigItem *it)
 {
     ((SidKickConfig *)it->store)->effectuate();
@@ -143,6 +167,7 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
         }
         base[0x1f] = 0xFD; // Leave config mode
         i->setValueQuietly(config[CFG_SID1_TYPE] & 3);
+        parent->sid2Type = config[CFG_SID2_TYPE];
 
         printf("Current SidKick configuration:\n");
         dump_hex_relative(config, 64);

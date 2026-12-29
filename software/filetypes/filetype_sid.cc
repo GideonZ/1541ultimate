@@ -46,6 +46,8 @@ const uint8_t FLAGS_HI_EMBEDDED_SONG_LENGTHS = 0x04; // v5: flags bit 10, in the
 const int V5_SONG_LENGTH_ENTRY_SIZE = 4;              // BCD MM SS, BCD 0H TU (milliseconds)
 const int MAX_SONGS = 256;
 const int MAX_HEADER_VERSION = 5;
+const int MAX_SID_CHIPS = 15;
+const uint16_t FLAGS_FM_OPL = 0x0800; // v5: flags bit 11, $DF00-$DFFF is reserved for the FM OPL chip
 const uint32_t SID_HEADER_SIZE_V1 = 0x76;
 
 const uint8_t petscii[59] = {'A', 'A', 'A', 'A', 'A', 'A', 'A', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'E',
@@ -131,6 +133,117 @@ static bool convertV5Metadata(uint8_t *header, char full_metadata[3][METADATA_SI
     return true;
 }
 
+// checks a SID address in $Dxx0 notation (xx): even values in $D420-$D7E0 or $DE00-$DFE0
+static bool isValidSidAddress(uint8_t address)
+{
+    return !(address & 1) && (((address >= 0x42) && (address <= 0x7E)) || (address >= 0xE0));
+}
+
+/*
+ * Generates the SID addresses of a v5 multi-SID configuration (multiSidConfig
+ * at +7A and sidAddressConfigStart at +7B).
+ *
+ * output: addresses - SID #1 at $D400 followed by the addresses of SID #2 and
+ *                     up, in $Dxx0 notation (xx)
+ * returns the number of SID chips, or -1 when the configuration is invalid:
+ *         a reserved configuration, a SID count of 1 or a SID count that
+ *         exceeds the number of addresses the configuration can generate
+ */
+static int getV5SidAddresses(uint8_t multi_sid_config, uint8_t config_start, uint8_t *addresses)
+{
+    // step sizes per configuration, the single-step configurations use the same step twice
+    static const uint16_t steps[7][2] = {{0x020, 0x020}, {0x040, 0x040}, {0x080, 0x080}, {0x100, 0x100},
+                                         {0x020, 0x060}, {0x020, 0x0E0}, {0x100, 0x300}};
+
+    addresses[0] = 0x40; // SID #1 is always at $D400
+    if (multi_sid_config == 0) {
+        return 1; // single SID
+    }
+
+    int count = multi_sid_config & 0x0F;
+    int config = multi_sid_config >> 4;
+    if ((count < 2) || (config > 6)) {
+        return -1;
+    }
+
+    uint32_t address;
+    int step_index;
+    if (isValidSidAddress(config_start)) {
+        address = 0xD000 | (uint32_t(config_start) << 4);
+        step_index = 0; // the first listed step is applied from SID #2 to SID #3
+    } else {
+        address = 0xD400 + steps[config][0]; // standard start address of SID #2
+        step_index = 1;
+    }
+
+    for (int i = 1; i < count; i++) {
+        if (i > 1) {
+            uint32_t next = address + steps[config][step_index];
+            step_index ^= 1;
+            if ((address <= 0xD7E0) && (next > 0xD7E0)) {
+                next += 0xDE00 - 0xD800; // resume at $DE00, preserving the remaining offset of the step
+            }
+            if (next > 0xDFE0) {
+                return -1; // more SID chips specified than the configuration can generate
+            }
+            address = next;
+        }
+        addresses[i] = uint8_t(address >> 4);
+    }
+    return count;
+}
+
+/*
+ * Determines the SID chips that the tune needs from the SID header: SID #1 at
+ * $D400 and the additional SID chips of v3/v4 (+7A/+7B) or v5 (multiSidConfig).
+ * Invalid v3/v4 addresses mean that the SID chip is not used.
+ *
+ * output: sids - per SID chip the address in $Dxx0 notation (xx) and the SID
+ *                model from the header flags (0 = unknown, 1 = 6581, 2 = 8580,
+ *                3 = 6581 and 8580)
+ * returns the number of SID chips (1-15), or -1 when the v5 multi-SID
+ *         configuration is invalid
+ */
+static int getSidConfig(const uint8_t *header, int version, t_sid_definition *sids)
+{
+    uint16_t flags = (uint16_t(header[0x76]) << 8) | header[0x77];
+    uint8_t sid1_model = (version >= 2) ? ((flags >> 4) & 3) : 0;
+    int count = 1;
+
+    sids[0].baseAddress = 0x40;
+    sids[0].sidType = sid1_model;
+
+    if (version == 5) {
+        // +7A/+7B are the multi-SID configuration and the SID address configuration start
+        uint8_t addresses[MAX_SID_CHIPS];
+        count = getV5SidAddresses(header[0x7A], header[0x7B], addresses);
+        if (count < 0) {
+            return -1;
+        }
+        for (int i = 0; i < count; i++) {
+            if ((flags & FLAGS_FM_OPL) && (addresses[i] >= 0xF0)) {
+                return -1; // a SID chip within the FM OPL range $DF00-$DFFF is an invalid configuration
+            }
+            sids[i].baseAddress = addresses[i];
+            sids[i].sidType = sid1_model; // v5: all SID chips use the SID model of SID #1
+        }
+        return count;
+    }
+
+    // v3/v4: +7A is the address of SID #2 and +7B (v4 only) the address of SID #3
+    if (((version == 3) || (version == 4)) && isValidSidAddress(header[0x7A])) {
+        sids[count].baseAddress = header[0x7A];
+        sids[count].sidType = (flags >> 6) & 3;
+        count++;
+    }
+    if ((version == 4) && isValidSidAddress(header[0x7B]) && (header[0x7B] != header[0x7A])) {
+        sids[count].baseAddress = header[0x7B];
+        sids[count].sidType = (flags >> 8) & 3;
+        count++;
+    }
+    return count;
+}
+
 static bool isBcd(uint8_t b) { return ((b >> 4) <= 9) && ((b & 0x0F) <= 9); }
 
 static int bcdToBin(uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); }
@@ -204,45 +317,104 @@ InitFunction sidCart_initializer("SID Cart", initSidCart, NULL, NULL);
 
 // on U64, this function will fall through in the audio configurator. On other platforms, the function below (empty)
 // will be called.
-bool SidAutoConfig(int count, t_sid_definition *requests) __attribute__((weak));
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids) __attribute__((weak));
 
-bool SidAutoConfig(int count, t_sid_definition *requests) { return true; }
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids) { return true; }
 
-bool FileTypeSID ::ConfigSIDs(void)
+int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids) __attribute__((weak));
+
+int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids)
 {
-    t_sid_definition requests[3]; // SID tunes never ask for more than 3 sids
-    int count = 1;
-    requests[0].baseAddress = 0x40; // D400
-    requests[0].sidType = 3;        // not specified
+    *withUltiSids = count;
+    return count;
+}
 
-    if (header_version >= 2) {
-        if ((flags >> 4) & 3) { // if the SID file specifies the type, we'll copy it
-            requests[0].sidType = (flags >> 4) & 3;
-        }
-        if ((header_version >= 3) && (sid_header[0x7A])) {
-            requests[1].baseAddress = sid_header[0x7A];
-            requests[1].sidType = 3; // not specified
-            count = 2;
-
-            if ((flags >> 6) & 3) { // if the SID file specifies the type, we'll copy it
-                requests[1].sidType = (flags >> 6) & 3;
-            } else {
-                requests[1].sidType = requests[0].sidType;
-            }
-        }
-        if ((header_version >= 4) && (sid_header[0x7B])) {
-            requests[2].baseAddress = sid_header[0x7B];
-            requests[2].sidType = 3; // not specified
-            count = 3;
-
-            if ((flags >> 8) & 3) { // if the SID file specifies the type, we'll copy it
-                requests[2].sidType = (flags >> 8) & 3;
-            } else {
-                requests[2].sidType = requests[0].sidType;
-            }
+// an unknown SID model accepts any SID, additional SID chips default to the model of SID #1
+static void setRequestedSidTypes(t_sid_definition *requests, int count)
+{
+    if (!requests[0].sidType) {
+        requests[0].sidType = 3;
+    }
+    for (int i = 1; i < count; i++) {
+        if (!requests[i].sidType) {
+            requests[i].sidType = requests[0].sidType;
         }
     }
-    return SidAutoConfig(count, requests);
+}
+
+/*
+ * Configures the SID chips the tune needs and prepares the SID header for the
+ * player cartridge, which only knows the v3/v4 layout: the addresses of SID #2
+ * and #3 at +7A/+7B and their SID models in flags bits 6-9.
+ */
+bool FileTypeSID ::ConfigSIDs(void)
+{
+    t_sid_definition requests[MAX_SID_CHIPS];
+    int count = getSidConfig(sid_header, header_version, requests);
+    if (count < 1) { // can't happen, the configuration is validated in processHeader
+        count = 1;
+        requests[0].baseAddress = 0x40;
+        requests[0].sidType = 0;
+    }
+
+    // header for the player: invalid v3/v4 addresses, the v2 song length hack and the
+    // v5 multi-SID configuration and panning bits are replaced by the v3/v4 layout
+    sid_header[0x7A] = (count > 1) ? requests[1].baseAddress : 0;
+    sid_header[0x7B] = (count > 2) ? requests[2].baseAddress : 0;
+    if (header_version >= 3) {
+        sid_header[0x77] = (sid_header[0x77] & 0x3F) | ((count > 1) ? (requests[1].sidType << 6) : 0);
+        sid_header[0x76] = (sid_header[0x76] & 0xFC) | ((count > 2) ? requests[2].sidType : 0);
+    }
+
+    setRequestedSidTypes(requests, count);
+    return SidAutoConfig(count, requests, force_ulti_sids);
+}
+
+/*
+ * Checks if the SID chips the tune needs can be configured. When the UltiSIDs
+ * are not allowed but would play more of them, the user is asked to use the
+ * UltiSIDs for this tune only. Otherwise the user is warned when not all of
+ * them can be configured. Without a user interface the setting is kept.
+ */
+void FileTypeSID ::checkSidConfig(void)
+{
+    force_ulti_sids = false;
+
+    t_sid_definition requests[MAX_SID_CHIPS];
+    int count = getSidConfig(sid_header, header_version, requests);
+    if (count < 1) {
+        return;
+    }
+    setRequestedSidTypes(requests, count);
+
+    int withUltiSids = count;
+    int available = SidAutoConfigCheck(count, requests, &withUltiSids);
+    if (available >= count) {
+        return;
+    }
+
+    bool ask = (withUltiSids > available);
+    char message[128];
+    int len = sprintf(message, "This tune needs %d SID chip%s.\n", count, (count == 1) ? "" : "s");
+    if (ask) {
+        len += sprintf(message + len, "The sockets can play %d.\n", available);
+        if (withUltiSids < count) {
+            len += sprintf(message + len, "With UltiSID, %d can be played.\n", withUltiSids);
+        }
+        sprintf(message + len, "Use UltiSID for this tune?");
+    } else {
+        sprintf(message + len, "Only %d can be configured.", available);
+    }
+    printf("Warning: %s\n", message);
+
+    if (!cmd || !cmd->user_interface) {
+        return; // nobody to ask, keep the setting
+    }
+    if (ask) {
+        force_ulti_sids = (cmd->user_interface->popup(message, BUTTON_YES | BUTTON_NO) == BUTTON_YES);
+    } else {
+        cmd->user_interface->popup(message, BUTTON_OK);
+    }
 }
 
 /*************************************************************/
@@ -260,6 +432,7 @@ FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
     song_length_entries = 0;
     has_embedded_song_lengths = false;
     full_metadata_valid = false;
+    force_ulti_sids = false;
 
     path_string = node->getPath()->get_path();
     file_string = node->getName();
@@ -288,6 +461,7 @@ FileTypeSID ::FileTypeSID(const char *filename, const char *sslfile, bool mus)
     song_length_entries = 0;
     has_embedded_song_lengths = false;
     full_metadata_valid = false;
+    force_ulti_sids = false;
 
     file_string = filename;
     ssl_filename = sslfile;
@@ -380,6 +554,12 @@ SubsysResultCode_e FileTypeSID ::processHeader(void)
     if (header_version >= 5) {
         // must happen before createMusHeader, which keeps the title at +16
         full_metadata_valid = convertV5Metadata(sid_header, full_metadata);
+    }
+
+    t_sid_definition sids[MAX_SID_CHIPS];
+    if (getSidConfig(sid_header, header_version, sids) < 0) {
+        printf("Invalid multi-SID configuration: %02x %02x\n", sid_header[0x7A], sid_header[0x7B]);
+        return SSRET_ERROR_IN_FILE_FORMAT;
     }
 
     number_of_songs = ((int)sid_header[0x0e]) << 8;
@@ -547,6 +727,16 @@ void FileTypeSID ::showInfo()
 
     if (!mus_file) {
         stream.format("\nSID version: %d\n", header_version);
+
+        // the player screen shows at most 3 SID chips, so list all of them here
+        t_sid_definition sids[MAX_SID_CHIPS];
+        int sid_count = getSidConfig(sid_header, header_version, sids);
+        if (sid_count > 1) {
+            stream.format("SID chips: %d\n", sid_count);
+            for (int i = 0; i < sid_count; i++) {
+                stream.format("$D%02X0%s", sids[i].baseAddress, (i < sid_count - 1) ? " " : "\n");
+            }
+        }
     }
 
     stream.format("\nNumber of songs: %d\n", number_of_songs);
@@ -932,6 +1122,9 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     header_valid = false;
 
     readSongLengths();
+
+    // warn while the menu is still shown, before the C64 is taken over
+    checkSidConfig();
 
     // Now, start to access the C64..
     SubsysCommand *c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_STOP_COMMAND, (int)0, "", "");

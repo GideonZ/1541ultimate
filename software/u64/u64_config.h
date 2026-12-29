@@ -20,6 +20,27 @@
 
 #define DATA_DIRECTORY "/flash/data"
 
+// SID player auto configuration. Physical SID units: 0 = socket 1, 1 = socket 2,
+// 2 = UltiSID 1, 3 = UltiSID 2.
+#define SID_UNITS 4
+#define MAX_REQUESTED_SIDS 16
+
+typedef struct {
+    uint8_t socketType[2];    // 0 = not available, 1 = 6581, 2 = 8580, 3 = either (smart chip)
+    uint8_t socketPairBit[2]; // address bit that selects the second SID of the chip in the socket, 0 = none
+    bool ultiSids;            // UltiSIDs may be used
+} t_sid_resources;
+
+typedef struct {
+    uint8_t splitMode;                // UltiSID range split mode, index in split_bits
+    bool used[SID_UNITS];
+    uint8_t base[SID_UNITS];
+    uint8_t mask[SID_UNITS];
+    uint8_t sidType[SID_UNITS];       // SID model an UltiSID is set to: 1 = 6581, 2 = 8580, 3 = keep the settings
+    int8_t unit[MAX_REQUESTED_SIDS];  // physical unit per requested SID, -1 = not mapped
+    int mapped;                       // number of requested SIDs that are mapped
+} t_sid_plan;
+
 class U64Config;
 extern U64Config *u64_configurator;
 
@@ -106,9 +127,12 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
 
     uint8_t GetSidType(int slot);
     void SetSidType(int slot, uint8_t sidType);
-    bool SetSidAddress(int slot, bool single, uint8_t actualType, uint8_t base);
-    bool MapSid(int index, int totalCount, uint16_t& mappedSids, uint8_t *mappedOnSlot, t_sid_definition *requested, bool any);
-    void SetMixerAutoSid(uint8_t *slots, int count);
+    void SetSecondSidType(int slot, uint8_t sidType);
+    void SetUltiSidType(int unit, uint8_t sidType);
+    bool HasSecondSid(int slot);
+    uint8_t getSocketPairBit(int slot);
+    int planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids);
+    void SetMixerAutoSid(const int8_t *unitOfSid, int count);
     static void unmapAllSids(void);
     static void reset_task(void *a);
     void run_reset_task();
@@ -173,7 +197,8 @@ public:
     static void late_init_palette(void *obj, void *param);
     void set_palette_filename(const char *filename);
 
-    bool SidAutoConfig(int count, t_sid_definition *requested);
+    bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids);
+    int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
     static void show_sid_addr(UserInterface *intf, ConfigItem *it);
 
     volatile uint8_t *access_socket_pre(int socket);

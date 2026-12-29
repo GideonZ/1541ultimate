@@ -31,6 +31,7 @@ class FileTypeSID : public FileType
 	bool has_embedded_song_lengths;        // v5: song lengths read from the end of the SID file
 	uint8_t embedded_song_lengths[0x200];  // in SSL format: minutes and seconds in BCD per song
 	bool full_metadata_valid;              // v5: full_metadata holds the untruncated name, author and released
+	bool force_ulti_sids;                  // use the UltiSIDs for this tune, chosen by the user
 	char full_metadata[3][0x61];           // v5: untruncated name, author and released, null-terminated
 
 	SubsysResultCode_e prepare(bool);
@@ -47,6 +48,7 @@ class FileTypeSID : public FileType
     void readSongLengths(void);
 	void configureMusEnv(int offsetLoadEnd);
     bool ConfigSIDs(void);
+    void checkSidConfig(void);
 public:
     FileTypeSID(BrowsableDirEntry *n);
 	FileTypeSID(const char *filename, const char *sslfile, bool mus);
