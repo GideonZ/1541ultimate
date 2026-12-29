@@ -1,5 +1,6 @@
 // This file defines the common functions used in the updaters
 #include "prog_flash.h"
+#include "check_update.h"
 #include <stdio.h>
 #include "itu.h"
 #include "host.h"
@@ -31,21 +32,6 @@ static UserInterface *user_interface;
 #define HTML_DIRECTORY "/flash/html"
 #endif
 
-int calc_checksum(uint8_t *buffer, uint8_t *buffer_end)
-{
-    int check = 0;
-    int b;
-    while(buffer != buffer_end) {
-        b = (int)*buffer;
-        if(check < 0)
-            check = check ^ 0x801618D5; // makes it positive! ;)
-        check <<= 1;
-        check += b;
-        buffer++;
-    }
-    return check;
-}
-
 const uint8_t orig_kernal[] = {
         0x85, 0x56, 0x20, 0x0f, 0xbc, 0xa5, 0x61, 0xc9, 0x88, 0x90, 0x03, 0x20, 0xd4, 0xba, 0x20, 0xcc
 };
@@ -74,6 +60,18 @@ static void turn_off()
 
     while(1)
         ;
+}
+
+// Stops when the update was damaged on its way here. To be called before anything is written.
+static void check_update(const t_update_part *parts, int count)
+{
+    console_print(screen, "Checking the update.. ");
+    const char *damaged = find_damaged_part(parts, count);
+    if (damaged) {
+        console_print(screen, "\033\022BAD!\n\nDamaged: %s\nNothing was written.\nCopy the update file again.\n", damaged);
+        turn_off();
+    }
+    console_print(screen, "\033\025OK!\n\033\037");
 }
 
 static void reset_config(Flash *fl)

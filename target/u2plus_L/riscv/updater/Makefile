@@ -124,3 +124,17 @@ include ../../../common/rules.mk
 
 update_binaries.o: u2p_ecp5_impl1.bit ../ultimate/result/ultimate.app
 
+u2p_ecp5_impl1.chk: u2p_ecp5_impl1.bit
+	@echo Calculating checksum of $(<F) binary to $(@F)..
+	@$(CHECKSUM) $< $(OUTPUT)/$(@F)
+
+ultimate.chk: ../ultimate/result/ultimate.app
+	@echo Calculating checksum of $(<F) binary to $(@F)..
+	@$(CHECKSUM) $< $(OUTPUT)/$(@F)
+
+UPDATE_CHK = $(CHK_BIN) ultimate.chk u2p_ecp5_impl1.chk
+
+$(OUTPUT)/checksums.h: $(UPDATE_CHK)
+	@cat $(addprefix $(OUTPUT)/,$(UPDATE_CHK)) >$@
+
+update.o: $(OUTPUT)/checksums.h
