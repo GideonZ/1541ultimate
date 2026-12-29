@@ -98,6 +98,9 @@ SCRATCH_ADDRESS = 0x0334
 # Longer than MAX_WRITEMEM_HEX_BYTES, so api.writemem takes the POST form. That
 # is what gives POST machine:writemem a happy case.
 POST_WRITE_LENGTH = 256
+# In the smallest REU, across a 64 KB bank, and more than space=c64 can take in one call
+REU_SCRATCH_ADDRESS = 0x8001
+REU_POST_LENGTH = 70001
 
 LIVENESS_TIMEOUT_SECONDS = 10.0
 # How long the menu may take to appear or go after the button is pressed. The
@@ -153,6 +156,7 @@ NEGATIVE_ONLY: dict[Key, str] = {
 # fallback gate. Only the routes that take path parameters need an entry.
 HANDLER_PATHS: dict[tuple[str, str, str], list[str]] = {
     ("GET", "files", "info"): ["/v1/files/{path}:info"],
+    ("GET", "files", "list"): ["/v1/files:list", "/v1/files/{path}:list"],
     ("PUT", "files", "create_d64"): ["/v1/files/{path}:create_d64"],
     ("PUT", "files", "create_d71"): ["/v1/files/{path}:create_d71"],
     ("PUT", "files", "create_d81"): ["/v1/files/{path}:create_d81"],
@@ -501,6 +505,25 @@ def _files_cases() -> list[Case]:
     case(("GET", "/v1/files/{path}:info"), "reports a missing path as absent",
          "negative", _files_info_missing)
 
+    def _files_list(ctx: Ctx) -> None:
+        names = {str(e["filename"]).lower() for e in ctx.api.files.list() or []}
+        if SCRATCH.strip("/").lower() not in names:
+            raise Failure(f"{SCRATCH} is not among the devices {sorted(names)}")
+    case(("GET", "/v1/files:list"), f"lists the devices, with {SCRATCH}", "happy",
+         _files_list)
+
+    def _files_list_path(ctx: Ctx) -> None:
+        if ctx.api.files.list(SCRATCH) is None:
+            raise Failure(f"{SCRATCH} can not be listed")
+    case(("GET", "/v1/files/{path}:list"), f"lists {SCRATCH}", "happy",
+         _files_list_path)
+
+    def _files_list_missing(ctx: Ctx) -> None:
+        if ctx.api.files.list(MISSING) is not None:
+            raise Failure(f"{MISSING} was listed")
+    case(("GET", "/v1/files/{path}:list"), "reports a missing path as absent",
+         "negative", _files_list_missing)
+
     for kind, extra in (("d64", {"tracks": 35}), ("d71", {}), ("d81", {}),
                         ("dnp", {"tracks": 1})):
         def _create(ctx: Ctx, kind=kind, extra=extra) -> None:
@@ -625,6 +648,27 @@ def _machine_writes_cases() -> list[Case]:
             ctx.api.machine.writemem(SCRATCH_ADDRESS, before)
     case(("POST", "/v1/machine:writemem"), "the uploaded block reads back",
          "happy", _writemem_post, exclusive=True)
+
+    def _writemem_reu(ctx: Ctx, length: int) -> None:
+        before = ctx.api.machine.readmem(REU_SCRATCH_ADDRESS, length, space="reu")
+        probe = bytes((b ^ 0x96) for b in before)
+        ctx.api.machine.writemem(REU_SCRATCH_ADDRESS, probe, space="reu")
+        try:
+            after = ctx.api.machine.readmem(REU_SCRATCH_ADDRESS, length, space="reu")
+            if after != probe:
+                raise Failure("the REU does not read back what was written")
+        finally:
+            ctx.api.machine.writemem(REU_SCRATCH_ADDRESS, before, space="reu")
+    case(("PUT", "/v1/machine:writemem"), "space=reu reads back", "happy",
+         lambda ctx: _writemem_reu(ctx, 16), exclusive=True)
+    case(("POST", "/v1/machine:writemem"), "space=reu reads back", "happy",
+         lambda ctx: _writemem_reu(ctx, REU_POST_LENGTH), exclusive=True)
+
+    def _writemem_reu_bad(ctx: Ctx) -> None:
+        ctx.refuse_status("PUT", "/v1/machine:writemem",
+                          params={"address": "1000000", "data": "00", "space": "reu"})
+    case(("PUT", "/v1/machine:writemem"), "refuses an address above the largest REU",
+         "negative", _writemem_reu_bad)
 
     def _writemem_bad(ctx: Ctx) -> None:
         ctx.refuse_status("PUT", "/v1/machine:writemem",

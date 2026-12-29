@@ -133,6 +133,44 @@ public:
         delete hdr; // no longer needed
     }
 
+    // Sends memory as it is, without a copy of it first, so it can be as large as the REU
+    struct MemoryBody
+    {
+        const uint8_t *data;
+        int remaining;
+    };
+
+    static int stream_memory(void *context, uint8_t *buf, int len)
+    {
+        MemoryBody *body = (MemoryBody *)context;
+        if (len > body->remaining) {
+            len = body->remaining;
+        }
+        if (len <= 0) { // all sent, or connection gone
+            delete body;
+            return 0;
+        }
+        memcpy(buf, body->data, len);
+        body->data += len;
+        body->remaining -= len;
+        return len;
+    }
+
+    void memory_response(const uint8_t *data, int length)
+    {
+        MemoryBody *body = new MemoryBody;
+        body->data = data;
+        body->remaining = length;
+        resp->BodyContext = body;
+        resp->BodyCB = &stream_memory;
+
+        StreamTextLog *hdr = new StreamTextLog(HTTP_BUFFER_SIZE, (char *)resp->_buf);
+        hdr->format("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n");
+        hdr->format("Content-Disposition: attachment\r\nContent-Length: %d\r\n\r\n", length);
+        resp->_index = hdr->getLength();
+        delete hdr; // no longer needed
+    }
+
     void html_response(int code, const char *title, const char *fmt, ...)
     {
         // Framed the same way as json_response: the document alone goes in the

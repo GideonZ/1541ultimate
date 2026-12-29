@@ -490,6 +490,29 @@ SCHEMAS = {
             },
         ]
     },
+    "FileListResponse": {
+        "allOf": [
+            {"$ref": "#/components/schemas/ErrorResponse"},
+            {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path as the request spelled it."},
+                    "files": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "filename": {"type": "string", "description": "Long file name as stored."},
+                                "size": {"type": "integer", "description": "Size in bytes."},
+                                "extension": {"type": "string", "description": "Extension, upper case, without a dot."},
+                                "directory": {"type": "boolean", "description": "Whether it is a directory."},
+                            },
+                        },
+                    },
+                },
+            },
+        ]
+    },
     "DiskImageResponse": {
         "allOf": [
             {"$ref": "#/components/schemas/ErrorResponse"},

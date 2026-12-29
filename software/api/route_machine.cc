@@ -1,5 +1,6 @@
 #include "routes.h"
 #include "attachment_writer.h"
+#include "attachment_reu.h"
 #include "pattern.h"
 #include "subsys.h"
 #include "c64.h"
@@ -47,6 +48,63 @@ static bool parse_hex(const char *text, int limit, int &value)
     }
     value = parsed;
     return true;
+}
+
+// The memory that an address is in: the C64's, or that of the REU as configured.
+// Returns false, with the error in the response, when the parameters are wrong.
+typedef struct {
+    bool reu;
+    int address;
+    int room; // from the address up to the end of the memory
+} MemorySpace_t;
+
+static const char *parse_space(ArgsURI &args, MemorySpace_t &space)
+{
+    const char *name = args.get_or("space", "c64");
+    space.reu = (strcmp(name, "reu") == 0);
+    space.room = 0;
+    if (!space.reu && (strcmp(name, "c64") != 0)) {
+        return "Invalid space";
+    }
+    int size = space.reu ? (int)C64::getMachine()->get_reu_size() : 65536;
+    if (!parse_hex(args["address"], size - 1, space.address)) {
+        return "Invalid address";
+    }
+    space.room = size - space.address;
+    return NULL;
+}
+
+static bool get_space(ArgsURI &args, ResponseWrapper *resp, MemorySpace_t &space)
+{
+    const char *error = parse_space(args, space);
+    if (error) {
+        resp->error(error);
+        resp->json_response(HTTP_BAD_REQUEST);
+        return false;
+    }
+    return true;
+}
+
+static void add_written_range(ResponseWrapper *resp, const MemorySpace_t &space, int length)
+{
+    char msgbuf[20];
+    sprintf(msgbuf, space.reu ? "%06x-%06x" : "%04x-%04x", space.address, space.address + length - 1);
+    resp->json->add("address", msgbuf);
+}
+
+// The REU has room for more than a temporary file can hold, so its data is written as it comes in
+static void *attachment_memory(HTTPReqMessage *req, HTTPRespMessage *resp, const ApiCall_t *func, ArgsURI *args)
+{
+    MemorySpace_t space;
+    const char *error = parse_space(*args, space);
+    if (!space.reu) {
+        return attachment_writer(req, resp, func, args);
+    }
+    REUWriter *writer = attachment_reu(req, resp, func, args);
+    if (writer) {
+        writer->set_range(error ? 0 : space.address, space.room);
+    }
+    return writer;
 }
 
 API_DOC(PUT, machine, menu_button,
@@ -222,27 +280,31 @@ API_DOC(PUT, machine, writemem,
     CAUTION("destructive,idempotent", "Overwrites whatever the running program had at those addresses. Writing the same bytes again changes nothing further.")
     DESCRIPTION("Performs a DMA write on the cartridge bus. `data` carries the bytes as "
                 "hexadecimal, two characters per byte, and at most 128 bytes fit here; use the "
-                "POST form for more. The write may not pass $FFFF.\n"
+                "POST form for more. The write may not pass the end of the memory.\n"
                 "\n"
                 "The write is decoded through the bank configuration that is in force at the "
                 "time, the same way a write by the CPU would be, so a write to $D020 reaches the "
-                "VIC register while I/O is mapped in.")
+                "VIC register while I/O is mapped in.\n"
+                "\n"
+                "With space=reu the bytes go to the memory of the REU instead. Its size is the one in "
+                "the settings, and it doesn't have to be enabled.")
     PATH("/v1/machine:writemem", "writeMemory", "")
-    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "D020")
+    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF, or up to FFFFFF in the REU.", "", "D020")
     PARAM("data", "string", "Bytes to write, hexadecimal, two characters each, 1 to 128 bytes.", "", "0006")
+    PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
     RESPONSE("200", "application/json", "MemoryWriteResponse", "The range that was written.", "")
     RESPONSE_EXAMPLE("200", "Border and background", "{\n  \"address\" : \"d020-d021\",\n  \"errors\" : []\n}", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Maximum length of 128 bytes exceeded. Consider using POST method with attachment.", "")
     RESPONSE_ERROR("400", "Use this API call to write at least one byte!", "")
     RESPONSE_ERROR("400", "Memory write exceeds location $FFFF", "")
+    RESPONSE_ERROR("400", "Memory write exceeds the size of the REU", "")
+    RESPONSE_ERROR("400", "Invalid space", "")
 )
-API_CALL(PUT, machine, writemem, NULL, ARRAY( { {"address", P_REQUIRED}, {"data", P_REQUIRED} }))
+API_CALL(PUT, machine, writemem, NULL, ARRAY( { {"address", P_REQUIRED}, {"data", P_REQUIRED}, {"space", P_OPTIONAL} }))
 {
-    int address;
-    if (!parse_hex(args["address"], 0xFFFF, address)) {
-        resp->error("Invalid address");
-        resp->json_response(HTTP_BAD_REQUEST);
+    MemorySpace_t space;
+    if (!get_space(args, resp, space)) {
         return;
     }
 
@@ -258,8 +320,8 @@ API_CALL(PUT, machine, writemem, NULL, ARRAY( { {"address", P_REQUIRED}, {"data"
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
-    if (address + datalen > 65536) {
-        resp->error("Memory write exceeds location $FFFF");
+    if (datalen > space.room) {
+        resp->error(space.reu ? "Memory write exceeds the size of the REU" : "Memory write exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
@@ -281,11 +343,14 @@ API_CALL(PUT, machine, writemem, NULL, ARRAY( { {"address", P_REQUIRED}, {"data"
         data += 2;
     }
 
-    char msgbuf[16];
-    sprintf(msgbuf, "%04x-%04x", address, address + datalen - 1);
-    resp->json->add("address", msgbuf);
+    add_written_range(resp, space, datalen);
+    if (space.reu) {
+        memcpy((uint8_t *)REU_MEMORY_BASE + space.address, buf, datalen);
+        resp->json_response(HTTP_OK);
+        return;
+    }
 
-    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, C64_DMA_RAW_WRITE, address, buf, datalen);
+    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, C64_DMA_RAW_WRITE, space.address, buf, datalen);
     SubsysResultCode_t retval = cmd->execute();
     resp->error(SubsysCommand::error_string(retval.status));
     resp->json_response(SubsysCommand::http_response_map(retval.status));
@@ -297,23 +362,41 @@ API_DOC(POST, machine, writemem,
     CAUTION("destructive,idempotent", "Overwrites whatever the running program had at those addresses. Writing the same bytes again changes nothing further.")
     DESCRIPTION("The same DMA write as the PUT form, with the bytes in the request body instead "
                 "of the URL, which raises the limit from 128 bytes to 65536. The body may be sent "
-                "raw or as a multipart file part. The write may not pass $FFFF.")
+                "raw or as a multipart file part. The write may not pass the end of the memory.\n"
+                "\n"
+                "With space=reu the bytes go to the memory of the REU instead, up to its size in the "
+                "settings. They are written while they come in: when they don't fit, the call "
+                "answers 400, but the part that fits has been written.")
     PATH("/v1/machine:writemem", "uploadMemory", "")
-    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "0801")
+    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF, or up to FFFFFF in the REU.", "", "0801")
+    PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
     BODY("application/octet-stream", "", "The bytes to write.")
     BODY("multipart/form-data", "FileUpload", "The bytes to write, as a file part.")
     RESPONSE("200", "application/json", "MemoryWriteResponse", "The range that was written.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Memory write exceeds location $FFFF", "")
+    RESPONSE_ERROR("400", "Memory write exceeds the size of the REU", "")
+    RESPONSE_ERROR("400", "Invalid space", "")
     RESPONSE_ERROR("404", "Could not read data from attachment", "")
     RESPONSE_ERROR("500", "Out of memory", "")
 )
-API_CALL(POST, machine, writemem, &attachment_writer, ARRAY( { {"address", P_REQUIRED} }))
+API_CALL(POST, machine, writemem, &attachment_memory, ARRAY( { {"address", P_REQUIRED}, {"space", P_OPTIONAL} }))
 {
-    int address;
-    if (!parse_hex(args["address"], 0xFFFF, address)) {
-        resp->error("Invalid address");
-        resp->json_response(HTTP_BAD_REQUEST);
+    MemorySpace_t space;
+    if (!get_space(args, resp, space)) {
+        return;
+    }
+
+    if (space.reu) { // already written
+        int written = (int)((REUWriter *)body)->get_size();
+        if ((written < 1) || (written > space.room)) {
+            resp->error(written ? "Memory write exceeds the size of the REU"
+                                : "Use this API call to write at least one byte!");
+            resp->json_response(HTTP_BAD_REQUEST);
+            return;
+        }
+        add_written_range(resp, space, written);
+        resp->json_response(HTTP_OK);
         return;
     }
 
@@ -336,18 +419,16 @@ API_CALL(POST, machine, writemem, &attachment_writer, ARRAY( { {"address", P_REQ
         return;
     }
 
-    if (address + datalen > 65536) {
+    if ((int)datalen > space.room) {
         resp->error("Memory write exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         free(buffer);
         return;
     }
 
-    char msgbuf[16];
-    sprintf(msgbuf, "%04x-%04x", address, address + datalen - 1);
-    resp->json->add("address", msgbuf);
+    add_written_range(resp, space, datalen);
 
-    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, C64_DMA_RAW_WRITE, address, buffer, datalen);
+    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, C64_DMA_RAW_WRITE, space.address, buffer, datalen);
     SubsysResultCode_t retval = cmd->execute();
     free(buffer);
     resp->error(SubsysCommand::error_string(retval.status));
@@ -358,7 +439,7 @@ API_DOC(GET, machine, readmem,
     TAG("Machine")
     SUMMARY("Read C64 memory")
     DESCRIPTION("Performs a DMA read on the cartridge bus and returns the bytes as a binary "
-                "attachment. The read may not pass $FFFF.\n"
+                "attachment. The read may not pass the end of the memory.\n"
                 "\n"
                 "What comes back for an address that a ROM or an I/O register also occupies "
                 "depends on the bank configuration at the moment of the read, so a read at $E000 "
@@ -371,37 +452,42 @@ API_DOC(GET, machine, readmem,
                 "\n"
                 "mode=stop stops the processor for one copy, which is much faster for large reads on those "
                 "machines but can break an IEC transfer or a print job in progress. The other products "
-                "stop the processor in either mode.")
+                "stop the processor in either mode.\n"
+                "\n"
+                "space=reu reads the memory of the REU instead, up to its size in the settings; it doesn't "
+                "have to be enabled. The C64 is not stopped and mode has no effect, so pause the machine "
+                "first if a running program may write to the REU.")
     PATH("/v1/machine:readmem", "readMemory", "")
-    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "D020")
-    PARAM("length", "integer(1..65536)", "Number of bytes to read.", "256", "2")
+    PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF, or up to FFFFFF in the REU.", "", "D020")
+    PARAM("length", "integer(1..16777216)", "Number of bytes to read, at most 65536 from the C64.", "256", "2")
     PARAM("mode", "string", "live reads while the processor runs, where the product can; stop stops it "
           "for the copy.", "live", "stop")
+    PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
     RESPONSE("200", "application/octet-stream", "", "The bytes read.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Invalid length", "")
     RESPONSE_ERROR("400", "Invalid mode", "")
     RESPONSE_ERROR("400", "Memory read exceeds location $FFFF", "")
+    RESPONSE_ERROR("400", "Memory read exceeds the size of the REU", "")
+    RESPONSE_ERROR("400", "Invalid space", "")
     RESPONSE_ERROR("500", "Out of memory", "")
 )
-API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length", P_OPTIONAL}, {"mode", P_OPTIONAL} }))
+API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length", P_OPTIONAL}, {"mode", P_OPTIONAL}, {"space", P_OPTIONAL} }))
 {
-    int address;
-    if (!parse_hex(args["address"], 0xFFFF, address)) {
-        resp->error("Invalid address");
-        resp->json_response(HTTP_BAD_REQUEST);
+    MemorySpace_t space;
+    if (!get_space(args, resp, space)) {
         return;
     }
 
     int datalen = args.get_int("length", 256);
-    if ((datalen < 1) || (datalen > 65536)) {
+    if ((datalen < 1) || (datalen > (space.reu ? REU_MAX_SIZE : 65536))) {
         resp->error("Invalid length");
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
 
-    if (address + datalen > 65536) {
-        resp->error("Memory read exceeds location $FFFF");
+    if (datalen > space.room) {
+        resp->error(space.reu ? "Memory read exceeds the size of the REU" : "Memory read exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
@@ -416,6 +502,11 @@ API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length
         return;
     }
 
+    if (space.reu) {
+        resp->memory_response((const uint8_t *)REU_MEMORY_BASE + space.address, datalen);
+        return;
+    }
+
     // Use malloc (not new): operator new panics and spins forever on OOM, so a
     // new[] result can never be NULL. malloc returns NULL, so this caller-sized
     // request can fail cleanly with HTTP 500 instead of hanging the device.
@@ -426,7 +517,7 @@ API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length
         return;
     }
 
-    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, command, address, buffer, datalen);
+    SubsysCommand *cmd = new SubsysCommand(NULL, SUBSYSID_C64, command, space.address, buffer, datalen);
     SubsysResultCode_t retval = cmd->execute();
     if (retval.status == SSRET_OK) {
         // output result in JSON format
