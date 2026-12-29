@@ -136,9 +136,10 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     void SetSecondSidType(int slot, uint8_t sidType);
     void SetUltiSidType(int unit, uint8_t sidType);
     bool HasSecondSid(int slot);
+    bool CanPlayFmOpl(int slot);
     uint8_t getSocketPairBit(int slot);
     int planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids);
-    void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested);
+    void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets);
     static void unmapAllSids(void);
     static void reset_task(void *a);
     void run_reset_task();
@@ -203,7 +204,7 @@ public:
     static void late_init_palette(void *obj, void *param);
     void set_palette_filename(const char *filename);
 
-    bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids);
+    bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
     int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
     void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]);
     static void show_sid_addr(UserInterface *intf, ConfigItem *it);

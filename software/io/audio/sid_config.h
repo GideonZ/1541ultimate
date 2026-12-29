@@ -22,7 +22,8 @@ typedef struct _t_sid_definition
 } t_sid_definition;
 
 // forceUltiSids: use the UltiSIDs for this tune, even when "Allow Autoconfig uses UltiSid" is No
-bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids);
+// fmOpl: the tune also plays on an FM OPL chip at $DF00-$DFFF (SID file format V5 flags bit 11)
+bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
 
 // returns the number of requested SIDs that SidAutoConfig can map, without configuring anything.
 // withUltiSids returns the number it can map with forceUltiSids.

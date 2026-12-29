@@ -2026,6 +2026,25 @@ bool U64Config :: HasSecondSid(int slot)
     }
 }
 
+// a chip in the socket that can emulate the FM OPL chip at $DF00-$DFFF (SFX Sound Expander),
+// so the FM sound of a tune comes out of the socket. An FM-YAM cartridge has its own audio
+// output and doesn't pass through the mixer.
+bool U64Config :: CanPlayFmOpl(int slot)
+{
+    if ((slot > 1) || !GetSidType(slot)) {
+        return false; // no socket, or the socket is disabled or empty
+    }
+    int type = sockets.cfg->get_value((slot == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
+    switch (type) {
+    case SID_TYPE_SIDKICK:      // SIDKick (Teensy)
+    case SID_TYPE_SIDKICK_PICO:
+    case SID_TYPE_ARM2SID:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // sets the filter curve and combined waveforms of an UltiSID to the SID model, directly in the
 // hardware. The UltiSID settings are restored at the next reset that isn't skipped.
 void U64Config :: SetUltiSidType(int unit, uint8_t sidType)
@@ -2493,7 +2512,9 @@ int U64Config :: planSids(int count, t_sid_definition *requested, t_sid_plan *pl
     return mapped;
 }
 
-void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested)
+// fmSockets: bit s set when socket s plays the FM OPL sound of the tune; its channel is
+// opened at the center, also when it plays no SID of the tune
+void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets)
 {
     static const uint8_t channelMap[4] = { 4, 6, 0, 2 };
 
@@ -2560,6 +2581,21 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_si
         mixer[0 + channelMap[mixerSlot]] = (pan_ctrl[10-pan] * volume) >> 8;
         mixer[1 + channelMap[mixerSlot]] = (pan_ctrl[pan] * volume) >> 8;
     }
+
+    // a socket that only plays the FM OPL sound: the SID units keep their panning
+    for (int s = 0; s < 2; s++) {
+        if (!(fmSockets & (1 << s)) || unitSids[s]) {
+            continue; // not playing FM, or already opened as a SID unit
+        }
+        uint8_t volume = selectedVolumes[s];
+        if (!volume && master && !selectedSettings[s]) {
+            volume = 0x80;
+        }
+        int pan = PAN_V5_CENTER;
+        printf("Socket %d plays the FM OPL sound on mixer channel %d with volume setting %02x. Setting pan to %s.\n", s + 1, s, volume, pannings[pan]);
+        mixer[0 + channelMap[s]] = (pan_ctrl[10-pan] * volume) >> 8;
+        mixer[1 + channelMap[s]] = (pan_ctrl[pan] * volume) >> 8;
+    }
 }
 
 void U64Config :: unmapAllSids(void)
@@ -2574,7 +2610,7 @@ void U64Config :: unmapAllSids(void)
     C64_EMUSID2_MASK = C64_EMUSID2_MASK_BAK = UNMAPPED_MASK;
 }
 
-bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids)
+bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl)
 {
     // the first reset of the machine should not re-initialize the settings from the config
     skipReset = true;
@@ -2683,7 +2719,21 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
             C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
 
-    SetMixerAutoSid(plan.unit, count, requested);
+    // the FM OPL sound of the tune comes out of the sockets with a chip that emulates it
+    uint8_t fmSockets = 0;
+    if (fmOpl) {
+        for (int s = 0; s < 2; s++) {
+            if (CanPlayFmOpl(s)) {
+                fmSockets |= (1 << s);
+                printf("The FM OPL sound of the tune is played by %s.\n", unitNames[s]);
+            }
+        }
+        if (!fmSockets) {
+            printf("The tune uses the FM OPL chip, but no socket has a chip that emulates it.\n");
+        }
+    }
+
+    SetMixerAutoSid(plan.unit, count, requested, fmSockets);
     return (mapped == count);
 }
 
@@ -2787,9 +2837,9 @@ void U64Config :: SidChipNames(int count, const t_sid_definition *requested, cha
 }
 
 // these functions override the weak functions in FiletypeSID.. ;-)
-bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids)
+bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl)
 {
-    return u64_configurator->SidAutoConfig(count, requested, forceUltiSids);
+    return u64_configurator->SidAutoConfig(count, requested, forceUltiSids, fmOpl);
 }
 
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids)

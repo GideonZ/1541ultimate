@@ -393,9 +393,9 @@ InitFunction sidCart_initializer("SID Cart", initSidCart, NULL, NULL);
 
 // on U64, this function will fall through in the audio configurator. On other platforms, the function below (empty)
 // will be called.
-bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids) __attribute__((weak));
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bool fmOpl) __attribute__((weak));
 
-bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids) { return true; }
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bool fmOpl) { return true; }
 
 int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids) __attribute__((weak));
 
@@ -494,6 +494,10 @@ bool FileTypeSID ::ConfigSIDs(void)
         requests[0].panning = SID_PAN_NONE;
     }
 
+    // read before the flags are rewritten for the player below
+    uint16_t flags = (uint16_t(sid_header[0x76]) << 8) | sid_header[0x77];
+    bool fmOpl = (header_version == 5) && (flags & FLAGS_FM_OPL);
+
     // header for the player: invalid v3/v4 addresses, the v2 song length hack and the
     // v5 multi-SID configuration and panning bits are replaced by the v3/v4 layout
     sid_header[0x7A] = (count > 1) ? requests[1].baseAddress : 0;
@@ -504,7 +508,7 @@ bool FileTypeSID ::ConfigSIDs(void)
     }
 
     setRequestedSidTypes(requests, count);
-    bool configured = SidAutoConfig(count, requests, force_ulti_sids);
+    bool configured = SidAutoConfig(count, requests, force_ulti_sids, fmOpl);
 
     // the cartridge is already running, it reads the information after the handshake
     writeSidChipInfo(C64 ::get_cartridge_rom_addr() + SID_INFO_OFFSET, count, requests);
