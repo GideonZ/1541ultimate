@@ -9,12 +9,11 @@ a force outside of a reset left every cartridge switched off, for a freezer to
 switch on. A GeoRAM has no freezer: after a DMA load it was gone until the next
 reset, and the program that was to use it found none (#400).
 
-`georam_dma_load.asm` waits half a second, writes a byte to each of two pages
-of the GeoRAM and reads both back. The wait is there because the firmware puts
-the GeoRAM back only once it has seen the loader switch itself off, and the
-program is running by then: on an Ultimate II+L a program that asks at once, or
-40 ms after its start, still finds none, and one that asks after 170 ms does.
-That gap is not what this suite is about.
+`georam_dma_load.asm` writes a byte to each of two pages of the GeoRAM and reads
+both back, first thing. The firmware puts the GeoRAM back only once it has seen
+the loader switch itself off. The loader's runner therefore holds the program
+back until the firmware says the cartridge is in place; without that, a program
+that asked in its first 40 ms found none on an Ultimate II+L.
 
   control   with the GeoRAM configured and the machine rebooted, the program is
             put into memory without the loader and started with RUN: it reads
@@ -22,7 +21,8 @@ That gap is not what this suite is about.
   the load  the device loads and starts the same program: it reads both bytes
             back as well. Master reads neither.
 
-The behaviour is the cartridge logic's in the FPGA. Sets "RAM Expansion Unit"
+The behaviour is the cartridge logic's in the FPGA and the loader's in the
+firmware. Sets "RAM Expansion Unit"
 and "REU Size" for the run and puts both back, and reboots the machine twice.
 """
 
