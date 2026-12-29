@@ -891,7 +891,7 @@ void U64Config :: U64SidAddressing :: effectuate_settings()
 
     printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s) SlotSplit: %02X.  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %02X\n",
             C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
-            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK], C64_STEREO_ADDRSEL,
+            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK], C64_STEREO_ADDRSEL_BAK,
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
             C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, C64_EMUSID_SPLIT_BAK );
 }
@@ -2047,35 +2047,18 @@ bool U64Config :: HasSecondSid(int slot)
     }
 }
 
-// a chip in the socket that can emulate the FM OPL chip at $DF00-$DFFF (SFX Sound Expander),
-// so the FM sound of a tune comes out of the socket. An FM-YAM cartridge has its own audio
-// output and doesn't pass through the mixer.
-bool U64Config :: CanPlayFmOpl(int slot)
-{
-    if ((slot > 1) || !GetSidType(slot)) {
-        return false; // no socket, or the socket is disabled or empty
-    }
-    int type = sockets.cfg->get_value((slot == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
-    switch (type) {
-    case SID_TYPE_SIDKICK:      // SIDKick (Teensy)
-    case SID_TYPE_SIDKICK_PICO:
-    case SID_TYPE_ARM2SID:
-        return true;
-    default:
-        return false;
-    }
-}
-
-// An enabled socket whose configured address covers the registers of the FM OPL chip, $DF40
-// (address) and $DF50 (data) as on the SFX Sound Expander, has an FM chip, e.g. a SIDKick
-// Pico on an adapter board. Its chip is not detected as a SID, so it is found by its
-// address. Returns the configured address and mask of the socket.
-bool U64Config :: GetFmSocketAddress(int slot, uint8_t *fmBase, uint8_t *fmMask)
+// A socket whose configured address covers the registers of the FM OPL chip, $DF40 (address)
+// and $DF50 (data) as on the SFX Sound Expander, plays the FM sound, e.g. a SIDKick Pico on an
+// adapter board that brings its FM sound to the socket. Its chip is not detected as a SID, so
+// it is found by its address. The socket doesn't have to be enabled: the chip can get the FM
+// addresses through its own cable ($DF00 I/O). An FM-YAM cartridge has its own audio output
+// and doesn't pass through the mixer.
+bool U64Config :: IsFmSocket(int slot)
 {
     static const uint8_t FM_OPL_ADDRESS = 0xF4; // $DF40, in the $Dxx0 notation of the SID base
     static const uint8_t FM_OPL_DATA    = 0xF5; // $DF50
 
-    if ((slot > 1) || !sockets.cfg->get_value((slot == 0) ? CFG_SOCKET1_ENABLE : CFG_SOCKET2_ENABLE)) {
+    if (slot > 1) {
         return false;
     }
     uint8_t base[4];
@@ -2084,12 +2067,7 @@ bool U64Config :: GetFmSocketAddress(int slot, uint8_t *fmBase, uint8_t *fmMask)
     get_sid_addresses(sidaddressing.cfg, base, mask, split);
     fix_splits(base, mask, split);
     uint8_t b = base[slot] & mask[slot];
-    if (((FM_OPL_ADDRESS & mask[slot]) != b) || ((FM_OPL_DATA & mask[slot]) != b)) {
-        return false; // e.g. $D400, or unmapped (01, which never matches)
-    }
-    *fmBase = base[slot];
-    *fmMask = mask[slot];
-    return true;
+    return ((FM_OPL_ADDRESS & mask[slot]) == b) && ((FM_OPL_DATA & mask[slot]) == b); // never for unmapped (01)
 }
 
 // sets the filter curve and combined waveforms of an UltiSID to the SID model, directly in the
@@ -2787,42 +2765,25 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
     // both UltiSIDs share the range split, which splits each of them into up to 4 SIDs
     C64_EMUSID_SPLIT = C64_EMUSID_SPLIT_BAK = plan.splitMode;
 
-    // The FM OPL sound of the tune comes out of a socket that is configured on the FM OPL
-    // chip at $DF40, or out of a socket with a chip that emulates the FM OPL chip.
-    uint8_t fmSockets = 0;
-    if (fmOpl) {
-        for (int s = 0; s < 2; s++) {
-            uint8_t fmBase, fmMask;
-            if (GetFmSocketAddress(s, &fmBase, &fmMask)) {
-                fmSockets |= (1 << s);
-                if (plan.used[s]) {
-                    printf("%s is configured on the FM OPL chip at $DF40, but plays a SID of the tune.\n", unitNames[s]);
-                    continue;
-                }
-                // no SID of the tune is in the FM OPL range, so its address stays as configured
-                if (s == 0) {
-                    C64_SID1_BASE = C64_SID1_BASE_BAK = fmBase;
-                    C64_SID1_MASK = C64_SID1_MASK_BAK = fmMask;
-                } else {
-                    C64_SID2_BASE = C64_SID2_BASE_BAK = fmBase;
-                    C64_SID2_MASK = C64_SID2_MASK_BAK = fmMask;
-                }
-                printf("%s is configured on the FM OPL chip at $DF40, it plays the FM OPL sound of the tune.\n", unitNames[s]);
-            } else if (CanPlayFmOpl(s)) {
-                fmSockets |= (1 << s);
-                printf("The FM OPL sound of the tune is played by %s.\n", unitNames[s]);
-            }
-        }
-        if (!fmSockets) {
-            printf("The tune uses the FM OPL chip, but no socket plays it.\n");
-        }
-    }
-
     printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s)  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %s\n",
             C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
             C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK],
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
             C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
+
+    // the FM OPL sound of the tune comes out of the socket that is configured on the FM OPL chip
+    uint8_t fmSockets = 0;
+    if (fmOpl) {
+        for (int s = 0; s < 2; s++) {
+            if (IsFmSocket(s)) {
+                fmSockets |= (1 << s);
+                printf("%s is configured on the FM OPL chip at $DF40, it plays the FM OPL sound of the tune.\n", unitNames[s]);
+            }
+        }
+        if (!fmSockets) {
+            printf("The tune uses the FM OPL chip, but no socket is configured on it at $DF40.\n");
+        }
+    }
 
     SetMixerAutoSid(plan.unit, count, requested, fmSockets);
     return (mapped == count);

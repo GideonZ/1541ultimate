@@ -145,8 +145,7 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     void SetSecondSidType(int slot, uint8_t sidType);
     void SetUltiSidType(int unit, uint8_t sidType);
     bool HasSecondSid(int slot);
-    bool CanPlayFmOpl(int slot);
-    bool GetFmSocketAddress(int slot, uint8_t *fmBase, uint8_t *fmMask);
+    bool IsFmSocket(int slot);
     uint8_t getSocketPairBit(int slot);
     int planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids);
     void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets);
