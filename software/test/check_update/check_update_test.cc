@@ -25,11 +25,13 @@ static Bytes load(const char *name)
 
 static const char *check(Bytes &a, Bytes &b)
 {
+    static uint8_t top[25] = { 0x80 }; // one shift for each byte after the first
     const t_update_part parts[] = {
         { "one", a.data(), a.data() + a.size(), CHK_1541_bin },
         { "two", b.data(), b.data() + b.size(), CHK_snds1541_bin },
+        { "top bit", top, top + 25, 0x80000000 }, // has to compile, too
     };
-    return find_damaged_part(parts, 2);
+    return find_damaged_part(parts, 3);
 }
 
 int main(int argc, char **argv)

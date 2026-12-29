@@ -23,7 +23,7 @@ typedef struct {
     const char *name;
     const void *start;
     const void *end;
-    int checksum;
+    uint32_t checksum; // unsigned: the values in checksums.h may have the top bit set
 } t_update_part;
 
 // Returns the name of the first part that differs from what was built, or NULL when all is well.
@@ -31,7 +31,7 @@ typedef struct {
 static const char *find_damaged_part(const t_update_part *parts, int count)
 {
     for (int i = 0; i < count; i++) {
-        if (calc_checksum((uint8_t *)parts[i].start, (uint8_t *)parts[i].end) != parts[i].checksum) {
+        if ((uint32_t)calc_checksum((uint8_t *)parts[i].start, (uint8_t *)parts[i].end) != parts[i].checksum) {
             return parts[i].name;
         }
     }
