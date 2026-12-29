@@ -223,6 +223,12 @@ void Ide64 :: write_present(void)
     regs->present = present_mask | IDE64_PRESENT_IRQ;
 }
 
+// Until the interrupt handler calls, or somebody who wants the drive
+void Ide64 :: wait_event(TickType_t timeout)
+{
+    ulTaskNotifyTake(pdTRUE, irq_line_stuck ? 1 : timeout);
+}
+
 void Ide64 :: task(void *a)
 {
     ((Ide64 *)a)->run();
@@ -247,7 +253,7 @@ void Ide64 :: run(void)
         }
 
         write_present();
-        ulTaskNotifyTake(pdTRUE, irq_line_stuck ? 1 : configTICK_RATE_HZ / 2);
+        wait_event(configTICK_RATE_HZ / 2);
 
         uint8_t ev = regs->events;
 
@@ -309,7 +315,7 @@ bool Ide64 :: wait_buffer(void)
         }
         handle_rtc_events(ev); // otherwise they would keep the IRQ asserted
         write_present();
-        ulTaskNotifyTake(pdTRUE, 1000);
+        wait_event(1000);
     }
 }
 

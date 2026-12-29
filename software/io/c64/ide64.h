@@ -165,6 +165,7 @@ class Ide64 : public ConfigurableObject
     void cmd_init_params(void);
     void cmd_set_features(void);
     void write_present(void);
+    void wait_event(TickType_t timeout);
     void copy_to_fpga(const uint8_t *src);
     void copy_from_fpga(uint8_t *dest);
 public:
