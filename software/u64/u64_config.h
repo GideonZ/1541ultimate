@@ -138,7 +138,7 @@ class U64Config : public ConfigurableObject, ObjectWithMenu, SubSystem
     bool HasSecondSid(int slot);
     uint8_t getSocketPairBit(int slot);
     int planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids);
-    void SetMixerAutoSid(const int8_t *unitOfSid, int count);
+    void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested);
     static void unmapAllSids(void);
     static void reset_task(void *a);
     void run_reset_task();

@@ -300,6 +300,11 @@ static const char *volumes[] = { "OFF", "-42 dB", "-36 dB", "-30 dB", "-27 dB", 
 static const char *pannings[] = { "Left 5", "Left 4", "Left 3", "Left 2", "Left 1", "Center",
                                   "Right 1", "Right 2", "Right 3", "Right 4", "Right 5" }; // 11 settings
 
+// the pan settings (index in pannings) of the SID panning of a SID file format V5 tune
+static const int PAN_V5_LEFT = 3;   // Left 2
+static const int PAN_V5_CENTER = 5; // Center
+static const int PAN_V5_RIGHT = 7;  // Right 2
+
 static const uint8_t volume_ctrl[] = {
     0x00, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10, 0x12, 0x14, 0x17, 0x1a, 0x1d, 0x20, 0x24, 0x28, 0x2d,
     0x33, 0x39, 0x40, 0x48, 0x51, 0x5b, 0x66, 0x72, 0x80, 0x90, 0xa1, 0xb5, 0xcb, 0xe4, 0xff
@@ -2139,7 +2144,47 @@ static int getSocketOptions(int count, const t_sid_definition *req, uint8_t sock
     return n;
 }
 
-#define SID_SCORES 7
+#define SID_SCORES 8
+#define SID_SCORE_PANNING 5 // only determined when needed, it takes the most time
+
+// The panning of a unit that plays the given SIDs (SID file format V5): the panning
+// they share, center when they differ. SID_PAN_NONE when none of them has a panning.
+static uint8_t getUnitPanning(int count, const t_sid_definition *req, uint16_t sids)
+{
+    uint8_t panning = SID_PAN_NONE;
+    for (int i = 0; i < count; i++) {
+        if (!(sids & SID_BIT(i)) || (req[i].panning == SID_PAN_NONE)) {
+            continue;
+        }
+        if (panning == SID_PAN_NONE) {
+            panning = req[i].panning;
+        } else if (panning != req[i].panning) {
+            return SID_PAN_CENTER;
+        }
+    }
+    return panning;
+}
+
+// How well the units follow the panning of the SIDs they play: the SIDs at the
+// center count above all SIDs at the left or right, since playing a SID at the
+// center matters more than playing it at the left or right.
+static int getPanningScore(int count, const t_sid_definition *req, const uint16_t *unitSids)
+{
+    int centered = 0, sides = 0;
+    for (int u = 0; u < SID_UNITS; u++) {
+        uint8_t panning = getUnitPanning(count, req, unitSids[u]);
+        for (int i = 0; i < count; i++) {
+            if ((unitSids[u] & SID_BIT(i)) && (req[i].panning != SID_PAN_NONE) && (req[i].panning == panning)) {
+                if (panning == SID_PAN_CENTER) {
+                    centered++;
+                } else {
+                    sides++;
+                }
+            }
+        }
+    }
+    return centered * 16 + sides;
+}
 
 // the physical unit per requested SID for the given SID masks of the units
 static void getSidUnits(int count, const uint16_t *unitSids, int8_t *unit)
@@ -2191,6 +2236,8 @@ static int getUltiSidType(int count, const t_sid_definition *req, uint16_t sids,
  * - plays the most SIDs on real SID chips, the UltiSIDs only play the SIDs
  *   that the sockets can't play
  * - plays both SIDs on the most dual-SID chips
+ * - follows the panning of the most SIDs (SID file format V5), the SIDs at the
+ *   center first
  * - uses the most physical units, so each gets its own mixer channel and panning
  * - uses the fewest UltiSID split bits
  * - uses the lower physical units for the lower SIDs
@@ -2289,24 +2336,30 @@ static int planSidMapping(int count, const t_sid_definition *req, const t_sid_re
                             continue;
                         }
 
+                        uint16_t unitSids[SID_UNITS] = {o1->sids, o2->sids, ultiSids1, ultiSids2};
                         int32_t score[SID_SCORES];
                         score[0] = takenCount + o1->count + o2->count;               // mapped SIDs
                         score[1] = taken | o1->sids | o2->sids;                       // the lower SID numbers
                         score[2] = ultiMatched + o1->matched + o2->matched;           // matching SID type
                         score[3] = o1->count + o2->count;                             // on real SID chips
                         score[4] = (o1->count == 2) + (o2->count == 2);               // both SIDs of dual-SID chips
-                        score[5] = (ultiSids1 != 0) + (ultiSids2 != 0) + (o1->sids != 0) + (o2->sids != 0); // units
-                        score[6] = taken ? -countBits(bits) : 0;                      // fewest split bits
+                        score[5] = 0;                                                 // panning, see below
+                        score[6] = (ultiSids1 != 0) + (ultiSids2 != 0) + (o1->sids != 0) + (o2->sids != 0); // units
+                        score[7] = taken ? -countBits(bits) : 0;                      // fewest split bits
 
                         int cmp = 0;
+                        bool panned = false;
                         if (!found) {
                             cmp = 1;
                         } else {
                             for (int k = 0; (k < SID_SCORES) && !cmp; k++) {
+                                if (k == SID_SCORE_PANNING) {
+                                    score[k] = getPanningScore(count, req, unitSids);
+                                    panned = true;
+                                }
                                 cmp = (score[k] > best[k]) ? 1 : (score[k] < best[k]) ? -1 : 0;
                             }
                         }
-                        uint16_t unitSids[SID_UNITS] = {o1->sids, o2->sids, ultiSids1, ultiSids2};
                         if (!cmp) {
                             // equal scores: prefer the lower physical units for the lower SIDs
                             int8_t unitA[MAX_REQUESTED_SIDS], unitB[MAX_REQUESTED_SIDS];
@@ -2320,6 +2373,9 @@ static int planSidMapping(int count, const t_sid_definition *req, const t_sid_re
                         }
                         if (cmp <= 0) {
                             continue;
+                        }
+                        if (!panned) {
+                            score[SID_SCORE_PANNING] = getPanningScore(count, req, unitSids);
                         }
 
                         found = true;
@@ -2437,7 +2493,7 @@ int U64Config :: planSids(int count, t_sid_definition *requested, t_sid_plan *pl
     return mapped;
 }
 
-void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count)
+void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested)
 {
     static const uint8_t channelMap[4] = { 4, 6, 0, 2 };
 
@@ -2463,12 +2519,14 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count)
     // Each physical SID unit has one mixer channel, also when it plays more than one SID.
     // The units are panned in the order of the first SID they play.
     int order[SID_UNITS];
+    uint16_t unitSids[SID_UNITS] = { 0, 0, 0, 0 };
     int units = 0;
     for (int i = 0; i < count; i++) {
         int unit = unitOfSid[i];
         if (unit < 0) {
             continue;
         }
+        unitSids[unit] |= SID_BIT(i);
         bool listed = false;
         for (int k = 0; k < units; k++) {
             if (order[k] == unit) {
@@ -2483,6 +2541,11 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count)
     static const int channelPanning[20] = { 0, 0, 0, 0, 5, 0, 0, 0, 3, 7, 0, 0, 5, 2, 8, 0, 3, 7, 1, 9 };
     //                                      -  -  -  -|CNT -  -  - |L2 R2 -  - |CN L3 R3 - |L2 R2 L4 R4
 
+    // A v5 tune specifies the panning of each SID. A unit is panned to the left, center or
+    // right (PAN_V5_xxx) as its SIDs are, and to the center when its SIDs differ.
+    static const int unitPanning[4] = { PAN_V5_CENTER, PAN_V5_LEFT, PAN_V5_CENTER, PAN_V5_RIGHT }; // SID_PAN_xxx
+    bool v5Panning = (count > 0) && (requested[0].panning != SID_PAN_NONE);
+
     for (int k = 0; k < units; k++) {
         uint8_t mixerSlot = order[k];
         uint8_t volume = selectedVolumes[mixerSlot];
@@ -2490,6 +2553,9 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count)
             volume = 0x80;
         }
         int pan = channelPanning[4*units + k];
+        if (v5Panning) {
+            pan = unitPanning[getUnitPanning(count, requested, unitSids[mixerSlot]) & 3];
+        }
         printf("SID unit %d uses mixer channel %d with volume setting %02x. Setting pan to %s.\n", mixerSlot, mixerSlot, volume, pannings[pan]);
         mixer[0 + channelMap[mixerSlot]] = (pan_ctrl[10-pan] * volume) >> 8;
         mixer[1 + channelMap[mixerSlot]] = (pan_ctrl[pan] * volume) >> 8;
@@ -2617,7 +2683,7 @@ bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool for
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
             C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
 
-    SetMixerAutoSid(plan.unit, count);
+    SetMixerAutoSid(plan.unit, count, requested);
     return (mapped == count);
 }
 

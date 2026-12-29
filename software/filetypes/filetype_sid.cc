@@ -48,6 +48,16 @@ const int MAX_SONGS = 256;
 const int MAX_HEADER_VERSION = 5;
 const int MAX_SID_CHIPS = 15;
 const uint16_t FLAGS_FM_OPL = 0x0800; // v5: flags bit 11, $DF00-$DFFF is reserved for the FM OPL chip
+const int FLAGS_PANNING_LAYOUT_SHIFT = 6; // v5: flags bits 6-7, the SID Panning Layout
+const int FLAGS_PANNING_MODE_SHIFT = 8;   // v5: flags bits 8-9, the SID Panning Mode
+const int PANNING_LAYOUT_STANDARD = 0;     // L-R-L-R...
+const int PANNING_LAYOUT_LCR = 1;          // L-C-R-L-C-R...
+const int PANNING_LAYOUT_CENTER_FIRST = 2; // C...-L-R-L-R...
+const int PANNING_LAYOUT_CENTERED = 3;     // C-C-C...
+const int PANNING_MODE_DIRECT = 0;         // the layout as is
+const int PANNING_MODE_REVERSE = 1;        // the layout mirrored across the stereo field
+const int PANNING_MODE_GROUP = 2;          // the SIDs in groups at the same position
+const int PANNING_MODE_SPREAD = 3;         // blocks of left, center and right SIDs
 const uint32_t SID_HEADER_SIZE_V1 = 0x76;
 
 const uint8_t petscii[59] = {'A', 'A', 'A', 'A', 'A', 'A', 'A', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'E',
@@ -193,6 +203,68 @@ static int getV5SidAddresses(uint8_t multi_sid_config, uint8_t config_start, uin
     return count;
 }
 
+// sets the panning of the next count SIDs, returns the index after them
+static int addPanning(t_sid_definition *sids, int n, uint8_t panning, int count)
+{
+    while (count-- > 0) {
+        sids[n++].panning = panning;
+    }
+    return n;
+}
+
+/*
+ * Sets the panning of each SID of a v5 tune: the SID Panning Layout (flags bits 6-7)
+ * arranged by the SID Panning Mode (flags bits 8-9), as specified by the SID file format.
+ */
+static void setV5Panning(uint16_t flags, int count, t_sid_definition *sids)
+{
+    const uint8_t L = SID_PAN_LEFT, C = SID_PAN_CENTER, R = SID_PAN_RIGHT;
+    int layout = (flags >> FLAGS_PANNING_LAYOUT_SHIFT) & 3;
+    int mode = (flags >> FLAGS_PANNING_MODE_SHIFT) & 3;
+    bool blocks = (mode == PANNING_MODE_GROUP) || (mode == PANNING_MODE_SPREAD);
+    int sides = count / 3; // the SIDs at the left and at the right for L/C/R and center first
+    int n = 0;
+
+    if ((count == 1) || (layout == PANNING_LAYOUT_CENTERED)) {
+        addPanning(sids, 0, C, count);
+    } else if ((layout == PANNING_LAYOUT_LCR) && blocks) {
+        // blocks of left, center and right SIDs, the group mode uses 2 groups from 10 SIDs on
+        for (int group, first = 0; first < count; first += group) {
+            group = ((mode == PANNING_MODE_GROUP) && (count >= 10) && !first) ? 6 : count - first;
+            int s = (mode == PANNING_MODE_GROUP) ? (group + 1) / 3 : group / 3;
+            n = addPanning(sids, n, L, s);
+            n = addPanning(sids, n, C, group - 2 * s);
+            n = addPanning(sids, n, R, s);
+        }
+    } else if ((layout == PANNING_LAYOUT_CENTER_FIRST) && blocks) {
+        // the centered SIDs, then blocks of left and right SIDs: one for the spread mode, for the
+        // group mode a first block of 3 when the number is odd, then blocks of 2
+        n = addPanning(sids, 0, C, count - 2 * sides);
+        int block = ((mode == PANNING_MODE_SPREAD) || (sides <= 3)) ? sides : (sides & 1) ? 3 : 2;
+        for (int left = sides; left > 0; left -= block, block = 2) {
+            n = addPanning(sids, n, L, block);
+            n = addPanning(sids, n, R, block);
+        }
+    } else {
+        // alternating left and right (in blocks for the group and spread modes of the standard
+        // layout), or left, center and right; the reverse mode swaps left and right and puts
+        // the centered SIDs of center first at the end
+        bool reverse = (mode == PANNING_MODE_REVERSE);
+        int centered = (layout == PANNING_LAYOUT_CENTER_FIRST) ? count - 2 * sides : 0;
+        int block = (mode == PANNING_MODE_SPREAD) ? (count + 1) / 2 : ((mode == PANNING_MODE_GROUP) && (count > 2)) ? 2 : 1;
+        if (!reverse) {
+            n = addPanning(sids, 0, C, centered);
+        }
+        for (int i = 0; i < count - centered; i++) {
+            uint8_t p = (layout == PANNING_LAYOUT_LCR) ? ((i % 3 == 0) ? L : (i % 3 == 1) ? C : R) : ((i / block) & 1) ? R : L;
+            sids[n++].panning = !reverse ? p : (p == L) ? R : (p == R) ? L : C;
+        }
+        if (reverse) {
+            addPanning(sids, n, C, centered);
+        }
+    }
+}
+
 /*
  * Determines the SID chips that the tune needs from the SID header: SID #1 at
  * $D400 and the additional SID chips of v3/v4 (+7A/+7B) or v5 (multiSidConfig).
@@ -200,7 +272,7 @@ static int getV5SidAddresses(uint8_t multi_sid_config, uint8_t config_start, uin
  *
  * output: sids - per SID chip the address in $Dxx0 notation (xx) and the SID
  *                model from the header flags (0 = unknown, 1 = 6581, 2 = 8580,
- *                3 = 6581 and 8580)
+ *                3 = 6581 and 8580), and for v5 the panning (SID_PAN_NONE before v5)
  * returns the number of SID chips (1-15), or -1 when the v5 multi-SID
  *         configuration is invalid
  */
@@ -212,6 +284,7 @@ static int getSidConfig(const uint8_t *header, int version, t_sid_definition *si
 
     sids[0].baseAddress = 0x40;
     sids[0].sidType = sid1_model;
+    sids[0].panning = SID_PAN_NONE;
 
     if (version == 5) {
         // +7A/+7B are the multi-SID configuration and the SID address configuration start
@@ -227,6 +300,7 @@ static int getSidConfig(const uint8_t *header, int version, t_sid_definition *si
             sids[i].baseAddress = addresses[i];
             sids[i].sidType = sid1_model; // v5: all SID chips use the SID model of SID #1
         }
+        setV5Panning(flags, count, sids);
         return count;
     }
 
@@ -234,11 +308,13 @@ static int getSidConfig(const uint8_t *header, int version, t_sid_definition *si
     if (((version == 3) || (version == 4)) && isValidSidAddress(header[0x7A])) {
         sids[count].baseAddress = header[0x7A];
         sids[count].sidType = (flags >> 6) & 3;
+        sids[count].panning = SID_PAN_NONE;
         count++;
     }
     if ((version == 4) && isValidSidAddress(header[0x7B]) && (header[0x7B] != header[0x7A])) {
         sids[count].baseAddress = header[0x7B];
         sids[count].sidType = (flags >> 8) & 3;
+        sids[count].panning = SID_PAN_NONE;
         count++;
     }
     return count;
@@ -415,6 +491,7 @@ bool FileTypeSID ::ConfigSIDs(void)
         count = 1;
         requests[0].baseAddress = 0x40;
         requests[0].sidType = 0;
+        requests[0].panning = SID_PAN_NONE;
     }
 
     // header for the player: invalid v3/v4 addresses, the v2 song length hack and the

@@ -8,10 +8,17 @@
 #ifndef SID_CONFIG_H_
 #define SID_CONFIG_H_
 
+// the panning of a SID, given by SID file format V5 only
+#define SID_PAN_NONE   0
+#define SID_PAN_LEFT   1
+#define SID_PAN_CENTER 2
+#define SID_PAN_RIGHT  3
+
 typedef struct _t_sid_definition
 {
     uint8_t baseAddress;
     uint8_t sidType; // 0 = any, 1 = 6581, 2 = 8580, 3 = both 6581 and 8580
+    uint8_t panning; // SID_PAN_xxx
 } t_sid_definition;
 
 // forceUltiSids: use the UltiSIDs for this tune, even when "Allow Autoconfig uses UltiSid" is No
