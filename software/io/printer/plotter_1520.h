@@ -77,7 +77,7 @@ public:
     void data(uint8_t b);
     void eoi(void);                 /* the byte before this one was the last one */
     void reset(void);
-    void set_realistic(bool on) { realistic = on; }
+    void set_realistic(bool on);    /* a change starts a new file */
 
     bool busy(void) { return file_open; }
     void finish(void);              /* make the file complete and close it; the page can go on */

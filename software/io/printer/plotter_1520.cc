@@ -505,7 +505,15 @@ void Plotter1520 :: draw(int x0, int y0, int x1, int y1, int steps)
     }
 }
 
-/* The same drawing gives the same file each time, so this is not really random */
+void Plotter1520 :: set_realistic(bool on)
+{
+    if (on != realistic) {
+        eject();
+        realistic = on;
+    }
+}
+
+/* Not really random: it starts again with each new file */
 int Plotter1520 :: shake(void)
 {
     wobble = wobble * 1103515245 + 12345;
@@ -703,4 +711,6 @@ void Plotter1520 :: eject(void)
     page_started = false;
     write_error = false;
     paper_y = 0;
+    travel = slack = 0;             /* the same drawing gives the same file */
+    wobble = 1;
 }

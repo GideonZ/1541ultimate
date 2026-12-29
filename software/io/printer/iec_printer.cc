@@ -76,7 +76,7 @@ uint8_t IecPrinter::ascii_lut[256] =
 
 /* =======  User interface menu items */
 
-static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR", "SVG (1520 plotter)" };
+static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR", "SVG (1520 plotter)", "SVG (1520 realistic)" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
 static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter" };
 static const char *pr_cch[] = { "USA/UK", "Denmark", "France/Italy", "Germany", "Spain", "Sweden", "Switzerland" };
@@ -88,7 +88,7 @@ static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_ENABLE,     CFG_TYPE_ENUM,   "IEC printer",       "%s", en_dis, 0,  1, 0 },
     { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  7, 4 },
     { CFG_PRINTER_FILENAME,   CFG_TYPE_STRING, "Output file",       "%s", NULL,   1, 31, (int) FS_ROOT "printer" },
-    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  4, 2 },
+    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  5, 2 },
     { CFG_PRINTER_DENSITY,    CFG_TYPE_ENUM,   "Ink density",       "%s", pr_ink, 0,  3, 1 },
     { CFG_PRINTER_PAGETOP,    CFG_TYPE_VALUE,  "Page top margin (default is 5)", "%d", NULL, 0, IEC_PRINTER_PAGE_LINES-1, 5 },
     { CFG_PRINTER_PAGEHEIGHT, CFG_TYPE_VALUE,  "Page height (default is 60)",    "%d", NULL, 1, IEC_PRINTER_PAGE_LINES+1, 60 },
@@ -1135,6 +1135,7 @@ int IecPrinter::set_ibm_charset(int d)
 *         2 = PNG (greyscale printer emulation)                         *
 *         3 = PNG (color printer emulation)                             *
 *         4 = SVG (Commodore 1520 plotter)                              *
+*         5 = SVG (the same, with the flaws of the mechanism)           *
 *                                                                       *
 *-----------------------------------------------------------------------*
 * Outputs:                                                              *
@@ -1168,7 +1169,9 @@ int IecPrinter::set_output_type(int t)
             break;
 
         case 4: // SVG, drawn by a plotter
+        case 5: // the same, with the flaws of the mechanism
             new_output_type = PRINTER_SVG_OUTPUT;
+            plotter.set_realistic(t == 5);
             break;
     }
 
