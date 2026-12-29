@@ -13,13 +13,14 @@ static int failures = 0, checks = 0;
 struct TestPlotter : Plotter1520 {
     std::string file;
     int pages, opens;
-    bool is_open, full;
+    bool is_open, full, deleted;
     size_t limit;           /* the room on the disk: what fits of a write is written */
-    TestPlotter() : pages(0), opens(0), is_open(false), full(false), limit((size_t) -1) { }
+    TestPlotter() : pages(0), opens(0), is_open(false), full(false), deleted(false), limit((size_t) -1) { }
     bool file_do_open(bool new_page)
     {
+        if (!new_page && deleted) return false;
         opens++;
-        if (new_page) { pages++; file.clear(); }
+        if (new_page) { pages++; file.clear(); deleted = false; }
         is_open = true;
         return true;
     }
@@ -170,6 +171,15 @@ int main()
             CHECK((more < 2500) || (fitted > 1));       /* and what still fitted is there as well */
             if (!whole || !kept) { printf("  with room for %d more bytes\n", more); break; }
         }
+    }
+    {   /* somebody deletes the finished file: the next line starts a new one */
+        TestPlotter p;
+        p.send(1, "D,10,0\r");
+        p.finish();
+        p.deleted = true;
+        p.send(1, "D,20,5\r");
+        CHECK(p.pages == 2);
+        CHECK(p.paths() == BLACK "M10 0L20 -5" END);
     }
     {   /* a disk with room for an empty drawing only */
         TestPlotter p;

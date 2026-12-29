@@ -79,7 +79,18 @@ extern pthread_t gui_thread;            /* the task that runs the menu command *
 extern void (*ui_popup_hook)(void);     /* what the printer task does while the popup is open */
 extern void (*render_hook)(void);       /* what the printer task does while it renders a page (a form feed) */
 
+struct ConfigStore;
+struct ConfigItem { ConfigStore *store; };
+typedef int (*t_change_hook)(ConfigItem *);
 struct ConfigStore {
+    std::map<int, bool> disabled;
+    t_change_hook hook;
+    int need_effectuate;
+    ConfigStore() : hook(NULL), need_effectuate(0) { }
+    void disable(uint8_t id) { disabled[id] = true; }
+    void enable(uint8_t id) { disabled[id] = false; }
+    void set_change_hook(uint8_t, t_change_hook h) { hook = h; }
+    void set_need_effectuate() { need_effectuate++; }
     std::map<int, int> values;
     std::map<int, std::string> strings;
     int get_value(uint8_t id) { return values[id]; }

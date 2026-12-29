@@ -156,6 +156,29 @@ void PlotterFile::file_do_close(void)
     f = NULL;
 }
 
+/* =======  Settings page: a plotter has no use for the settings of the matrix printers. They keep their values. */
+static void show_used_settings(ConfigStore *cfg)
+{
+    static const uint8_t matrix_only[] = {
+        CFG_PRINTER_DENSITY, CFG_PRINTER_PAGETOP, CFG_PRINTER_PAGEHEIGHT, CFG_PRINTER_EMULATION,
+        CFG_PRINTER_CBM_CHAR, CFG_PRINTER_EPSON_CHAR, CFG_PRINTER_IBM_CHAR };
+    bool plotter = (cfg->get_value(CFG_PRINTER_TYPE) >= 4);
+    for (unsigned i = 0; i < sizeof(matrix_only); i++)
+    {
+        if (plotter)
+            cfg->disable(matrix_only[i]);
+        else
+            cfg->enable(matrix_only[i]);
+    }
+}
+
+static int output_type_changed(ConfigItem *item)
+{
+    item->store->set_need_effectuate();
+    show_used_settings(item->store);
+    return 1;
+}
+
 /* =======  Subsystem creation and registration */
 
 /* This is the pointer to the virtual printer */
@@ -192,6 +215,8 @@ InitFunction iec_printer_init("Printer", init_printer, NULL, NULL, 12);
 
 void IecPrinter::effectuate_settings(void)
 {
+    show_used_settings(cfg);        /* also for values that were loaded, not chosen in the menu */
+
     /* Bus part, on the calling task: the device number and whether the printer is on */
     int new_addr = cfg->get_value(CFG_PRINTER_ID);
     uint8_t new_enable = uint8_t(cfg->get_value(CFG_PRINTER_ENABLE));
@@ -477,6 +502,7 @@ IecPrinter::IecPrinter() : SubSystem(SUBSYSID_PRINTER)
 
     /* Create printer settings page in F2 menu */
     register_store(0x4d505300, "Printer Settings", iec_printer_config);
+    cfg->set_change_hook(CFG_PRINTER_TYPE, output_type_changed);
     cfg->set_sort_order(SORT_ORDER_CFG_PRINTER);
     
     /* Initial values */

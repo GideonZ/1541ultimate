@@ -387,6 +387,36 @@ static void send(IecPrinter *p, int ctrl, const char *s)
     p->push_ctrl(SLAVE_CMD_EOI);
 }
 
+static int greyed_out(void)
+{
+    int n = 0;
+    for (int id = 0x30; id <= 0x3A; id++) n += host_cfg->disabled[id];
+    return n;
+}
+
+/* The seven settings that a plotter doesn't use are greyed out, at once in the menu, and keep their values */
+static void test_plotter_settings(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(4);
+    host_cfg->values[0x34] = 1;
+    iec_if = IecInterface::get_iec_interface();
+    IecPrinter *p = new IecPrinter;
+    ConfigItem type = { host_cfg };
+    p->effectuate_settings();                   /* the type as it was loaded */
+    CHECK(greyed_out() == 7);
+    CHECK(!host_cfg->disabled[0x30] && !host_cfg->disabled[0x31] && !host_cfg->disabled[0x32] && !host_cfg->disabled[0x38]);
+    for (int t = 0; t < 6; t++) {               /* chosen in the menu */
+        int before = host_cfg->need_effectuate;
+        host_cfg->values[0x32] = t;
+        CHECK(host_cfg->hook && host_cfg->hook(&type) == 1);
+        CHECK(greyed_out() == ((t < 4) ? 0 : 7));
+        CHECK(host_cfg->need_effectuate == before + 1);
+    }
+    CHECK(host_cfg->values[0x34] == 1);
+}
+
 /* The plotter: which transmissions draw, and what starts a new file */
 static void test_plotter(void)
 {
@@ -483,6 +513,7 @@ int main(void)
     RUN(test_toggle_burst);
     RUN(test_toggle_burst_full_list);
     RUN(test_plotter);
+    RUN(test_plotter_settings);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

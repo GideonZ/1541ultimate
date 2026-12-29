@@ -596,7 +596,12 @@ void Plotter1520 :: svg_line(int x0, int y0, int x1, int y1)
         return;
     }
     if (!file_open) {
-        if (!file_do_open(!page_started)) {
+        bool opened = page_started && file_do_open(false);
+        if (!opened) {              /* a new page, also when the file is not there any more */
+            page_started = false;
+            opened = file_do_open(true);
+        }
+        if (!opened) {
             write_error = true;     /* until the page is ejected */
             return;
         }

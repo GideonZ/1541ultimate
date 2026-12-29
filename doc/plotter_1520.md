@@ -18,8 +18,8 @@ Settings**, and the same menu.
 | **Output file** | The start of the file name, `/Usb0/printer` for example. The drawings are then `/Usb0/printer-000.svg`, `-001.svg` and so on. |
 | **Output type** | `SVG (1520 plotter)` or `SVG (1520 realistic)` |
 
-The other settings are for the matrix printers and do nothing here. Printer and plotter can't be
-used at the same time.
+The other settings are for the matrix printers. They are greyed out while the output type is one of
+the two for the plotter, and keep their values. Printer and plotter can't be used at the same time.
 
 **SVG (1520 plotter)** draws clean, exact lines. **SVG (1520 realistic)** draws the way the
 mechanism does: slanted lines have steps of 0.2 mm, straight ones are a little shaky, and the pen can
@@ -46,7 +46,9 @@ curl -X PUT "http://<address>/v1/configs/Printer%20Settings/IEC%20printer?value=
 - A program that draws later goes on in the same file, below or over what is there, as on a roll of
   paper.
 - To start a new file, open the menu (F5), and choose **Printer**, **Flush/Eject**. A change of the
-  output type or the output file does the same.
+  output type or the output file does the same, and so does deleting the finished file.
+- When the disk is full, the file keeps what was drawn until then. After making room, use
+  **Flush/Eject** to go on in a new file.
 - Existing files are never overwritten. The next free number is used, up to 999.
 - **Reset** in the same menu resets the plotter. Data that it has not drawn yet is lost.
 
