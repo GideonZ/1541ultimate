@@ -46,7 +46,8 @@ SidDeviceSidKick::SidDeviceSidKick(int socket, volatile uint8_t *base, int subty
     char name[40];
     sprintf(name, "SID Socket %d: SidKick%s", socket + 1, subtype ? " Pico" : "");
     sid2Type = SID_TYPE_NONE;
-    
+    u64Build = false;
+
     config = new SidDeviceSidKick :: SidKickConfig(this, name, sidkick_config);
     ConfigManager::getConfigManager()->add_custom_store(config);
     config->set_sort_order(SORT_ORDER_CFG_SIDREP + socket);
@@ -124,9 +125,14 @@ void SidDeviceSidKick::SidKickConfig :: effectuate(void)
     set_effectuated();
 }
 
-// SID2 is a SID when its type is 6581, 8580 or 8580 DigiBoost (not none or Sound Expander)
+// SID2 is a SID when its type is 6581, 8580 or 8580 DigiBoost (not none or Sound Expander).
+// The U64 build detects the FM sound by its address, so there SID2 also plays with type 4 or 5,
+// as an 8580, and only none disables it.
 bool SidDeviceSidKick :: HasSecondSid(void)
 {
+    if (u64Build) {
+        return (sid2Type != SID_TYPE_NONE);
+    }
     return (sid2Type <= SID_TYPE_8580_BOOST);
 }
 
@@ -159,18 +165,34 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
     ConfigItem *i = find_item(CFG_KICKSID_TYPE);
 
     uint8_t config[64];
+    uint8_t version[32];
     if (i) {
         base[0x1f] = 0xFF; // enter config mode
         base[0x1e] = 0x00; // choose profile to update
         for(int i=0; i<64; i++) {
             config[i] = base[0x1d];
         }
+        for (int n = 0; n < 32; n++) { // the version string, as read by detect()
+            base[0x1e] = 224 + n;
+            version[n] = base[0x1d];
+        }
         base[0x1f] = 0xFD; // Leave config mode
         i->setValueQuietly(config[CFG_SID1_TYPE] & 3);
         parent->sid2Type = config[CFG_SID2_TYPE];
 
+        // e.g. "SKpico0.30/UDAC64": the U after the slash marks the U64 build (U64BOARD)
+        parent->u64Build = false;
+        for (int n = 6; n < 31; n++) {
+            if (version[n] == '/') {
+                parent->u64Build = (version[n + 1] == 'U');
+                break;
+            }
+        }
+
         printf("Current SidKick configuration:\n");
         dump_hex_relative(config, 64);
+        printf("SidKick version (%s):\n", parent->u64Build ? "U64 build" : "standard build");
+        dump_hex_relative(version, 32);
     }
     parent->post();
     wait_ms(5);
