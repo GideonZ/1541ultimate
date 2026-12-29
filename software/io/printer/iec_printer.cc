@@ -41,6 +41,10 @@
 #define CFG_PRINTER_ENABLE     0x38
 #define CFG_PRINTER_PAGETOP    0x39
 #define CFG_PRINTER_PAGEHEIGHT 0x3A
+#define CFG_PRINTER_PLOT_TYPE  0x3B
+
+#define EMULATION_PLOTTER      4       /* the entry of pr_emu that is no matrix printer */
+#define OUTPUT_TYPE_SVG        4       /* set_output_type(): the first one of the plotter */
 
 #define MENU_PRINTER_ON        0x1230
 #define MENU_PRINTER_OFF       0x1231
@@ -76,9 +80,11 @@ uint8_t IecPrinter::ascii_lut[256] =
 
 /* =======  User interface menu items */
 
-static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR", "SVG (1520 plotter)", "SVG (1520 realistic)" };
+static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR" };
+static const char *pr_plt[] = { "SVG", "SVG realistic" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
-static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter" };
+static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter",
+                                "Commodore 1520 plotter" };
 static const char *pr_cch[] = { "USA/UK", "Denmark", "France/Italy", "Germany", "Spain", "Sweden", "Switzerland" };
 static const char *pr_ech[] = { "Basic", "USA", "France", "Germany", "UK", "Denmark I",
                                 "Sweden", "Italy", "Spain", "Japan", "Norway", "Denmark II" };
@@ -88,11 +94,12 @@ static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_ENABLE,     CFG_TYPE_ENUM,   "IEC printer",       "%s", en_dis, 0,  1, 0 },
     { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  7, 4 },
     { CFG_PRINTER_FILENAME,   CFG_TYPE_STRING, "Output file",       "%s", NULL,   1, 31, (int) FS_ROOT "printer" },
-    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  5, 2 },
+    { CFG_PRINTER_EMULATION,  CFG_TYPE_ENUM,   "Emulation",         "%s", pr_emu, 0,  4, 0 },
+    { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  3, 2 },
+    { CFG_PRINTER_PLOT_TYPE,  CFG_TYPE_ENUM,   "Plotter output type", "%s", pr_plt, 0, 1, 0 },
     { CFG_PRINTER_DENSITY,    CFG_TYPE_ENUM,   "Ink density",       "%s", pr_ink, 0,  3, 1 },
     { CFG_PRINTER_PAGETOP,    CFG_TYPE_VALUE,  "Page top margin (default is 5)", "%d", NULL, 0, IEC_PRINTER_PAGE_LINES-1, 5 },
     { CFG_PRINTER_PAGEHEIGHT, CFG_TYPE_VALUE,  "Page height (default is 60)",    "%d", NULL, 1, IEC_PRINTER_PAGE_LINES+1, 60 },
-    { CFG_PRINTER_EMULATION,  CFG_TYPE_ENUM,   "Emulation",         "%s", pr_emu, 0,  3, 0 },
     { CFG_PRINTER_CBM_CHAR,   CFG_TYPE_ENUM,   "Commodore charset", "%s", pr_cch, 0,  6, 0 },
     { CFG_PRINTER_EPSON_CHAR, CFG_TYPE_ENUM,   "Epson charset",     "%s", pr_ech, 0, 11, 0 },
     { CFG_PRINTER_IBM_CHAR,   CFG_TYPE_ENUM,   "IBM table 2",       "%s", pr_ich, 0,  5, 0 },
@@ -156,13 +163,13 @@ void PlotterFile::file_do_close(void)
     f = NULL;
 }
 
-/* =======  Settings page: a plotter has no use for the settings of the matrix printers. They keep their values. */
+/* =======  Settings page: the settings that the emulated device has no use for are greyed out. They keep their values. */
 static void show_used_settings(ConfigStore *cfg)
 {
     static const uint8_t matrix_only[] = {
-        CFG_PRINTER_DENSITY, CFG_PRINTER_PAGETOP, CFG_PRINTER_PAGEHEIGHT, CFG_PRINTER_EMULATION,
+        CFG_PRINTER_TYPE, CFG_PRINTER_DENSITY, CFG_PRINTER_PAGETOP, CFG_PRINTER_PAGEHEIGHT,
         CFG_PRINTER_CBM_CHAR, CFG_PRINTER_EPSON_CHAR, CFG_PRINTER_IBM_CHAR };
-    bool plotter = (cfg->get_value(CFG_PRINTER_TYPE) >= 4);
+    bool plotter = (cfg->get_value(CFG_PRINTER_EMULATION) == EMULATION_PLOTTER);
     for (unsigned i = 0; i < sizeof(matrix_only); i++)
     {
         if (plotter)
@@ -170,9 +177,13 @@ static void show_used_settings(ConfigStore *cfg)
         else
             cfg->enable(matrix_only[i]);
     }
+    if (plotter)
+        cfg->enable(CFG_PRINTER_PLOT_TYPE);
+    else
+        cfg->disable(CFG_PRINTER_PLOT_TYPE);
 }
 
-static int output_type_changed(ConfigItem *item)
+static int emulation_changed(ConfigItem *item)
 {
     item->store->set_need_effectuate();
     show_used_settings(item->store);
@@ -227,9 +238,10 @@ void IecPrinter::effectuate_settings(void)
     PrinterSettings s;
     strncpy(s.filename, cfg->get_string(CFG_PRINTER_FILENAME), sizeof(s.filename) - 1);
     s.filename[sizeof(s.filename) - 1] = 0;
-    s.type = cfg->get_value(CFG_PRINTER_TYPE);
-    s.density = cfg->get_value(CFG_PRINTER_DENSITY);
     s.emulation = cfg->get_value(CFG_PRINTER_EMULATION);
+    s.type = (s.emulation == EMULATION_PLOTTER) ? OUTPUT_TYPE_SVG + cfg->get_value(CFG_PRINTER_PLOT_TYPE)
+                                                : cfg->get_value(CFG_PRINTER_TYPE);
+    s.density = cfg->get_value(CFG_PRINTER_DENSITY);
     s.cbm_charset = cfg->get_value(CFG_PRINTER_CBM_CHAR);
     s.epson_charset = cfg->get_value(CFG_PRINTER_EPSON_CHAR);
     s.ibm_charset = cfg->get_value(CFG_PRINTER_IBM_CHAR);
@@ -502,7 +514,7 @@ IecPrinter::IecPrinter() : SubSystem(SUBSYSID_PRINTER)
 
     /* Create printer settings page in F2 menu */
     register_store(0x4d505300, "Printer Settings", iec_printer_config);
-    cfg->set_change_hook(CFG_PRINTER_TYPE, output_type_changed);
+    cfg->set_change_hook(CFG_PRINTER_EMULATION, emulation_changed);
     cfg->set_sort_order(SORT_ORDER_CFG_PRINTER);
     
     /* Initial values */
@@ -989,6 +1001,8 @@ int IecPrinter::set_page_height(int d)
 *         1 = Epson FX-80 printer                                       *
 *         2 = IBM Graphics Printer                                      *
 *         3 = IBM Proprinter                                            *
+*         4 = Commodore 1520 plotter: no change here, see               *
+*             set_output_type()                                         *
 *                                                                       *
 *-----------------------------------------------------------------------*
 * Outputs:                                                              *

@@ -8,25 +8,26 @@ as the 1520 can't print bitmaps.
 
 ## Setting it up
 
-The plotter is an output type of the virtual printer, so it uses the same settings page, **Printer
-Settings**, and the same menu.
+The plotter is one of the devices that the virtual printer emulates, so it uses the same settings page,
+**Printer Settings**, and the same menu.
 
 | Setting | For the plotter |
 |---|---|
 | **IEC printer** | Enabled |
 | **Bus ID** | 6. That is the number of a 1520, and most programs expect it. The setting takes 4 to 7. |
 | **Output file** | The start of the file name, `/Usb0/printer` for example. The drawings are then `/Usb0/printer-000.svg`, `-001.svg` and so on. |
-| **Output type** | `SVG (1520 plotter)` or `SVG (1520 realistic)` |
+| **Emulation** | `Commodore 1520 plotter` |
+| **Plotter output type** | `SVG` or `SVG realistic` |
 
-The other settings are for the matrix printers. They are greyed out while the output type is one of
-the two for the plotter, and keep their values. Printer and plotter can't be used at the same time.
+The other settings are for the matrix printers. They are greyed out while the plotter is
+selected, and keep their values. **Output type** is one of them. Printer and plotter can't be used at the same time.
 
-**SVG (1520 plotter)** draws clean, exact lines. **SVG (1520 realistic)** draws the way the
+**SVG** draws clean, exact lines. **SVG realistic** draws the way the
 mechanism does: slanted lines have steps of 0.2 mm, straight ones are a little shaky, and the pen can
 reach the paper late after a long move, so that a corner stays open. How strong these flaws are is an
 estimate from the drawings in the 1520 manual. The files are larger.
 
-| `SVG (1520 plotter)` | `SVG (1520 realistic)` |
+| `SVG` | `SVG realistic` |
 |---|---|
 | ![Three curves, exact](plotter_1520/curve.svg) | ![Three curves with the flaws of the mechanism](plotter_1520/curve_realistic.svg) |
 
@@ -35,7 +36,7 @@ estimate from the drawings in the 1520 manual. The files are larger.
 The settings can be changed with the REST API, like all others:
 
 ```
-curl -X PUT "http://<address>/v1/configs/Printer%20Settings/Output%20type?value=SVG%20(1520%20plotter)"
+curl -X PUT "http://<address>/v1/configs/Printer%20Settings/Emulation?value=Commodore%201520%20plotter"
 curl -X PUT "http://<address>/v1/configs/Printer%20Settings/Bus%20ID?value=6"
 curl -X PUT "http://<address>/v1/configs/Printer%20Settings/IEC%20printer?value=Enabled"
 ```
@@ -46,7 +47,8 @@ curl -X PUT "http://<address>/v1/configs/Printer%20Settings/IEC%20printer?value=
 - A program that draws later goes on in the same file, below or over what is there, as on a roll of
   paper.
 - To start a new file, open the menu (F5), and choose **Printer**, **Flush/Eject**. A change of the
-  output type or the output file does the same, and so does deleting the finished file.
+  emulation, the plotter output type or the output file does the same, and so does deleting the
+  finished file.
 - When the disk is full, the file keeps what was drawn until then. After making room, use
   **Flush/Eject** to go on in a new file.
 - Existing files are never overwritten. The next free number is used, up to 999.

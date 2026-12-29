@@ -390,31 +390,35 @@ static void send(IecPrinter *p, int ctrl, const char *s)
 static int greyed_out(void)
 {
     int n = 0;
-    for (int id = 0x30; id <= 0x3A; id++) n += host_cfg->disabled[id];
+    for (int id = 0x30; id <= 0x3B; id++) n += host_cfg->disabled[id];
     return n;
 }
 
-/* The seven settings that a plotter doesn't use are greyed out, at once in the menu, and keep their values */
+/* The settings that the chosen device doesn't use are greyed out, at once in the menu, and keep their values:
+ * seven for the plotter, and the plotter's own one (0x3B) for the matrix printers */
 static void test_plotter_settings(void)
 {
     rec.reset();
     host_cfg = new ConfigStore;
-    configure_printer(4);
-    host_cfg->values[0x34] = 1;
+    configure_printer(3);
+    host_cfg->values[0x34] = 4;                 /* the plotter */
+    host_cfg->values[0x3B] = 1;
     iec_if = IecInterface::get_iec_interface();
     IecPrinter *p = new IecPrinter;
-    ConfigItem type = { host_cfg };
-    p->effectuate_settings();                   /* the type as it was loaded */
+    ConfigItem emulation = { host_cfg };
+    p->effectuate_settings();                   /* the emulation as it was loaded */
     CHECK(greyed_out() == 7);
-    CHECK(!host_cfg->disabled[0x30] && !host_cfg->disabled[0x31] && !host_cfg->disabled[0x32] && !host_cfg->disabled[0x38]);
-    for (int t = 0; t < 6; t++) {               /* chosen in the menu */
+    CHECK(!host_cfg->disabled[0x30] && !host_cfg->disabled[0x31] && !host_cfg->disabled[0x34] && !host_cfg->disabled[0x38]);
+    CHECK(!host_cfg->disabled[0x3B]);
+    for (int e = 0; e < 5; e++) {               /* chosen in the menu */
         int before = host_cfg->need_effectuate;
-        host_cfg->values[0x32] = t;
-        CHECK(host_cfg->hook && host_cfg->hook(&type) == 1);
-        CHECK(greyed_out() == ((t < 4) ? 0 : 7));
+        host_cfg->values[0x34] = e;
+        CHECK(host_cfg->hook && host_cfg->hook(&emulation) == 1);
+        CHECK(greyed_out() == ((e < 4) ? 1 : 7));
+        CHECK(host_cfg->disabled[0x3B] == (e < 4));
         CHECK(host_cfg->need_effectuate == before + 1);
     }
-    CHECK(host_cfg->values[0x34] == 1);
+    CHECK(host_cfg->values[0x32] == 3 && host_cfg->values[0x3B] == 1);
 }
 
 /* The plotter: which transmissions draw, and what starts a new file */
@@ -422,7 +426,8 @@ static void test_plotter(void)
 {
     rec.reset();
     host_cfg = new ConfigStore;
-    configure_printer(4);
+    configure_printer(0);                       /* RAW, which is for the printers only */
+    host_cfg->values[0x34] = 4;
     host_cfg->values[0x30] = 6;
     iec_if = IecInterface::get_iec_interface();
     host_start_tasks = true;
@@ -445,6 +450,7 @@ static void test_plotter(void)
     /* other settings leave the drawing alone, before and after its file was completed */
     host_cfg->values[0x30] = 7; p->effectuate_settings();
     host_cfg->values[0x33] = 2; p->effectuate_settings();
+    host_cfg->values[0x32] = 2; p->effectuate_settings();     /* the output type of the printers */
     send(p, 0x61, "D,200,0\r");
     CHECK(wait_until(file_closed, 3000));
     host_cfg->values[0x30] = 6; p->effectuate_settings();
@@ -456,7 +462,7 @@ static void test_plotter(void)
     host_cfg->strings[0x31] = "/other"; p->effectuate_settings();
     send(p, 0x61, "D,200,0\r");
     CHECK(wait_until([] { return rec.files_created == 2; }, 2000));
-    host_cfg->values[0x32] = 5; p->effectuate_settings();
+    host_cfg->values[0x3B] = 1; p->effectuate_settings();
     send(p, 0x61, "D,300,0\r");
     CHECK(wait_until([] { return rec.files_created == 3; }, 2000));
     menu(p, &ui, MENU_FLUSH);
