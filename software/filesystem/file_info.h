@@ -29,6 +29,7 @@
 
 #define NAME_FORMAT_DIRECT 0x01
 #define NAME_FORMAT_CBM    0x02
+#define NAME_FORMAT_NOTYPE 0x04 // the type is in the extension field only, not in the name
 
 class FileSystem;
 

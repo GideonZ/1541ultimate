@@ -1590,11 +1590,14 @@ FRESULT FileManager::fcopy(const char *path, const char *filename, const char *d
             ret = fopen(sp, filename, FA_READ, &fi);
             if (fi) {
                 File *fo = 0;
-                char dest_name[100];
-                strncpy(dest_name, dest_filename, 100);
-                // This may look odd, but files inside a D64 for instance, do not have the extension in the filename anymore
-                // so we add it here.
-                set_extension(dest_name, info->extension, 100);
+                char dest_name[INFO_SIZE + 4];
+                strncpy(dest_name, dest_filename, INFO_SIZE);
+                dest_name[INFO_SIZE - 1] = 0;
+                // The name of a file in a disk or tape image does not say its type, so that is added here. The name
+                // of any other file is complete; its extension may be longer than the three characters of the field.
+                if (info->name_format & (NAME_FORMAT_CBM | NAME_FORMAT_NOTYPE)) {
+                    ensure_extension(dest_name, info->extension, sizeof(dest_name));
+                }
                 uint8_t writeflags = (overwrite)? (FA_WRITE|FA_CREATE_ALWAYS) : (FA_WRITE|FA_CREATE_NEW);
                 ret = fopen(dp, dest_name, writeflags, &fo);
                 if (fo) {
