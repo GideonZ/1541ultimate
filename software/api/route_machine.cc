@@ -55,7 +55,7 @@ static bool parse_hex(const char *text, int limit, int &value)
 typedef struct {
     bool reu;
     int address;
-    int room; // from the address up to the end of the memory
+    int remaining; // from the address up to the end of the memory
 } MemorySpace_t;
 
 static const char *parse_space(ArgsURI &args, MemorySpace_t &space)
@@ -63,7 +63,7 @@ static const char *parse_space(ArgsURI &args, MemorySpace_t &space)
     const char *name = args.get_or("space", "c64");
     space.reu = (strcmp(name, "reu") == 0);
     space.address = 0;
-    space.room = 0;
+    space.remaining = 0;
     if (!space.reu && (strcmp(name, "c64") != 0)) {
         return "Invalid space";
     }
@@ -71,7 +71,7 @@ static const char *parse_space(ArgsURI &args, MemorySpace_t &space)
     if (!parse_hex(args["address"], size - 1, space.address)) {
         return "Invalid address";
     }
-    space.room = size - space.address;
+    space.remaining = size - space.address;
     return NULL;
 }
 
@@ -106,7 +106,7 @@ static void *attachment_memory(HTTPReqMessage *req, HTTPRespMessage *resp, const
         // A request that is going to be refused writes nothing
         ResponseWrapper unused(resp);
         bool refused = error || (args->Validate(*func, &unused) != 0);
-        writer->set_range(space.address, refused ? 0 : space.room);
+        writer->set_range(space.address, refused ? 0 : space.remaining);
     }
     return writer;
 }
@@ -325,7 +325,7 @@ API_CALL(PUT, machine, writemem, NULL, ARRAY( { {"address", P_REQUIRED}, {"data"
         resp->json_response(HTTP_BAD_REQUEST);
         return;
     }
-    if (datalen > space.room) {
+    if (datalen > space.remaining) {
         resp->error(space.reu ? "Memory write exceeds the size of the REU" : "Memory write exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         return;
@@ -396,7 +396,7 @@ API_CALL(POST, machine, writemem, &attachment_memory, ARRAY( { {"address", P_REQ
 
     if (space.reu) { // already written
         int written = (int)((REUWriter *)body)->get_size();
-        if ((written < 1) || (written > space.room)) {
+        if ((written < 1) || (written > space.remaining)) {
             resp->error(written ? "Memory write exceeds the size of the REU"
                                 : "Use this API call to write at least one byte!");
             resp->json_response(HTTP_BAD_REQUEST);
@@ -426,7 +426,7 @@ API_CALL(POST, machine, writemem, &attachment_memory, ARRAY( { {"address", P_REQ
         return;
     }
 
-    if ((int)datalen > space.room) {
+    if ((int)datalen > space.remaining) {
         resp->error("Memory write exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         free(buffer);
@@ -494,7 +494,7 @@ API_CALL(GET, machine, readmem, NULL, ARRAY( { {"address", P_REQUIRED}, {"length
         return;
     }
 
-    if (datalen > space.room) {
+    if (datalen > space.remaining) {
         resp->error(space.reu ? "Memory read exceeds the size of the REU" : "Memory read exceeds location $FFFF");
         resp->json_response(HTTP_BAD_REQUEST);
         return;

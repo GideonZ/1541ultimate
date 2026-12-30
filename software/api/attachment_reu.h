@@ -15,7 +15,7 @@ class REUWriter
 {
     size_t file_size;    
     uint32_t offset; // where in the REU the data goes
-    uint32_t room;   // how much fits there; the rest is counted, but not written
+    uint32_t limit;  // how much fits there; the rest is counted, but not written
     HTTPReqMessage *req;
     HTTPRespMessage *resp;
     ArgsURI *args;
@@ -28,7 +28,7 @@ public:
         func = NULL;
         file_size = 0;
         offset = 0;
-        room = REU_MAX_SIZE;
+        limit = REU_MAX_SIZE;
     }
 
     ~REUWriter()
@@ -43,10 +43,10 @@ public:
         this->func = func;
     }
 
-    void set_range(uint32_t offset, uint32_t room)
+    void set_range(uint32_t offset, uint32_t limit)
     {
         this->offset = offset;
-        this->room = room;
+        this->limit = limit;
     }
 
     size_t get_size(void) { return file_size; }
@@ -74,8 +74,8 @@ public:
                 break;
             case eDataBlock:
                 len = block->length;
-                if (file_size < room) {
-                    int fits = (len > (int)(room - file_size)) ? (int)(room - file_size) : len;
+                if (file_size < limit) {
+                    int fits = (len > (int)(limit - file_size)) ? (int)(limit - file_size) : len;
                     memcpy((uint8_t *)(REU_MEMORY_BASE) + offset + file_size, block->data, fits);
                 }
                 file_size += len;
