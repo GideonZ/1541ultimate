@@ -1159,12 +1159,12 @@ void Ide64 :: pclink_serve(int sock)
                 count -= (count + rx_odd) & 1;
             }
             rx_odd ^= (count & 1);
-            int in_end = in_pos + count;
-            while ((in_pos < in_end) && (((rx_head + 1) & mask) != rx_tail)) {
+            for (int i = 0; i < count; i++) {
                 usb_rx[rx_head] = in[in_pos++];
                 rx_head = (rx_head + 1) & mask;
             }
             if (rx_head != start) {
+                (void)usb_rx[(rx_head - 1) & mask]; // the data has to be in the ring before the C64 may read it
                 usb_regs[5] = (uint8_t)(rx_head >> 8); // high byte first: the low byte write commits
                 usb_regs[0] = (uint8_t)rx_head;
                 moved = true;
