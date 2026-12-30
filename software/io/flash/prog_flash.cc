@@ -42,8 +42,11 @@ bool flash_buffer_length(Flash *flash, Screen *screen, int address, bool header,
     return flash_buffer_at(flash, screen, address, header, buffer, buf_end, version, descr);
 }
 
-bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, void *buffer, void *buf_end, const char *version, const char *descr)
+bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, void *buffer, void *buf_end, const char *version, const char *descr, int *failed_sector)
 {
+	if (failed_sector) {
+		*failed_sector = -1;
+	}
 	static int last_sector = -1;
 	int length = (int)buf_end - (int)buffer;
 	if (length > 9000000) {
@@ -128,5 +131,8 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
     // An updater may try again after a failure, so these can't be left behind
     delete[] verify_buffer;
     delete[] bin;
+    if (!ok && failed_sector) {
+        *failed_sector = flash->page_to_sector(page);
+    }
     return ok;
 }

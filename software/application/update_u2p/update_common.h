@@ -63,6 +63,10 @@ static void turn_off()
     U64_POWER_REG = 0xB2;
     console_print(screen, "You shouldn't see this!\n");
 #elif U64 == 2
+    // The WiFi module switches the machine off, so it has to run
+    esp32.EnableRunMode();
+    vTaskDelay(200);
+    wifi_command_init();
     console_print(screen, "\n\033\022Turning OFF machine in 5 seconds....\n");
 
     wait_ms(5000);
@@ -79,7 +83,11 @@ static void turn_off()
 
 static void write_image_at(Flash *flash, int address, bool header, void *start, void *end, const char *version, const char *descr)
 {
-    flash_with_retry(flash, screen, user_interface, address, header, start, end, version, descr);
+    if (!flash_with_retry(flash, screen, user_interface, address, header, start, end, version, descr)) {
+        // Cancelled, with the old firmware still complete. As after a cancel at the start of the U2
+        // updater, the write protection stays off until the next update.
+        turn_off(); // does not return
+    }
 }
 
 static void write_image(Flash *flash, int id, void *start, void *end, const char *version, const char *descr)
