@@ -16,18 +16,18 @@ The plotter is one of the devices that the virtual printer emulates, so it uses 
 | **IEC printer** | Enabled |
 | **Bus ID** | 6. That is the number of a 1520, and most programs expect it. The setting takes 4 to 7. |
 | **Output file** | The start of the file name, `/Usb0/printer` for example. The drawings are then `/Usb0/printer-001.svg`, `-002.svg` and so on. |
-| **Emulation** | `Commodore 1520 plotter` |
-| **Output type (Plotter)** | `SVG ideal` or `SVG realistic` |
+| **Emulation** | `Commodore 1520 Plotter` |
+| **Output type (Plotter)** | `SVG Ideal` or `SVG Realistic` |
 
 The other settings are for the matrix printers. They are greyed out while the plotter is
 selected, and keep their values. **Output type**, without the addition, is one of them. Printer and plotter can't be used at the same time.
 
-**SVG ideal** draws clean, exact lines. **SVG realistic** draws the way the
+**SVG Ideal** draws clean, exact lines. **SVG Realistic** draws the way the
 mechanism does: slanted lines have steps of 0.2 mm, straight ones are a little shaky, and the pen can
 reach the paper late after a long move, so that a corner stays open. How strong these flaws are is an
 estimate from the drawings in the 1520 manual. The files are larger.
 
-| `SVG ideal` | `SVG realistic` |
+| `SVG Ideal` | `SVG Realistic` |
 |---|---|
 | ![Three curves, exact](plotter_1520/curve.svg) | ![Three curves with the flaws of the mechanism](plotter_1520/curve_realistic.svg) |
 

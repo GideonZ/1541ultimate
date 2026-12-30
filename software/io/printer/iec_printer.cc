@@ -81,10 +81,10 @@ uint8_t IecPrinter::ascii_lut[256] =
 /* =======  User interface menu items */
 
 static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR" };
-static const char *pr_plt[] = { "SVG ideal", "SVG realistic" };
+static const char *pr_plt[] = { "SVG Ideal", "SVG Realistic" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
 static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter",
-                                "Commodore 1520 plotter" };
+                                "Commodore 1520 Plotter" };
 static const char *pr_cch[] = { "USA/UK", "Denmark", "France/Italy", "Germany", "Spain", "Sweden", "Switzerland" };
 static const char *pr_ech[] = { "Basic", "USA", "France", "Germany", "UK", "Denmark I",
                                 "Sweden", "Italy", "Spain", "Japan", "Norway", "Denmark II" };
