@@ -2159,7 +2159,7 @@ paths:
         - name: mode
           in: query
           required: false
-          description: 'live reads while the processor runs, where the product can; stop stops it for the copy.'
+          description: 'live reads while the processor runs, where the product can; stop stops it for the copy. While an emulated IDE64 is active, live stops it too.'
           schema:
             type: string
             default: live

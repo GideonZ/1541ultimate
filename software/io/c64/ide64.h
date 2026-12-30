@@ -172,6 +172,7 @@ public:
     Ide64();
     void init(void);
     bool is_available(void) { return available; }
+    bool is_active(void) { return available && ((regs->iface & 0x80) != 0); } // the C64 has the cartridge
     FRESULT mount(const char *path, const char *filename);
     void unmount(void);
     bool is_mounted(void) { return drive.file != NULL; }

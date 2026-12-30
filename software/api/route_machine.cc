@@ -376,7 +376,7 @@ API_DOC(GET, machine, readmem,
     PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF.", "", "D020")
     PARAM("length", "integer(1..65536)", "Number of bytes to read.", "256", "2")
     PARAM("mode", "string", "live reads while the processor runs, where the product can; stop stops it "
-          "for the copy.", "live", "stop")
+          "for the copy. While an emulated IDE64 is active, live stops it too.", "live", "stop")
     RESPONSE("200", "application/octet-stream", "", "The bytes read.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Invalid length", "")
