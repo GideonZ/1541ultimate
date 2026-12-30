@@ -300,6 +300,11 @@ void IecPrinter::effectuate_settings(void)
 
 void IecPrinter::apply_settings(const PrinterSettings &s)
 {
+    /* Text that waits for a full buffer belongs to the file it was printed for */
+    if (buffer_pointer && (output_type == PRINTER_RAW_OUTPUT || output_type == PRINTER_ASCII_OUTPUT) &&
+        strcmp(output_filename_buf, s.filename))
+        flush();
+
     strcpy(output_filename_buf, s.filename);
     set_filename(output_filename_buf);
     set_output_type(s.type);
@@ -1222,7 +1227,10 @@ int IecPrinter::set_output_type(int t)
 
     // Don't close file on first selection (from nvram or default)
     if ((output_type != PRINTER_UNSET_OUTPUT) && (new_output_type != output_type))
-        close_file();
+    {
+        flush();                /* text that waits for a full buffer goes to its own file ... */
+        buffer_pointer = 0;     /* ... and never into the next output, also when that file can't be opened */
+    }
 
     output_type = new_output_type;
 

@@ -355,6 +355,46 @@ static void test_toggle_burst(void)
     CHECK(rec.form_feed == 1 && rec.file_closes == 1);
 }
 
+/* Less than a buffer of RAW text is still waiting when the output type changes: it goes to its own file, not to the
+ * next page. */
+static void test_waiting_text_type_change(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(0);                       /* RAW */
+    host_start_tasks = true;
+    IecPrinter *p = new IecPrinter;
+    for (int i = 0; i < 100; i++) p->push_data('B');
+    host_cfg->values[0x32] = 2; p->effectuate_settings();     /* PNG */
+    for (int i = 0; i < 30; i++) p->push_data('C');
+    host_cfg->values[0x32] = 0; p->effectuate_settings();     /* RAW: the page is ejected */
+    CHECK(wait_until(form_feed_done, 2000));
+    CHECK(rec.written_bytes == 100);
+    CHECK(rec.file_closes == 1);
+    CHECK(rec.interpreted_bytes == 30);         /* only what was printed for the page */
+}
+
+/* The same for a new file name: the waiting text belongs to the old one. Other settings leave it alone. */
+static void test_waiting_text_new_name(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(0);                       /* RAW */
+    host_start_tasks = true;
+    IecPrinter *p = new IecPrinter;
+    UserInterface ui;
+    for (int i = 0; i < 100; i++) p->push_data('B');
+    host_cfg->values[0x33] = 2; p->effectuate_settings();     /* ink density */
+    usleep(100000);
+    CHECK(rec.file_opens == 0);
+    host_cfg->strings[0x31] = "/other"; p->effectuate_settings();
+    CHECK(wait_until(file_closed, 2000));
+    CHECK(rec.written_bytes == 100 && !strcmp(rec.last_name, "/printer"));
+    for (int i = 0; i < 20; i++) p->push_data('C');
+    menu(p, &ui, MENU_FLUSH);
+    CHECK(rec.written_bytes == 120 && !strcmp(rec.last_name, "/other"));
+}
+
 /* The marker list is full while the printer task has not run: the toggles beyond it are merged, and the
  * output type that is swallowed is still passed on, so the page is ejected once more than without it. */
 static void test_toggle_burst_full_list(void)
@@ -518,6 +558,8 @@ int main(void)
     RUN(test_settings_configure_bus);
     RUN(test_toggle_burst);
     RUN(test_toggle_burst_full_list);
+    RUN(test_waiting_text_type_change);
+    RUN(test_waiting_text_new_name);
     RUN(test_plotter);
     RUN(test_plotter_settings);
     printf("%d checks, %d failures\n", checks, failures);

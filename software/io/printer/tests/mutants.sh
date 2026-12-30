@@ -94,4 +94,6 @@ printer settings-always-configure 's/    if \(enable_changed\)\n        iec_if->
 printer abort-leaves-file-open  's/(buffer_pointer = 0;\n\n    if \(output_type != PRINTER_PNG_OUTPUT\)\n)        close_file\(\);/$1        ;/' || bad=1
 printer type-changed-not-flushed 's/if \(ctl\.type_changed\)\n\s+p->flush\(\);//' || bad=1
 printer task-does-not-publish-flush 's/p->spool\.flush_done\(ctl\.flush_gen\);//g' || bad=1
+printer waiting-text-into-next-page 's/flush\(\);                \/\* text that waits/close_file();           \/* text that waits/; s/buffer_pointer = 0;     \/\* \.\.\. and never/;                       \/* ... and never/' || bad=1
+printer waiting-text-under-new-name 's/if \(buffer_pointer && \(output_type == PRINTER_RAW_OUTPUT/if (0 && (output_type == PRINTER_RAW_OUTPUT/' || bad=1
 exit $bad

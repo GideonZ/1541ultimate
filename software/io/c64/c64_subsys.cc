@@ -76,6 +76,50 @@ static const char *x00_load_name(File *f, const char *host_name, char *rendered,
     return rendered;
 }
 
+#ifndef RECOVERYAPP
+// A program that loads below the screen memory starts itself: it overwrites the stack or the vectors in
+// page 3 while the KERNAL is still loading it. It can't be copied in by DMA, because the boot cart runs
+// from the stack page and prints through these vectors. Such a program needs a real LOAD.
+#define AUTOSTART_LOAD_LIMIT 0x0400
+
+static bool is_autostart_prg(FileManager *fm, const char *path, const char *filename)
+{
+    File *f = NULL;
+    uint8_t load_address[2];
+    uint32_t transferred = 0;
+
+    if (fm->fopen(path, filename, FA_READ, &f) != FR_OK) {
+        return false;
+    }
+    x00_skip_header(f, filename, NULL);
+    FRESULT res = f->read(load_address, 2, &transferred);
+    fm->fclose(f);
+    return (res == FR_OK) && (transferred == 2) &&
+           ((load_address[0] | (load_address[1] << 8)) < AUTOSTART_LOAD_LIMIT);
+}
+#endif
+
+// Leaves the same traces in the zero page as LOAD"NAME",8,1 does. Some programs load their next part
+// with only a new name, and rely on the secondary address: when it is 0, the KERNAL ignores the load
+// address of the file. Call this before the program is copied, as it may overwrite these locations.
+static void set_load_parameters(const char *name, int length)
+{
+    // BASIC keeps the name at the top of its memory
+    uint16_t name_address = (C64_PEEK(0x37) | (C64_PEEK(0x38) << 8)) - length;
+    for (int i = 0; i < length; i++) {
+        C64_POKE(name_address + i, name[i]);
+    }
+    C64_POKE(0x00B7, length);             // FNLEN
+    C64_POKE(0x00B8, 1);                  // LA, logical file number
+    C64_POKE(0x00B9, 0x60);               // SA, as LOAD leaves it
+    C64_POKE(0x00BB, name_address);       // FNADR
+    C64_POKE(0x00BC, name_address >> 8);
+    uint8_t start_lo = C64_PEEK(0x2B);    // MEMUSS: BASIC passes the start of its program
+    uint8_t start_hi = C64_PEEK(0x2C);
+    C64_POKE(0x00C3, start_lo);
+    C64_POKE(0x00C4, start_hi);
+}
+
 cart_def boot_cart; // static => initialized with all zeros.
 
 static void initBootCart(void *object, void *param)
@@ -522,7 +566,11 @@ SubsysResultCode_e C64_Subsys::executeCommand(SubsysCommand *cmd)
             if (res == FR_OK) {
                 char shown[52];
                 const char *name = x00_load_name(f, cmd->filename.c_str(), shown, sizeof(shown));
-                if (dma_load(f, NULL, 0, name, cmd->mode, c1541_A->get_current_iec_address()) < 0) {
+                int run_code = cmd->mode;
+                if (is_autostart_prg(fm, cmd->path.c_str(), cmd->filename.c_str())) {
+                    run_code |= RUNCODE_REAL_BIT; // the disk is mounted, let the C64 load it
+                }
+                if (dma_load(f, NULL, 0, name, run_code, c1541_A->get_current_iec_address()) < 0) {
                     result = SSRET_INTERNAL_ERROR;
                 }
                 fm->fclose(f);
@@ -839,6 +887,9 @@ int C64_Subsys :: dma_load(File *f, const uint8_t *buffer, const int bufferSize,
             wait_ms(25);
             printf("_");
             c64->stop(false);
+        }
+        if (!(run_code & RUNCODE_JUMP_BIT)) {
+            set_load_parameters(p, strlen(p));
         }
         if (f) {
         	load_file_dma(f, 0);
