@@ -170,6 +170,7 @@ public:
     ~C1541();
 
     static C1541 *get_last_mounted_drive(void);
+    static void report_mount_failure(UserInterface *ui, SubsysResultCode_e result);
     
     void init(void);
 
