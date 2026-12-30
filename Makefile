@@ -73,6 +73,7 @@ openapi_validate:
 host_tests:
 	@$(MAKE) -C software/system/tests
 	@$(MAKE) -C software/filemanager/tests
+	@$(MAKE) -C software/filesystem/tests
 	@$(MAKE) -C software/filetypes/tests
 	@$(MAKE) -C software/io/usb/tests
 	@$(MAKE) -C target/pc/linux/configiotest test
