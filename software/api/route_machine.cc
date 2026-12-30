@@ -62,6 +62,7 @@ static const char *parse_space(ArgsURI &args, MemorySpace_t &space)
 {
     const char *name = args.get_or("space", "c64");
     space.reu = (strcmp(name, "reu") == 0);
+    space.address = 0;
     space.room = 0;
     if (!space.reu && (strcmp(name, "c64") != 0)) {
         return "Invalid space";
@@ -102,7 +103,10 @@ static void *attachment_memory(HTTPReqMessage *req, HTTPRespMessage *resp, const
     }
     REUWriter *writer = attachment_reu(req, resp, func, args);
     if (writer) {
-        writer->set_range(error ? 0 : space.address, space.room);
+        // A request that is going to be refused writes nothing
+        ResponseWrapper unused(resp);
+        bool refused = error || (args->Validate(*func, &unused) != 0);
+        writer->set_range(space.address, refused ? 0 : space.room);
     }
     return writer;
 }
@@ -292,6 +296,7 @@ API_DOC(PUT, machine, writemem,
     PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF, or up to FFFFFF in the REU.", "", "D020")
     PARAM("data", "string", "Bytes to write, hexadecimal, two characters each, 1 to 128 bytes.", "", "0006")
     PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
+    PARAM_ENUM("space", "c64,reu")
     RESPONSE("200", "application/json", "MemoryWriteResponse", "The range that was written.", "")
     RESPONSE_EXAMPLE("200", "Border and background", "{\n  \"address\" : \"d020-d021\",\n  \"errors\" : []\n}", "")
     RESPONSE_ERROR("400", "Invalid address", "")
@@ -361,7 +366,7 @@ API_DOC(POST, machine, writemem,
     SUMMARY("Upload bytes into C64 memory")
     CAUTION("destructive,idempotent", "Overwrites whatever the running program had at those addresses. Writing the same bytes again changes nothing further.")
     DESCRIPTION("The same DMA write as the PUT form, with the bytes in the request body instead "
-                "of the URL, which raises the limit from 128 bytes to 65536. The body may be sent "
+                "of the URL, which raises the limit from 128 bytes to all of the memory. The body may be sent "
                 "raw or as a multipart file part. The write may not pass the end of the memory.\n"
                 "\n"
                 "With space=reu the bytes go to the memory of the REU instead, up to its size in the "
@@ -370,10 +375,12 @@ API_DOC(POST, machine, writemem,
     PATH("/v1/machine:writemem", "uploadMemory", "")
     PARAM("address", "string", "Start address in hexadecimal, 0000 to FFFF, or up to FFFFFF in the REU.", "", "0801")
     PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
+    PARAM_ENUM("space", "c64,reu")
     BODY("application/octet-stream", "", "The bytes to write.")
     BODY("multipart/form-data", "FileUpload", "The bytes to write, as a file part.")
     RESPONSE("200", "application/json", "MemoryWriteResponse", "The range that was written.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
+    RESPONSE_ERROR("400", "Use this API call to write at least one byte!", "")
     RESPONSE_ERROR("400", "Memory write exceeds location $FFFF", "")
     RESPONSE_ERROR("400", "Memory write exceeds the size of the REU", "")
     RESPONSE_ERROR("400", "Invalid space", "")
@@ -463,6 +470,7 @@ API_DOC(GET, machine, readmem,
     PARAM("mode", "string", "live reads while the processor runs, where the product can; stop stops it "
           "for the copy.", "live", "stop")
     PARAM("space", "string", "c64 for the memory the C64 sees, reu for the memory of the REU.", "c64", "reu")
+    PARAM_ENUM("space", "c64,reu")
     RESPONSE("200", "application/octet-stream", "", "The bytes read.", "")
     RESPONSE_ERROR("400", "Invalid address", "")
     RESPONSE_ERROR("400", "Invalid length", "")

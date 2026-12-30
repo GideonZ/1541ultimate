@@ -4,7 +4,7 @@
 openapi: '3.1.0'
 info:
   title: Ultimate 64 REST API
-  version: '1.0'
+  version: '1.1'
   summary: REST interface of the Ultimate firmware on the Ultimate 64, Ultimate 64 Elite and Ultimate 64 Elite II.
   description: |2
     Available since release 3.11.
@@ -1771,124 +1771,6 @@ paths:
                   value:
                     errors:
                       - 'PATH DOESN''T EXIST'
-  '/v1/files/{path}:list':
-    get:
-      tags:
-        - Files
-      summary: One directory
-      description: |2-
-        Lists the files and directories in one directory, as the file browser does: hidden files are left out, and on FAT media the directories come first, sorted by name. The path may also be that of a disk image or another file that can be browsed. Without a path, the storage devices are listed.
-
-        Names are not in UTF-8. A character outside ASCII is reported as \u00XX, where XX is the byte to use in a path, URL encoded as %XX.
-      operationId: listDirectory
-      parameters:
-        - name: path
-          in: path
-          required: true
-          description: Path of the directory on the device. It contains slashes and must be URL encoded.
-          schema:
-            type: string
-          example: /Usb0/games
-      responses:
-        '200':
-          description: What is in the directory.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FileListResponse'
-              examples:
-                A directory with a disk image:
-                  value:
-                    path: Usb0/games
-                    files:
-                      - filename: saves
-                        size: 0
-                        extension: ''
-                        directory: true
-                      - filename: disk.d64
-                        size: 174848
-                        extension: D64
-                        directory: false
-                    errors: []
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          description: Not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                'PATH DOESN''T EXIST':
-                  value:
-                    errors:
-                      - 'PATH DOESN''T EXIST'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                DISK ERROR:
-                  value:
-                    errors:
-                      - DISK ERROR
-  '/v1/files:list':
-    get:
-      tags:
-        - Files
-      summary: The storage devices
-      description: |2-
-        Lists the files and directories in one directory, as the file browser does: hidden files are left out, and on FAT media the directories come first, sorted by name. The path may also be that of a disk image or another file that can be browsed. Without a path, the storage devices are listed.
-
-        Names are not in UTF-8. A character outside ASCII is reported as \u00XX, where XX is the byte to use in a path, URL encoded as %XX.
-      operationId: listRoot
-      responses:
-        '200':
-          description: What is in the directory.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/FileListResponse'
-              examples:
-                A directory with a disk image:
-                  value:
-                    path: Usb0/games
-                    files:
-                      - filename: saves
-                        size: 0
-                        extension: ''
-                        directory: true
-                      - filename: disk.d64
-                        size: 174848
-                        extension: D64
-                        directory: false
-                    errors: []
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          description: Not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                'PATH DOESN''T EXIST':
-                  value:
-                    errors:
-                      - 'PATH DOESN''T EXIST'
-        '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                DISK ERROR:
-                  value:
-                    errors:
-                      - DISK ERROR
   /v1/help:
     get:
       tags:
@@ -2485,6 +2367,9 @@ paths:
           description: c64 for the memory the C64 sees, reu for the memory of the REU.
           schema:
             type: string
+            enum:
+              - c64
+              - reu
             default: c64
           example: reu
       responses:
@@ -2677,7 +2562,7 @@ paths:
         - Machine
       summary: Upload bytes into C64 memory
       description: |2-
-        The same DMA write as the PUT form, with the bytes in the request body instead of the URL, which raises the limit from 128 bytes to 65536. The body may be sent raw or as a multipart file part. The write may not pass the end of the memory.
+        The same DMA write as the PUT form, with the bytes in the request body instead of the URL, which raises the limit from 128 bytes to all of the memory. The body may be sent raw or as a multipart file part. The write may not pass the end of the memory.
 
         With space=reu the bytes go to the memory of the REU instead, up to its size in the settings. They are written while they come in: when they don't fit, the call answers 400, but the part that fits has been written.
 
@@ -2702,6 +2587,9 @@ paths:
           description: c64 for the memory the C64 sees, reu for the memory of the REU.
           schema:
             type: string
+            enum:
+              - c64
+              - reu
             default: c64
           example: reu
       requestBody:
@@ -2733,6 +2621,10 @@ paths:
                   value:
                     errors:
                       - Invalid address
+                'Use this API call to write at least one byte!':
+                  value:
+                    errors:
+                      - 'Use this API call to write at least one byte!'
                 Memory write exceeds location $FFFF:
                   value:
                     errors:
@@ -2819,6 +2711,9 @@ paths:
           description: c64 for the memory the C64 sees, reu for the memory of the REU.
           schema:
             type: string
+            enum:
+              - c64
+              - reu
             default: c64
           example: reu
       responses:
@@ -3929,31 +3824,6 @@ components:
                 extension:
                   type: string
                   description: Extension, upper case, without a dot.
-    FileListResponse:
-      allOf:
-        - $ref: '#/components/schemas/ErrorResponse'
-        - type: object
-          properties:
-            path:
-              type: string
-              description: Path as the request spelled it.
-            files:
-              type: array
-              items:
-                type: object
-                properties:
-                  filename:
-                    type: string
-                    description: Long file name as stored.
-                  size:
-                    type: integer
-                    description: Size in bytes.
-                  extension:
-                    type: string
-                    description: Extension, upper case, without a dot.
-                  directory:
-                    type: boolean
-                    description: Whether it is a directory.
     FileUpload:
       type: object
       description: A multipart form with the payload as a file part. The firmware takes the name from the part, or from the Content-Disposition header when the body is sent raw instead.
@@ -4337,4 +4207,4 @@ components:
               type: string
               description: Version of the REST interface itself, not of the firmware.
               examples:
-                - '1.0'
+                - '1.1'

@@ -848,19 +848,6 @@ class FilesApi:
     def exists(self, path: str) -> bool:
         return self.info(path) is not None
 
-    def list(self, path: str = "") -> list[dict[str, object]] | None:
-        """The entries of a directory, or None when it does not exist (HTTP 404)."""
-        target = f"/v1/files/{_quote_path(path)}:list" if path else "/v1/files:list"
-        code, _, body = self._rest.request("GET", target)
-        if code == 404:
-            return None
-        if code != 200:
-            raise Failure(f"{target} returned HTTP {code}: {body[:160]!r}")
-        entries = _errors(_json(body, target), target).get("files")
-        if not isinstance(entries, list):
-            raise Failure(f"{target}: no list of files in the answer")
-        return entries
-
     def _create(self, kind: str, path: str, params: dict[str, object]) -> None:
         target = f"/v1/files/{_quote_path(path)}:create_{kind}"
         code, _, body = self._rest.request("PUT", target, params=params)
