@@ -29,6 +29,7 @@
 
 #ifndef NOT_ULTIMATE
 #include "filemanager.h"
+#include "page_number.h"
 #endif
 
 #include <stdint.h>

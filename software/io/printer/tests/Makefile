@@ -13,7 +13,7 @@ spool:
 
 printer-cmd:
 	mkdir -p build
-	cp ../iec_printer.cc ../iec_printer.h ../printer_spool.h ../plotter_1520.h build/
+	cp ../iec_printer.cc ../iec_printer.h ../printer_spool.h ../plotter_1520.h ../page_number.h build/
 	sed 's|(int) FS_ROOT "printer"|0|' ../iec_printer.cc > build/iec_printer.cc
 	$(CXX) $(CMDFLAGS) printer_cmd_test.cpp build/iec_printer.cc ../plotter_1520.cc -lpthread -o cmdTest
 	timeout 120 ./cmdTest

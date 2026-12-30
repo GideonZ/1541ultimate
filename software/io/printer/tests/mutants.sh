@@ -27,7 +27,7 @@ spool() { # name perl-expression
 printer() { # name perl-expression, on iec_printer.cc (built as the Makefile does)
     want "$1" || return 0
     mkdir -p "$tmp/p"
-    cp ../iec_printer.h ../printer_spool.h ../plotter_1520.h "$tmp/p/"
+    cp ../iec_printer.h ../printer_spool.h ../plotter_1520.h ../page_number.h "$tmp/p/"
     sed 's|(int) FS_ROOT "printer"|0|' ../iec_printer.cc | perl -0pe "$2" > "$tmp/p/iec_printer.cc"
     sed 's|(int) FS_ROOT "printer"|0|' ../iec_printer.cc > "$tmp/p/orig.cc"
     if cmp -s "$tmp/p/orig.cc" "$tmp/p/iec_printer.cc"; then echo "$1: MUTATION DID NOT APPLY"; return 1; fi
@@ -96,4 +96,8 @@ printer type-changed-not-flushed 's/if \(ctl\.type_changed\)\n\s+p->flush\(\);//
 printer task-does-not-publish-flush 's/p->spool\.flush_done\(ctl\.flush_gen\);//g' || bad=1
 printer waiting-text-into-next-page 's/flush\(\);                \/\* text that waits/close_file();           \/* text that waits/; s/buffer_pointer = 0;     \/\* \.\.\. and never/;                       \/* ... and never/' || bad=1
 printer waiting-text-under-new-name 's/if \(buffer_pointer && \(output_type == PRINTER_RAW_OUTPUT/if (0 && (output_type == PRINTER_RAW_OUTPUT/' || bad=1
+# the plotter's files: the first free number instead of the one after the highest, and a file that is there taken
+printer plotter-number-fills-gaps 's/int number = highest_page_number\(fm, path, basename, "svg"\) \+ 1;/int number = 1;/' || bad=1
+printer plotter-number-png        's/basename, "svg"\)/basename, "png")/' || bad=1
+printer plotter-stops-at-999      's/if \(number > 999\)\n\s+number = 1;//' || bad=1
 exit $bad

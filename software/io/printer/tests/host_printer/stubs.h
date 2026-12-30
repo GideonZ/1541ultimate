@@ -13,6 +13,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 #include <atomic>
 #include <pthread.h>
 #include "FreeRTOS.h"
@@ -47,7 +48,19 @@ typedef int FRESULT;
 
 struct JSON_Object;
 struct StreamTextLog { };
-struct Path;
+struct Path { std::string dir; void cd(const char *d) { dir = d; } };
+#define AM_DIR 0x10
+struct FileInfo {
+    char *lfname; uint8_t attrib;
+    FileInfo(const char *n, uint8_t a) : lfname(strdup(n)), attrib(a) { }
+    ~FileInfo() { free(lfname); }
+};
+template <class T> struct IndexedList {
+    std::vector<T> v;
+    IndexedList(int, T) { }
+    int get_elements() { return (int)v.size(); }
+    T operator[](int i) { return v[i]; }
+};
 
 struct t_cfg_definition {
     uint8_t id;
@@ -200,6 +213,16 @@ struct FileManager {
         return 0;
     }
     std::set<std::string> host_files;       /* made with FA_CREATE_NEW; a test may delete them */
+    std::set<std::string> host_dirs;
+    Path *get_new_path(const char *) { return new Path; }
+    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &list, const char *)
+    {
+        for (int d = 0; d < 2; d++)
+            for (const std::string &n : d ? host_dirs : host_files)
+                if (n.rfind('/') == p->dir.size() && !n.compare(0, p->dir.size(), p->dir))
+                    list.v.push_back(new FileInfo(n.c_str() + p->dir.size() + 1, d ? AM_DIR : 0));
+        return 0;
+    }
     FRESULT fopen(const char *name, int flags, File **f)
     {
         if (flags & FA_CREATE_NEW) {

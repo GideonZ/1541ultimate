@@ -5,6 +5,7 @@
  * stay open.
  */
 #include "host_printer/stubs.h"
+#include <sstream>
 #include <pthread.h>
 #include <unistd.h>
 #include <atomic>
@@ -509,7 +510,7 @@ static void test_plotter(void)
     send(p, 0x61, "D,200,0\r");
     CHECK(wait_until([] { return rec.files_created == 4; }, 2000));
 
-    /* the numbers go on, a file that is there is skipped, and they start at 001 again when the files are gone */
+    /* the numbers go on, a file that is there is skipped, and they start at 001 again when all files are gone */
     std::set<std::string> &files = FileManager::getFileManager()->host_files;
     CHECK(!strcmp(rec.last_name, "/other-003.svg"));
     files.insert("/other-004.svg");
@@ -526,6 +527,34 @@ static void test_plotter(void)
     send(p, 0x61, "D,100,0\r");
     CHECK(wait_until([] { return rec.files_created == 7; }, 2000));
     CHECK(!strcmp(rec.last_name, "/other-002.svg"));
+
+    /* always one more than the highest number in use, as calcPageNum does for the PNG files: gaps stay */
+    static const struct { const char *files; const char *next; } numbers[] = {
+        { "",                                                        "/usb/other-001.svg" },
+        { "/usb/other-001.svg /usb/other-002.svg /usb/other-003.svg", "/usb/other-004.svg" },
+        { "/usb/other-002.svg /usb/other-003.svg",                   "/usb/other-004.svg" },
+        { "/usb/other-005.svg /usb/other-006.svg",                   "/usb/other-007.svg" },
+        { "/usb/other-001.svg /usb/other-003.svg",                   "/usb/other-004.svg" },
+        /* what does not count: other names, types and folders */
+        { "/usb/other-007.png /usb/othe-008.svg /usb/another-009.svg /usb/other-1234.svg /usb/other-01.svg "
+          "/usb/other-0a1.svg /usb/other-010.svgx /usb/other010.svg /other-011.svg /usb/sub/other-012.svg", "/usb/other-001.svg" },
+        /* after 999, what is still free */
+        { "/usb/other-001.svg /usb/other-003.svg /usb/other-999.svg", "/usb/other-002.svg" },
+    };
+    host_cfg->strings[0x31] = "/usb/other"; p->effectuate_settings();
+    for (unsigned i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+        menu(p, &ui, MENU_FLUSH);
+        files.clear();
+        std::istringstream names(numbers[i].files);
+        for (std::string n; names >> n; )
+            files.insert(n);
+        FileManager::getFileManager()->host_dirs.insert("/usb/other-500.svg");
+        static int before;
+        before = rec.files_created;
+        send(p, 0x61, "D,200,0\r"); send(p, 0x61, "D,100,0\r");
+        CHECK(wait_until([] { return rec.files_created == before + 1; }, 2000));
+        CHECK(!strcmp(rec.last_name, numbers[i].next));
+    }
 }
 
 /* One test in a thread with a bounded time: a test that blocks fails a check, it does not hang. */

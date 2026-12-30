@@ -40,6 +40,7 @@
 #include "filemanager.h"
 #include "mystring.h"
 #include "mps_printer.h"
+#include "page_number.h"
 #include "printer_spool.h"
 #include "plotter_1520.h"
 
@@ -91,7 +92,7 @@ class PlotterFile : public Plotter1520
         FileManager *fm;
         File *f;
         char basename[64];          /* its own copy: the caller changes the string before it says so */
-        int page_num;               /* the number to try next */
+        Path *path;                 /* to look for the numbers that are in use */
         char filename[80];
 
     protected:
