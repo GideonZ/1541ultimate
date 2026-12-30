@@ -63,6 +63,7 @@ FRESULT DirectoryT64 :: get_entry(FileInfo &f)
 	f.date    = 0;
 	f.time    = 0;
     f.extension[0] = '\0';
+    f.name_format = NAME_FORMAT_NOTYPE;
 
 	if(idx == 0) {
 	    fres = t64_file->seek(0); // rewind

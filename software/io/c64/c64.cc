@@ -388,29 +388,22 @@ void C64::set_emulation_flags(void)
 {
     cart_def *def = &current_cart_def;
 
-    C64_REU_ENABLE = 0;
-    C64_SAMPLER_ENABLE = 0;
-    if (getFpgaCapabilities() & CAPAB_COMMAND_INTF) {
-        CMD_IF_SLOT_ENABLE = 0;
-    }
-
+    // Each of these is written once, with the value it is to have. After a program is started,
+    // C64_Subsys::restoreCart() comes here while that program runs, and it must not see the REU
+    // or the command interface go away for a moment.
     C64_REU_SIZE = cfg->get_value(CFG_C64_REU_SIZE);
-    if (cfg->get_value(CFG_C64_REU_EN) == 1) {
-        C64_REU_ENABLE = 1;
-    }
+    C64_REU_ENABLE = (cfg->get_value(CFG_C64_REU_EN) == 1) ? 1 : 0;
+
+    bool sampler = false;
     if (getFpgaCapabilities() & CAPAB_SAMPLER) {
-        printf("Sampler found in FPGA... IO map: ");
-        if (cfg->get_value(CFG_C64_MAP_SAMP)) {
-            printf("Enabled!\n");
-            C64_SAMPLER_ENABLE = 1;
-        } else {
-            printf("disabled.\n");
-        }
+        sampler = cfg->get_value(CFG_C64_MAP_SAMP) != 0;
+        printf("Sampler found in FPGA... IO map: %s\n", sampler ? "Enabled!" : "disabled.");
     }
+    C64_SAMPLER_ENABLE = sampler ? 1 : 0;
+
     if (getFpgaCapabilities() & CAPAB_COMMAND_INTF) {
-        int choice = cfg->get_value(CFG_CMD_ENABLE);
-        CMD_IF_SLOT_ENABLE = !!choice;
         CMD_IF_SLOT_BASE = 0x47; // $$DF1C
+        CMD_IF_SLOT_ENABLE = cfg->get_value(CFG_CMD_ENABLE) ? 1 : 0;
     }
 
 #if U64

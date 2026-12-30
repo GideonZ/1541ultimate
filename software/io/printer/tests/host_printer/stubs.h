@@ -62,13 +62,15 @@ struct Record {
     std::atomic<int> progress_steps, ui_violations;   /* steps drawn; screen use in a state or a task where it is not allowed */
     std::atomic<int> file_is_open;
     char popup_text[128];
-    std::atomic<int> interpreted_bytes;
+    std::atomic<int> interpreted_bytes, written_bytes;
+    char last_name[64];                     /* of the last file that was opened */
     Record() { reset(); }
     void reset()
     {
         configure = readdress = form_feed = mps_reset = file_opens = file_closes = 0;
         popups = 0; popup_text[0] = 0; progress_steps = ui_violations = 0;
-        progress_shown = progress_hidden = file_is_open = interpreted_bytes = 0;
+        progress_shown = progress_hidden = file_is_open = interpreted_bytes = written_bytes = 0;
+        last_name[0] = 0;
     }
 };
 extern Record rec;
@@ -168,16 +170,17 @@ struct File {
     File() : size(0) { rec.file_is_open = 1; }
     uint32_t get_size() { return size; }
     int seek(uint32_t) { return 0; }
-    int write(const void *, uint32_t n, uint32_t *w) { *w = n; return 0; }
+    int write(const void *, uint32_t n, uint32_t *w) { *w = n; rec.written_bytes += n; return 0; }
 };
 struct FileSystem {
     static const char *get_error_string(FRESULT) { return "error"; }
 };
 struct FileManager {
     static FileManager *getFileManager(void) { static FileManager f; return &f; }
-    FRESULT fopen(const char *, const char *, int, File **f)
+    FRESULT fopen(const char *, const char *name, int, File **f)
     {
         rec.file_opens++;
+        strncpy(rec.last_name, name, sizeof(rec.last_name) - 1);
         *f = new File;
         return 0;
     }

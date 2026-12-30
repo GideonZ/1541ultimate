@@ -113,17 +113,24 @@ SubsysResultCode_e FileTypeD64 :: runDisk_st(SubsysCommand *cmd)
 {
     // First command is to mount the disk
     SubsysCommand *drvcmd = new SubsysCommand(cmd->user_interface, SUBSYSID_DRIVE_A, MENU_1541_MOUNT_D64, cmd->mode, cmd->path.c_str(), cmd->filename.c_str());
-    drvcmd->execute();
-    
+    SubsysResultCode_t result = drvcmd->execute();
+    if (result.status != SSRET_OK) {
+        // Drive A still holds another disk, or none. Don't start a program from that.
+        C1541 :: report_mount_failure(cmd->user_interface, result.status);
+        return result.status;
+    }
+
     ConfigIO :: S_load_associated_config(cmd);
     
     // Second command is to perform a load"*",8,1
     char *drvId = "H";
     drvId[0] = 0x40 + c1541_A->get_current_iec_address();
     SubsysCommand *c64cmd = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DRIVE_LOAD, RUNCODE_MOUNT_LOAD_RUN, drvId, "*");
-    c64cmd->execute();
+    // the drive letter is the path of this command; COPY_UI_PATH wants the browser's
+    c64cmd->browser_path = cmd->path;
+    result = c64cmd->execute();
 
-    return SSRET_OK;
+    return result.status;
 }
 
 SubsysResultCode_e FileTypeD64 :: loadMP3_st(SubsysCommand *cmd)

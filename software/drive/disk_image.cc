@@ -540,17 +540,19 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
             }
             expect_data = true;
 
+            // A rejected header must not take the data block behind it, whether
+            // or not there is room to report why.
             if (t != trackNumber) {
+                expect_data = false;
                 if (st && (statlen > 0)) {
                     *(st++) = 0xE1;
                     statlen--;
-                    expect_data = false;
                 }
             } else if (s >= maxSector) {
+                expect_data = false;
                 if (st && (statlen > 0)) {
                     *(st++) = 0xE2;
                     statlen--;
-                    expect_data = false;
                 }
             }
             if (expect_data) {
@@ -576,17 +578,15 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
                 conv_5bytes_gcr2bin(&gcr_data, &header[4]);
                 *(dest++) = header[4];
 
+                uint8_t chk = 0;
+                for (int i = 0; i < 256; i++) {
+                    chk ^= *(binarySector++);
+                }
+                if (chk == header[5]) {
+                    current = pntr;
+                }
                 if (st && (statlen > 0)) {
-                    uint8_t chk = 0;
-                    for (int i = 0; i < 256; i++) {
-                        chk ^= *(binarySector++);
-                    }
-                    if (chk != header[5]) {
-                        *(st++) = 0xE3;
-                    } else {
-                        *(st++) = 0x00;
-                        current = pntr;
-                    }
+                    *(st++) = (chk == header[5]) ? 0x00 : 0xE3;
                     statlen--;
                 }
             }

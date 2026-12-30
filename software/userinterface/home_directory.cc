@@ -11,8 +11,7 @@ HomeDirectory::HomeDirectory(UserInterface *ui, TreeBrowser *browser)
     fm = FileManager :: getFileManager();
     path = fm->get_new_path("HomeDirectory");
     path->cd(ui->cfg->get_string(CFG_USERIF_HOME_DIR));
-    setHomeDirectory(path->get_path());
-    
+
     observerQueue = new ObserverQueue("HomeDir");
     fm->registerObserver(observerQueue);
 
@@ -33,13 +32,16 @@ HomeDirectory::~HomeDirectory()
     vTaskDelete(NULL);
 }
 
+// Reads the setting each time, as it can change, and also applies when the home directory is not
+// entered on startup and no HomeDirectory object is made.
 const char* HomeDirectory::getHomeDirectory(void) {
+    Path home;
+    ConfigStore *cfg = ConfigManager :: getConfigManager()->find_store((uint32_t)CFG_USERIF_STORE_ID);
+    if (cfg) {
+        home.cd(cfg->get_string(CFG_USERIF_HOME_DIR));
+    }
+    strncpy(home_directory, home.get_path(), sizeof(home_directory) - 1);
     return home_directory;
-}
-
-void HomeDirectory::setHomeDirectory(const char* path)
-{
-    strncpy((char*)home_directory, path, 1023);
 }
 
 void HomeDirectory::poll_home_directory(void *a)

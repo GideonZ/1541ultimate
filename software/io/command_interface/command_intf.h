@@ -76,7 +76,7 @@ class CommandInterface : public SubSystem
 
     Message incoming_command;
     uint8_t target;    
-    void copy_result(Message *data, Message *status);
+    void copy_result(Message *data, Message *status, uint8_t also = 0);
     void reply_to_command(Message *data, Message *status, bool no_reply);
 
     // A deferred command (see command_defer); pending_target is CMD_TARGET_NONE when there
