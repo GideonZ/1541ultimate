@@ -11,7 +11,8 @@ static char printed[8192];
 
 #define CHECK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
-void *operator new[](size_t n) { live++; return malloc(n); }
+// Filled, so that a byte nobody has set shows up in the flash
+void *operator new[](size_t n) { live++; void *p = malloc(n); memset(p, 0xA5, n); return p; }
 void operator delete[](void *p) noexcept { if (p) live--; free(p); }
 void operator delete[](void *p, size_t) noexcept { if (p) live--; free(p); }
 
@@ -112,6 +113,32 @@ static void run(Run &r, bool header, int a0 = 0, int a1 = 0, int a2 = 0, int a3 
     for (int i = 0; i < 0x400; i++) if (r.f.mem[i] || r.f.mem[0x1C00 + i]) { CHECK(!"neighbour changed"); break; }
 }
 
+// An image that ends where its memory ends. The rest of the last page is written as 0xFF, and
+// AddressSanitizer sees every byte that is read behind the image.
+static void run_exact(bool header, int length, bool erases)
+{
+    // prog_flash.cc does not erase the sector it wrote last again: let that be another one
+    TestFlash other;
+    memset(other.mem, 0xFF, sizeof(other.mem));
+    CHECK(flash_buffer_at(&other, &scr, 0x3C00, false, image, image + 256, "", "Other"));
+    uint8_t *exact = (uint8_t *)malloc(length);
+    memcpy(exact, image, length);
+    Run r;
+    memset(&r.ui, 0, sizeof(r.ui));
+    r.f.erases = erases;
+    memset(r.f.mem, 0, sizeof(r.f.mem));
+    firmware_changed = false;
+    CHECK(flash_with_retry(&r.f, &scr, &r.ui, 0x400, header, exact, exact + length, "V1", "Exact"));
+    CHECK(!r.ui.asked);
+    int total = length + (header ? 16 : 0);
+    int pages = (total + 255) / 256;
+    const uint8_t *p = r.f.mem + 0x400;
+    CHECK(!memcmp(p + total - length, exact, length));
+    CHECK(r.f.written == pages);
+    for (int i = total; i < pages * 256; i++) if (p[i] != 0xFF) { CHECK(!"tail is not 0xFF"); break; }
+    free(exact);
+}
+
 // The same image once more, over itself
 static void run2(Run &r, bool header)
 {
@@ -163,6 +190,11 @@ int main()
         { Run r; r.f.erases = false; r.f.bad_write = 3; run(r, h, 1); CHECK(r.ui.asked == 1); CHECK(!r.f.erased[1]); }
         // and nobody can tell what is in it then, also when it reads as before
         { Run r; r.f.erases = false; run(r, h); r.f.bad_early = 3; run2(r, h); CHECK(strstr(r.ui.last, "Do NOT")); }
+    }
+    // the last page: short, one byte, one byte missing, and full
+    static const int lengths[] = { 6000, 1, 255, 257, 4095, 239, 241, 4096, 4080 };
+    for (int i = 0; i < (int)(sizeof(lengths) / sizeof(lengths[0])); i++) {
+        for (int k = 0; k < 4; k++) run_exact(k & 1, lengths[i], k & 2);
     }
     // the second image fails: the first one, right in front of it, stays whole
     {

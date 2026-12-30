@@ -56,13 +56,14 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
     int page = address / page_size;
     char *p;
     char *verify_buffer = new char[page_size];
+    char *last_page = new char[page_size];
     uint8_t *bin = NULL;
     bool ok = true;
 
     //console_print(screen, "            \n");
     if(header) {
         console_print(screen, "Flashing  \033\027%s\033\037,\n  version \033\027%s\033\037..\n", descr, version);
-        bin = new uint8_t[length+16+page_size]; // the last page is written and verified whole
+        bin = new uint8_t[length+16];
 
         // For backward compatibility reasons, the length is always stored as BIG ENDIAN
         // The bootloader should deal with this, regardless of the endianness of the CPU.
@@ -99,6 +100,12 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
 				}
 			}
 		}
+        if (length < page_size) {
+            // A page is written and verified whole: what the image does not fill stays as erased
+            memset(last_page, 0xFF, page_size);
+            memcpy(last_page, p, length);
+            p = last_page;
+        }
         console_print(screen, "Programming %d  \r", page);
         int retry = 3;
         while(retry > 0) {
@@ -130,6 +137,7 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
     }
     // An updater may try again after a failure, so these can't be left behind
     delete[] verify_buffer;
+    delete[] last_page;
     delete[] bin;
     if (!ok && failed_sector) {
         *failed_sector = flash->page_to_sector(page);
