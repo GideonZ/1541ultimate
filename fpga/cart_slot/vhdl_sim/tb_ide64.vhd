@@ -777,6 +777,8 @@ begin
             end loop;
             usb_fw(4);
             check_count(usb_txn, n, "FT245 bytes sent in pairs until full");
+            -- 'cannot send' comes at 240 bytes: 239 are not enough, and 241 are seen too
+            check_count(n, 240 + odd, "FT245 bytes sent when it says it cannot send");
         end procedure;
     begin
         reset <= '1';

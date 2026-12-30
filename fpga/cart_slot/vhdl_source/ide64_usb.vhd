@@ -82,8 +82,8 @@ begin
     rx_empty <= '1' when rx_head = rx_tail else '0';
     tx_full  <= '1' when tx_head + 1 = tx_tail else '0';
 
-    -- IDEDOS looks at bit 7 of $DE5E once and then sends two bytes (a few more in a
-    -- command). So 'cannot send' comes while there is still room for 15 bytes.
+    -- IDEDOS 0.91 looks at bit 7 of $DE5E once and then sends two bytes. So 'cannot send'
+    -- comes while there is still room for 15 bytes.
     tx_used  <= tx_head - tx_tail;
     tx_busy  <= '1' when tx_used(7 downto 4) = "1111" else '0';
 
