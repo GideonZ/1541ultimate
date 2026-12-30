@@ -136,18 +136,6 @@ bool FileTypeSID ::ConfigSIDs(void)
 /*************************************************************/
 /* SID File Browser Handling                                 */
 /*************************************************************/
-
-// Replaces the extension of a file name, which can have a path in front and so be of any length.
-static void with_extension(const char *filename, const char *ext, mstring &result)
-{
-    int size = strlen(filename) + strlen(ext) + 2;
-    char *buffer = new char[size];
-    strcpy(buffer, filename);
-    set_extension(buffer, ext, size);
-    result = buffer;
-    delete[] buffer;
-}
-
 FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
 {
     printf("Creating SID type from info: %s\n", node->getName());
@@ -160,9 +148,12 @@ FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
     path_string = node->getPath()->get_path();
     file_string = node->getName();
 
-    mstring ssl("SONGLENGTHS/");
-    ssl += node->getName();
-    with_extension(ssl.c_str(), ".ssl", ssl_filename);
+    char temp[92];
+    strcpy(temp, "SONGLENGTHS/");
+    strncat(temp, node->getName(), 79);
+    temp[91] = 0;
+    set_extension(temp, ".ssl", 92);
+    ssl_filename = temp;
 
     FileInfo *inf = node->getInfo();
     mus_file = strcmp(inf->extension, "MUS") == 0 || strcmp(inf->extension, "STR") == 0;
@@ -559,10 +550,13 @@ bool FileTypeSID ::tryLoadStereoMus(int offset)
     if (mus_file) {
         File *strFile;
 
-        mstring filename;
-        with_extension(file_string.c_str(), ".str", filename);
+        char filename[80];
+        strncpy(filename, file_string.c_str(), 79);
+        filename[79] = 0;
 
-        if (fm->fopen(path_string.c_str(), filename.c_str(), FA_READ, &strFile) == FR_OK) {
+        set_extension(filename, ".str", 80);
+
+        if (fm->fopen(path_string.c_str(), filename, FA_READ, &strFile) == FR_OK) {
             if (strFile->seek(2) != FR_OK) { // skip first 2 bytes
                 fm->fclose(strFile);
                 return false;
@@ -591,18 +585,20 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     int error = 0;
     int length;
 
-    mstring filename(file_string);
+    char filename[80];
+    strncpy(filename, file_string.c_str(), 79);
+    filename[79] = 0;
 
     if (mus_file && !sid_file) {
         // when .str file is selected, first load the .mus file
-        with_extension(file_string.c_str(), ".mus", filename);
+        set_extension(filename, ".mus", 80);
     }
 
     // reload header, reset state of file
     uint32_t *magic = (uint32_t *)sid_header;
     if (!file) {
-        printf("Open: '%s' / '%s'\n", path_string.c_str(), filename.c_str());
-        if (fm->fopen(path_string.c_str(), filename.c_str(), FA_READ, &file) != FR_OK) {
+        printf("Open: '%s' / '%s'\n", path_string.c_str(), filename);
+        if (fm->fopen(path_string.c_str(), filename, FA_READ, &file) != FR_OK) {
             file = NULL;
             return SSRET_CANNOT_OPEN_FILE;
         }
@@ -915,11 +911,13 @@ SubsysResultCode_e FileTypeSID ::play_file(const char *filename, const char *ssl
     FileTypeSID *sid;
     if (!ssl_file) {
         ssl_path = new Path(filename);
-        mstring temp;
-        with_extension(ssl_path->getLastElement(), ".ssl", temp);
+        char temp[80];
+        strncpy(temp, ssl_path->getLastElement(), 80);
+        temp[79] = 0;
+        set_extension(temp, ".ssl", 80);
         ssl_path->cd("..");
         ssl_path->cd("SONGLENGTHS");
-        ssl_path->cd(temp.c_str());
+        ssl_path->cd(temp);
         sid = new FileTypeSID(filename, ssl_path->get_path(), mus);
     } else {
         sid = new FileTypeSID(filename, ssl_file, mus);
