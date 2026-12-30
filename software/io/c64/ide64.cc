@@ -1105,7 +1105,7 @@ void Ide64 :: pclink_serve(int sock)
             out_len = 0;
         }
 
-        // PC -> C64: as much as fits in the RX ring; the rest waits (TCP flow control).
+        // PC -> C64: as much as fits in the empty RX ring; the rest waits (TCP flow control).
         // select() says whether there is something to read, so a failing recv() is a
         // real error or a close, never "no data yet".
         // The last byte in the buffer may be waiting for the one that comes next.
@@ -1150,6 +1150,11 @@ void Ide64 :: pclink_serve(int sock)
             // shifted. A sector starts at an even place in its reply, so the C64 gets an even
             // number of bytes, until nothing more has come for a while.
             int count = (rx_tail - rx_head - 1) & mask;
+            if (rx_head != rx_tail) {
+                // The ring is not written while the C64 reads from it: the next part waits until the
+                // C64 has read everything.
+                count = 0;
+            }
             bool more = true;
             if (count >= in_len - in_pos) {
                 count = in_len - in_pos;
