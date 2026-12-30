@@ -3201,6 +3201,17 @@ static void s11_si116a_long_names(FileManager *fm, IecDrive *dr)
     REQUIRE(s11_read_host_file(fm, path, "THE LONG NAME OF A GAME.PRG", back, sizeof(back)) == 1);
     REQUIRE(s11_read_host_file(fm, path, "THE LONG-NAME OF A GAME.PRG", back, sizeof(back)) == 1);
 
+    // A rename without a type renames neither; with the type it takes the first.
+    snprintf(name, sizeof(name), "R:TWIN=%s\r", twin);
+    expect_command_response(testname, dr, name, "33,SYNTAX ERROR,00,00\r");
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG NAME OF A GAME.PRG", back, sizeof(back)) == 1);
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG-NAME OF A GAME.PRG", back, sizeof(back)) == 1);
+    snprintf(name, sizeof(name), "R:TWIN=%s,PRG\r", twin);
+    expect_command_ok(testname, dr, name);
+    REQUIRE(s11_read_host_file(fm, path, "TWIN.PRG", back, sizeof(back)) == 1);
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG NAME OF A GAME.PRG", back, sizeof(back)) == -1);
+    REQUIRE(s11_read_host_file(fm, path, "THE LONG-NAME OF A GAME.PRG", back, sizeof(back)) == 1);
+
     // A directory: into it by the name it lists with.
     REQUIRE(fm->create_dir("/Fat/s11_si116l/GAMES COLLECTION VOLUME 1") == FR_OK);
     REQUIRE(fm->create_dir("/Fat/s11_si116l/GAMES COLLECTION VOLUME 2") == FR_OK);
