@@ -13,7 +13,8 @@ extern "C" {
 
 class REUWriter
 {
-    size_t file_size;    
+    size_t file_size;
+    bool complete;   // one file is in; what other parts of the form hold is ignored
     uint32_t offset; // where in the REU the data goes
     uint32_t limit;  // how much fits there; the rest is counted, but not written
     HTTPReqMessage *req;
@@ -27,6 +28,7 @@ public:
         args = NULL;
         func = NULL;
         file_size = 0;
+        complete = false;
         offset = 0;
         limit = REU_MAX_SIZE;
     }
@@ -67,12 +69,12 @@ public:
             case eStart:
                 break;
             case eDataStart:
-                file_size = 0;
-                break;
             case eSubHeader:
-                file_size = 0;
                 break;
             case eDataBlock:
+                if (complete) {
+                    break;
+                }
                 len = block->length;
                 if (file_size < limit) {
                     int fits = (len > (int)(limit - file_size)) ? (int)(limit - file_size) : len;
@@ -81,6 +83,7 @@ public:
                 file_size += len;
                 break;
             case eDataEnd:
+                complete = true;
                 break;
             case eTerminate:
                 printf("Uploaded data to REU has size %d:\n", (int)file_size);
