@@ -1540,7 +1540,8 @@ FRESULT FileManager::create_dir(Path *path, const char *name)
     return fres;
 }
 
-FRESULT FileManager::fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite)
+// Hidden files in a directory are only copied when asked for, as in get_directory().
+FRESULT FileManager::fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite, bool hidden)
 {
     printf("Copying %s to %s\n", filename, dest);
     FileInfo *info = new FileInfo(INFO_SIZE); // I do not use the stack here for the whole structure, because
@@ -1564,12 +1565,12 @@ FRESULT FileManager::fcopy(const char *path, const char *filename, const char *d
             if ((dir_create_result == FR_OK) || (dir_create_result == FR_EXIST)) {
                 IndexedList<FileInfo *> *dirlist = new IndexedList<FileInfo *>(16, NULL);
                 sp->cd(filename);
-                FRESULT get_dir_result = get_directory(sp, *dirlist, NULL);
+                FRESULT get_dir_result = get_directory(sp, *dirlist, NULL, hidden);
                 if (get_dir_result == FR_OK) {
                     dp->cd(filename);
                     for (int i = 0; i < dirlist->get_elements(); i++) {
                         FileInfo *el = (*dirlist)[i];
-                        ret = fcopy(sp->get_path(), el->lfname, dp->get_path(), el->lfname, overwrite);
+                        ret = fcopy(sp->get_path(), el->lfname, dp->get_path(), el->lfname, overwrite, hidden);
                         if (ret != FR_OK) {
                             break;
                         }
