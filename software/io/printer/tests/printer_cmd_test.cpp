@@ -508,6 +508,24 @@ static void test_plotter(void)
     menu(p, &ui, MENU_FLUSH);
     send(p, 0x61, "D,200,0\r");
     CHECK(wait_until([] { return rec.files_created == 4; }, 2000));
+
+    /* the numbers go on, a file that is there is skipped, and they start at 001 again when the files are gone */
+    std::set<std::string> &files = FileManager::getFileManager()->host_files;
+    CHECK(!strcmp(rec.last_name, "/other-003.svg"));
+    files.insert("/other-004.svg");
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,100,0\r");
+    CHECK(wait_until([] { return rec.files_created == 5; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-005.svg"));
+    menu(p, &ui, MENU_FLUSH);
+    files.clear();
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 6; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-001.svg"));
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,100,0\r");
+    CHECK(wait_until([] { return rec.files_created == 7; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-002.svg"));
 }
 
 /* One test in a thread with a bounded time: a test that blocks fails a check, it does not hang. */

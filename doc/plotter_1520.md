@@ -15,19 +15,19 @@ The plotter is one of the devices that the virtual printer emulates, so it uses 
 |---|---|
 | **IEC printer** | Enabled |
 | **Bus ID** | 6. That is the number of a 1520, and most programs expect it. The setting takes 4 to 7. |
-| **Output file** | The start of the file name, `/Usb0/printer` for example. The drawings are then `/Usb0/printer-000.svg`, `-001.svg` and so on. |
+| **Output file** | The start of the file name, `/Usb0/printer` for example. The drawings are then `/Usb0/printer-001.svg`, `-002.svg` and so on. |
 | **Emulation** | `Commodore 1520 plotter` |
-| **Plotter output type** | `SVG` or `SVG realistic` |
+| **Plotter output** | `SVG ideal` or `SVG realistic` |
 
 The other settings are for the matrix printers. They are greyed out while the plotter is
 selected, and keep their values. **Output type** is one of them. Printer and plotter can't be used at the same time.
 
-**SVG** draws clean, exact lines. **SVG realistic** draws the way the
+**SVG ideal** draws clean, exact lines. **SVG realistic** draws the way the
 mechanism does: slanted lines have steps of 0.2 mm, straight ones are a little shaky, and the pen can
 reach the paper late after a long move, so that a corner stays open. How strong these flaws are is an
 estimate from the drawings in the 1520 manual. The files are larger.
 
-| `SVG` | `SVG realistic` |
+| `SVG ideal` | `SVG realistic` |
 |---|---|
 | ![Three curves, exact](plotter_1520/curve.svg) | ![Three curves with the flaws of the mechanism](plotter_1520/curve_realistic.svg) |
 
@@ -47,11 +47,12 @@ curl -X PUT "http://<address>/v1/configs/Printer%20Settings/IEC%20printer?value=
 - A program that draws later goes on in the same file, below or over what is there, as on a roll of
   paper.
 - To start a new file, open the menu (F5), and choose **Printer**, **Flush/Eject**. A change of the
-  emulation, the plotter output type or the output file does the same, and so does deleting the
+  emulation, the plotter output or the output file does the same, and so does deleting the
   finished file.
 - When the disk is full, the file keeps what was drawn until then. After making room, use
   **Flush/Eject** to go on in a new file.
-- Existing files are never overwritten. The next free number is used, up to 999.
+- Existing files are never overwritten. The next free number is used, up to 999. When number 001 is
+  gone, because you deleted the files, the numbers start there again.
 - **Reset** in the same menu resets the plotter. Data that it has not drawn yet is lost.
 
 The plotter does not imitate the speed of a real one. Nearly all of the time is the program and the

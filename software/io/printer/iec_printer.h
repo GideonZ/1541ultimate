@@ -83,7 +83,7 @@ enum t_printer_event_type {
 
 
 /*======================================================================*/
-/* The files of the plotter: <output file>-000.svg and so on            */
+/* The files of the plotter: <output file>-001.svg and so on            */
 /*======================================================================*/
 
 class PlotterFile : public Plotter1520
@@ -91,7 +91,7 @@ class PlotterFile : public Plotter1520
         FileManager *fm;
         File *f;
         char basename[64];          /* its own copy: the caller changes the string before it says so */
-        int page_num;
+        int page_num;               /* the number to try next */
         char filename[80];
 
     protected:

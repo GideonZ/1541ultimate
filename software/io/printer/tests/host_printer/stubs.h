@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <map>
+#include <set>
 #include <string>
 #include <atomic>
 #include <pthread.h>
@@ -198,9 +199,14 @@ struct FileManager {
         *f = new File;
         return 0;
     }
-    FRESULT fopen(const char *, int flags, File **f)
+    std::set<std::string> host_files;       /* made with FA_CREATE_NEW; a test may delete them */
+    FRESULT fopen(const char *name, int flags, File **f)
     {
-        if (flags & FA_CREATE_NEW) rec.files_created++;
+        if (flags & FA_CREATE_NEW) {
+            if (!host_files.insert(name).second) return FR_EXIST;
+            rec.files_created++;
+            strncpy(rec.last_name, name, sizeof(rec.last_name) - 1);
+        }
         rec.file_opens++;
         *f = new File;
         return 0;

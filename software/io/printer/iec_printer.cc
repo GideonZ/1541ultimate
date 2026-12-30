@@ -81,7 +81,7 @@ uint8_t IecPrinter::ascii_lut[256] =
 /* =======  User interface menu items */
 
 static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR" };
-static const char *pr_plt[] = { "SVG", "SVG realistic" };
+static const char *pr_plt[] = { "SVG ideal", "SVG realistic" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
 static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter",
                                 "Commodore 1520 plotter" };
@@ -96,7 +96,7 @@ static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_FILENAME,   CFG_TYPE_STRING, "Output file",       "%s", NULL,   1, 31, (int) FS_ROOT "printer" },
     { CFG_PRINTER_EMULATION,  CFG_TYPE_ENUM,   "Emulation",         "%s", pr_emu, 0,  4, 0 },
     { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  3, 2 },
-    { CFG_PRINTER_PLOT_TYPE,  CFG_TYPE_ENUM,   "Plotter output type", "%s", pr_plt, 0, 1, 0 },
+    { CFG_PRINTER_PLOT_TYPE,  CFG_TYPE_ENUM,   "Plotter output",    "%s", pr_plt, 0, 1, 0 },
     { CFG_PRINTER_DENSITY,    CFG_TYPE_ENUM,   "Ink density",       "%s", pr_ink, 0,  3, 1 },
     { CFG_PRINTER_PAGETOP,    CFG_TYPE_VALUE,  "Page top margin (default is 5)", "%d", NULL, 0, IEC_PRINTER_PAGE_LINES-1, 5 },
     { CFG_PRINTER_PAGEHEIGHT, CFG_TYPE_VALUE,  "Page height (default is 60)",    "%d", NULL, 1, IEC_PRINTER_PAGE_LINES+1, 60 },
@@ -113,7 +113,7 @@ PlotterFile::PlotterFile()
     fm = FileManager::getFileManager();
     f = NULL;
     basename[0] = 0;
-    page_num = 0;
+    page_num = 1;
 }
 
 void PlotterFile::set_filename(const char *name)
@@ -123,7 +123,7 @@ void PlotterFile::set_filename(const char *name)
     eject();
     strncpy(basename, name, sizeof(basename) - 1);
     basename[sizeof(basename) - 1] = 0;
-    page_num = 0;
+    page_num = 1;
 }
 
 bool PlotterFile::file_do_open(bool new_page)
@@ -133,11 +133,16 @@ bool PlotterFile::file_do_open(bool new_page)
     f = NULL;
     if (new_page)
     {
-        /* The first number that is free */
+        /* The next number that is free. It starts at 001 again when that file is gone. */
+        int number = 1;
         do {
-            sprintf(filename, "%s-%03d.svg", basename, page_num++);
+            sprintf(filename, "%s-%03d.svg", basename, number);
             fres = fm->fopen(filename, FA_WRITE | FA_CREATE_NEW, &f);
-        } while ((fres == FR_EXIST) && (page_num < 1000));
+            if (fres != FR_EXIST)
+                break;
+            number = (number < page_num) ? page_num : number + 1;
+        } while (number < 1000);
+        page_num = number + 1;
     }
     else
     {
