@@ -41,6 +41,10 @@
 #define CFG_PRINTER_ENABLE     0x38
 #define CFG_PRINTER_PAGETOP    0x39
 #define CFG_PRINTER_PAGEHEIGHT 0x3A
+#define CFG_PRINTER_PLOT_TYPE  0x3B
+
+#define EMULATION_PLOTTER      4       /* the entry of pr_emu that is no matrix printer */
+#define OUTPUT_TYPE_SVG        4       /* set_output_type(): the first one of the plotter */
 
 #define MENU_PRINTER_ON        0x1230
 #define MENU_PRINTER_OFF       0x1231
@@ -77,8 +81,10 @@ uint8_t IecPrinter::ascii_lut[256] =
 /* =======  User interface menu items */
 
 static const char *pr_typ[] = { "RAW", "ASCII", "PNG B&W", "PNG COLOR" };
+static const char *pr_plt[] = { "SVG Ideal", "SVG Realistic" };
 static const char *pr_ink[] = { "Low", "Medium", "High", "Squares" };
-static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter" };
+static const char *pr_emu[] = { "Commodore MPS", "Epson FX-80/JX-80", "IBM Graphics Printer", "IBM Proprinter",
+                                "Commodore 1520 Plotter" };
 static const char *pr_cch[] = { "USA/UK", "Denmark", "France/Italy", "Germany", "Spain", "Sweden", "Switzerland" };
 static const char *pr_ech[] = { "Basic", "USA", "France", "Germany", "UK", "Denmark I",
                                 "Sweden", "Italy", "Spain", "Japan", "Norway", "Denmark II" };
@@ -86,18 +92,106 @@ static const char *pr_ich[] = { "International 1", "International 2", "Israel", 
 
 static struct t_cfg_definition iec_printer_config[] = {
     { CFG_PRINTER_ENABLE,     CFG_TYPE_ENUM,   "IEC printer",       "%s", en_dis, 0,  1, 0 },
-    { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  5, 4 },
+    { CFG_PRINTER_ID,         CFG_TYPE_VALUE,  "Bus ID",            "%d", NULL,   4,  7, 4 },
     { CFG_PRINTER_FILENAME,   CFG_TYPE_STRING, "Output file",       "%s", NULL,   1, 31, (int) FS_ROOT "printer" },
+    { CFG_PRINTER_EMULATION,  CFG_TYPE_ENUM,   "Emulation",         "%s", pr_emu, 0,  4, 0 },
     { CFG_PRINTER_TYPE,       CFG_TYPE_ENUM,   "Output type",       "%s", pr_typ, 0,  3, 2 },
+    { CFG_PRINTER_PLOT_TYPE,  CFG_TYPE_ENUM,   "Output type (Plotter)", "%s", pr_plt, 0, 1, 0 },
     { CFG_PRINTER_DENSITY,    CFG_TYPE_ENUM,   "Ink density",       "%s", pr_ink, 0,  3, 1 },
     { CFG_PRINTER_PAGETOP,    CFG_TYPE_VALUE,  "Page top margin (default is 5)", "%d", NULL, 0, IEC_PRINTER_PAGE_LINES-1, 5 },
     { CFG_PRINTER_PAGEHEIGHT, CFG_TYPE_VALUE,  "Page height (default is 60)",    "%d", NULL, 1, IEC_PRINTER_PAGE_LINES+1, 60 },
-    { CFG_PRINTER_EMULATION,  CFG_TYPE_ENUM,   "Emulation",         "%s", pr_emu, 0,  3, 0 },
     { CFG_PRINTER_CBM_CHAR,   CFG_TYPE_ENUM,   "Commodore charset", "%s", pr_cch, 0,  6, 0 },
     { CFG_PRINTER_EPSON_CHAR, CFG_TYPE_ENUM,   "Epson charset",     "%s", pr_ech, 0, 11, 0 },
     { CFG_PRINTER_IBM_CHAR,   CFG_TYPE_ENUM,   "IBM table 2",       "%s", pr_ich, 0,  5, 0 },
     { 0xFF,                   CFG_TYPE_END,    "",                  "",   NULL,   0,  0, 0 }
 };
+
+/* =======  The files of the plotter */
+
+PlotterFile::PlotterFile()
+{
+    fm = FileManager::getFileManager();
+    path = fm->get_new_path("plotter");
+    f = NULL;
+    basename[0] = 0;
+}
+
+void PlotterFile::set_filename(const char *name)
+{
+    if (!strncmp(basename, name, sizeof(basename) - 1))
+        return;         /* this comes with a change of any setting: the drawing goes on */
+    eject();
+    strncpy(basename, name, sizeof(basename) - 1);
+    basename[sizeof(basename) - 1] = 0;
+}
+
+bool PlotterFile::file_do_open(bool new_page)
+{
+    FRESULT fres = FR_OK;
+
+    f = NULL;
+    if (new_page)
+    {
+        /* One more than the highest number in use, like the pages of the printers. After 999 the
+         * numbers that are still free are used. A file that is there is never overwritten. */
+        int number = highest_page_number(fm, path, basename, "svg") + 1;
+        if (number > 999)
+            number = 1;
+        do {
+            sprintf(filename, "%s-%03d.svg", basename, number);
+            fres = fm->fopen(filename, FA_WRITE | FA_CREATE_NEW, &f);
+        } while ((fres == FR_EXIST) && (++number < 1000));
+    }
+    else
+    {
+        fres = fm->fopen(filename, FA_WRITE, &f);
+    }
+    if (fres != FR_OK)
+    {
+        printf("Can't open plotter file %s: %s\n", filename, FileSystem :: get_error_string(fres));
+        f = NULL;
+    }
+    return (f != NULL);
+}
+
+bool PlotterFile::file_do_write(uint32_t pos, const char *data, int length)
+{
+    uint32_t bytes = 0;
+    return (f->seek(pos) == FR_OK) && (f->write(data, length, &bytes) == FR_OK) && (bytes == (uint32_t)length);
+}
+
+void PlotterFile::file_do_close(void)
+{
+    fm->fclose(f);
+    f = NULL;
+}
+
+/* =======  Settings page: the settings that the emulated device has no use for are greyed out. They keep their values. */
+static void show_used_settings(ConfigStore *cfg)
+{
+    static const uint8_t matrix_only[] = {
+        CFG_PRINTER_TYPE, CFG_PRINTER_DENSITY, CFG_PRINTER_PAGETOP, CFG_PRINTER_PAGEHEIGHT,
+        CFG_PRINTER_CBM_CHAR, CFG_PRINTER_EPSON_CHAR, CFG_PRINTER_IBM_CHAR };
+    bool plotter = (cfg->get_value(CFG_PRINTER_EMULATION) == EMULATION_PLOTTER);
+    for (unsigned i = 0; i < sizeof(matrix_only); i++)
+    {
+        if (plotter)
+            cfg->disable(matrix_only[i]);
+        else
+            cfg->enable(matrix_only[i]);
+    }
+    if (plotter)
+        cfg->enable(CFG_PRINTER_PLOT_TYPE);
+    else
+        cfg->disable(CFG_PRINTER_PLOT_TYPE);
+}
+
+static int emulation_changed(ConfigItem *item)
+{
+    item->store->set_need_effectuate();
+    show_used_settings(item->store);
+    return 1;
+}
 
 /* =======  Subsystem creation and registration */
 
@@ -135,6 +229,8 @@ InitFunction iec_printer_init("Printer", init_printer, NULL, NULL, 12);
 
 void IecPrinter::effectuate_settings(void)
 {
+    show_used_settings(cfg);        /* also for values that were loaded, not chosen in the menu */
+
     /* Bus part, on the calling task: the device number and whether the printer is on */
     int new_addr = cfg->get_value(CFG_PRINTER_ID);
     uint8_t new_enable = uint8_t(cfg->get_value(CFG_PRINTER_ENABLE));
@@ -145,9 +241,10 @@ void IecPrinter::effectuate_settings(void)
     PrinterSettings s;
     strncpy(s.filename, cfg->get_string(CFG_PRINTER_FILENAME), sizeof(s.filename) - 1);
     s.filename[sizeof(s.filename) - 1] = 0;
-    s.type = cfg->get_value(CFG_PRINTER_TYPE);
-    s.density = cfg->get_value(CFG_PRINTER_DENSITY);
     s.emulation = cfg->get_value(CFG_PRINTER_EMULATION);
+    s.type = (s.emulation == EMULATION_PLOTTER) ? OUTPUT_TYPE_SVG + cfg->get_value(CFG_PRINTER_PLOT_TYPE)
+                                                : cfg->get_value(CFG_PRINTER_TYPE);
+    s.density = cfg->get_value(CFG_PRINTER_DENSITY);
     s.cbm_charset = cfg->get_value(CFG_PRINTER_CBM_CHAR);
     s.epson_charset = cfg->get_value(CFG_PRINTER_EPSON_CHAR);
     s.ibm_charset = cfg->get_value(CFG_PRINTER_IBM_CHAR);
@@ -425,6 +522,7 @@ IecPrinter::IecPrinter() : SubSystem(SUBSYSID_PRINTER)
 
     /* Create printer settings page in F2 menu */
     register_store(0x4d505300, "Printer Settings", iec_printer_config);
+    cfg->set_change_hook(CFG_PRINTER_EMULATION, emulation_changed);
     cfg->set_sort_order(SORT_ORDER_CFG_PRINTER);
     
     /* Initial values */
@@ -522,6 +620,12 @@ t_channel_retval IecPrinter::push_data(uint8_t b)
 
 t_channel_retval IecPrinter::_push_data(uint8_t b)
 {
+    if (output_type == PRINTER_SVG_OUTPUT)
+    {
+        plotter.data(b);
+        return IEC_OK;
+    }
+
     if (output_type == PRINTER_ASCII_OUTPUT)
     {
         if ((buffer[buffer_pointer] = ascii_lut[b]))
@@ -594,6 +698,8 @@ t_channel_retval IecPrinter::push_ctrl(uint16_t b)
             break;
         default:
             value = (uint8_t)(b & 7);
+            if ((b & 0xF8) != 0x60)     /* open, close, or a channel above 7: the plotter ignores them */
+                value |= IEC_PRINTER_OTHER_CMD;
     }
 
     return spool.push((PRINTER_EVENT_CMD << 8) | value) ? IEC_OK : IEC_BYTE_LOST;
@@ -617,6 +723,20 @@ t_channel_retval IecPrinter::push_ctrl(uint16_t b)
 
 t_channel_retval IecPrinter::_push_command(uint8_t b)
 {
+    if (output_type == PRINTER_SVG_OUTPUT)
+    {
+        if (b == 0xFF)
+            plotter.eoi();
+        else if (b == 0xFE)
+            plotter.listen(0);      /* text, if no channel follows: OPEN 4,6 */
+        else
+            plotter.listen((b < 8) ? b : -1);
+        return IEC_OK;
+    }
+
+    if (b < 0xFE)
+        b &= ~IEC_PRINTER_OTHER_CMD;
+
     switch(b) {
         case 0xFE: // Received printer OPEN
         case 0x00: // CURSOR UP (graphics/upper case) mode (default)
@@ -698,6 +818,7 @@ int IecPrinter::_reset(void)
 {
     buffer_pointer = 0;
     mps->Reset();
+    plotter.reset();
 
     return IEC_OK;
 }
@@ -780,7 +901,14 @@ void IecPrinter::task(IecPrinter *p)
                 break;
 
             default:
-                p->spool.wait();
+                /* Nothing to do. A drawing is made a complete file when the C64 has been quiet for a while */
+                if (p->plotter.busy())
+                {
+                    if (!p->spool.wait(pdMS_TO_TICKS(IEC_PRINTER_PLOTTER_IDLE_MS)))
+                        p->plotter.finish();
+                }
+                else
+                    p->spool.wait();
                 break;
         }
     }
@@ -806,6 +934,7 @@ int IecPrinter::set_filename(const char *file)
 {
     output_filename = file;
     mps->setFilename((char *)output_filename);
+    plotter.set_filename(output_filename);
 
     return IEC_OK;
 }
@@ -880,6 +1009,8 @@ int IecPrinter::set_page_height(int d)
 *         1 = Epson FX-80 printer                                       *
 *         2 = IBM Graphics Printer                                      *
 *         3 = IBM Proprinter                                            *
+*         4 = Commodore 1520 plotter: no change here, see               *
+*             set_output_type()                                         *
 *                                                                       *
 *-----------------------------------------------------------------------*
 * Outputs:                                                              *
@@ -1056,6 +1187,8 @@ int IecPrinter::set_ibm_charset(int d)
 *         1 = ASCII                                                     *
 *         2 = PNG (greyscale printer emulation)                         *
 *         3 = PNG (color printer emulation)                             *
+*         4 = SVG (Commodore 1520 plotter)                              *
+*         5 = SVG (the same, with the flaws of the mechanism)           *
 *                                                                       *
 *-----------------------------------------------------------------------*
 * Outputs:                                                              *
@@ -1086,6 +1219,12 @@ int IecPrinter::set_output_type(int t)
         case 3: // PNG color output format
             new_output_type = PRINTER_PNG_OUTPUT;
             mps->setColorMode(is_color=true);
+            break;
+
+        case 4: // SVG, drawn by a plotter
+        case 5: // the same, with the flaws of the mechanism
+            new_output_type = PRINTER_SVG_OUTPUT;
+            plotter.set_realistic(t == 5);
             break;
     }
 
@@ -1171,6 +1310,10 @@ int IecPrinter::close_file(void) // file should be open
 {
     switch (output_type)
     {
+        case PRINTER_SVG_OUTPUT:
+            plotter.eject();
+            break;
+
         case PRINTER_PNG_OUTPUT:
             if (buffer_pointer > 0)
             {

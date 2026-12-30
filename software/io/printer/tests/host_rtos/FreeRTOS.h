@@ -86,6 +86,7 @@ static inline BaseType_t xTaskNotifyGive(TaskHandle_t t)
 }
 
 // Returns the notification count (0 on timeout), clearing it when asked.
+#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))     /* a tick is a ms here */
 static inline uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks)
 {
     TaskHandle_t t = xTaskGetCurrentTaskHandle();

@@ -222,6 +222,7 @@ SRCS_CC +=  iec_interface.cc \
 			mps_printer_epson.cc \
 			mps_printer_ibmgp.cc \
 			mps_printer_ibmpp.cc \
+			plotter_1520.cc \
 			mps_chargen.cc \
 			mps_charset.cc \
 			mps_png.cc \
