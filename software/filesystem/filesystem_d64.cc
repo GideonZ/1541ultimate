@@ -1621,6 +1621,9 @@ FRESULT DirInCBM::create(const char *filename, bool dir)
             break;
         }
         idx++;
+        if (idx >= 256) { // every entry is in use
+            return FR_DISK_FULL;
+        }
     } while (idx < 256);
 
     memset(&(p->aux_track), 0x00, 11); // set everything to zero
@@ -2037,7 +2040,7 @@ FRESULT FileInCBM::fixup_cbm_file(bool close)
 	    p->std_fileType |= 0x80; // close file
     }
 
-    int tr, sec;
+    int tr = 0, sec = 0;
     fs->get_track_sector(start_cluster, tr, sec);
     p->data_track = (uint8_t) tr;
     p->data_sector = (uint8_t) sec;

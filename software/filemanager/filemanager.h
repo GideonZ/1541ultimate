@@ -266,7 +266,7 @@ public:
 	bool is_temp_use_cache_subfolder_enabled(void) { return temp_use_cache_subfolder_enabled; }
 
     void 	fclose(File *f);
-    FRESULT fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite);
+    FRESULT fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite, bool hidden = false);
 
     FRESULT rename(Path *old_path, const char *old_name, Path *new_path, const char *new_name);
     FRESULT rename(Path *path, const char *old_name, const char *new_name);
@@ -280,7 +280,7 @@ public:
     FRESULT create_dir(const char *pathname);
 
 	FRESULT open_directory(const char *path, Directory **dir, FileInfo *info = NULL);
-    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern);
+    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern, bool hidden = false);
     FRESULT print_directory(const char *path);
     FRESULT load_file(const char *path, const char *filename, uint8_t *mem, uint32_t maxlen, uint32_t *transferred);
     FRESULT save_file(bool overwrite, const char *path, const char *filename, const uint8_t *mem, uint32_t len, uint32_t *transferred);

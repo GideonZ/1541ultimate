@@ -82,7 +82,12 @@ SubsysResultCode_e FileTypeG64 :: runDisk_st(SubsysCommand *cmd)
 {
     // First command is to mount the disk
     SubsysCommand *drvcmd = new SubsysCommand(cmd->user_interface, SUBSYSID_DRIVE_A, MENU_1541_MOUNT_G64, cmd->mode, cmd->path.c_str(), cmd->filename.c_str());
-    drvcmd->execute();
+    SubsysResultCode_t result = drvcmd->execute();
+    if (result.status != SSRET_OK) {
+        // Drive A still holds another disk, or none. Don't start a program from that.
+        C1541 :: report_mount_failure(cmd->user_interface, result.status);
+        return result.status;
+    }
 
     ConfigIO :: S_load_associated_config(cmd);
 
@@ -90,8 +95,9 @@ SubsysResultCode_e FileTypeG64 :: runDisk_st(SubsysCommand *cmd)
     char *drvId = "H";
     drvId[0] = 0x40 + c1541_A->get_current_iec_address();
     SubsysCommand *c64cmd = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_DRIVE_LOAD, RUNCODE_MOUNT_LOAD_RUN, drvId, "*");
-    c64cmd->execute();
-    return SSRET_OK;
+    c64cmd->browser_path = cmd->path; // for COPY_UI_PATH
+    result = c64cmd->execute();
+    return result.status;
 }
 
 FileType *FileTypeG64 :: test_type(BrowsableDirEntry *obj)

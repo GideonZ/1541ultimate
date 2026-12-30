@@ -73,6 +73,7 @@ openapi_validate:
 host_tests:
 	@$(MAKE) -C software/system/tests
 	@$(MAKE) -C software/filemanager/tests
+	@$(MAKE) -C software/filesystem/tests
 	@$(MAKE) -C software/filetypes/tests
 	@$(MAKE) -C software/io/usb/tests
 	@$(MAKE) -C target/pc/linux/configiotest test
@@ -101,6 +102,7 @@ host_tests:
 	@$(MAKE) -C software/io/acia/tests
 	@$(MAKE) -C software/userinterface/tests
 	@python3 python/test_stream_client.py
+	@$(MAKE) -C software/filesystem/tests/rel_start_block
 
 esp32: esp32_raw_u64 esp32_raw_c3 esp32_u64ctrl
 
