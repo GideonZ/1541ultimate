@@ -140,6 +140,16 @@ void ControlTarget :: parse_command(Message *command, Message **reply, Message *
                 *status = &c_status_menu_busy;
             }
             break;
+        case CTRL_CMD_PAUSE_TUNE: // the SID player pauses or resumes the tune
+#if U64
+            if (command->length < 3) {
+                *status = &c_status_invalid_params;
+            } else if (U64Config::getConfigurator()) {
+                U64Config::getConfigurator()->PauseTune(command->message[2] != 0);
+                *status = &c_status_ok;
+            }
+#endif
+            break;
         case CTRL_CMD_FINISH_CAPTURE:
             printf("Finish tape capture command!\n");
             cmd = new SubsysCommand(NULL, SUBSYSID_TAPE_RECORDER, MENU_REC_FINISH, 0, "", "");

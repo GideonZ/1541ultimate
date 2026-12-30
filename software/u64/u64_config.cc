@@ -76,6 +76,10 @@ static uint16_t active_palette_generation = 0;
 
 // static pointer
 U64Config *u64_configurator = NULL;
+
+// The SID player pauses the tune (CTRL_CMD_PAUSE_TUNE): the SID channels of the mixer are
+// closed, so the SIDs keep their registers. A reset ends the pause.
+static bool u64_tune_paused = false;
 static volatile uint32_t u64_usb_hid_status_generation = 0;
 static volatile uint32_t u64_usb_hid_status_handled_generation = 0;
 
@@ -1052,6 +1056,7 @@ void U64Config :: run_reset_task()
 
         printf("U64 reset handler. Resetting Settings\n");
         tuneMixer.active = false; // a reset ends the tune of the SID player
+        u64_tune_paused = false;
         effectuate_registered_settings();
         sockets.effectuate_registered_settings();
         mixercfg.effectuate_registered_settings();
@@ -1374,10 +1379,10 @@ int U64Config :: setMixer(ConfigItem *it)
     ConfigStore *cfg = it->store;
     uint8_t master = volume_ctrl[cfg->get_value(CFG_MIXER_MASTER_VOL)];
 
-    // the SID channels stay closed while the freezer holds the machine, and follow
-    // the tune of the SID player while it plays
+    // the SID channels stay closed while the freezer holds the machine or the SID player
+    // pauses the tune, and follow the tune of the SID player while it plays
     bool tune = u64_configurator && (u64_configurator->mixercfg.cfg == cfg) && u64_configurator->tuneMixer.active;
-    bool skipSids = u64_sids_muted || tune;
+    bool skipSids = u64_sids_muted || u64_tune_paused || tune;
 
     for(int i=0; i<10; i++) {
         if (skipSids && (i < MIXER_SID_CHANNELS)) {
@@ -1393,8 +1398,15 @@ int U64Config :: setMixer(ConfigItem *it)
         *(mixer++) = vol_right;
         *(mixer++) = vol_left;
     }
-    if (tune && !u64_sids_muted) {
-        u64_configurator->applyTuneMixer(); // with the volumes just set
+    if (!u64_sids_muted) {
+        if (u64_tune_paused) {
+            mixer = (volatile uint8_t *)U64_AUDIO_MIXER;
+            for (int i = 0; i < 2 * MIXER_SID_CHANNELS; i++) {
+                mixer[i] = 0;
+            }
+        } else if (tune) {
+            u64_configurator->applyTuneMixer(); // with the volumes just set
+        }
     }
 #if U64 == 2
     if (u64_configurator && u64_configurator->mixercfg.cfg == cfg && u64_configurator->speakercfg.cfg) {
@@ -1439,6 +1451,9 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
             continue;
         }
         uint8_t vol = volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)];
+        if (u64_tune_paused && (i < MIXER_SID_CHANNELS)) {
+            vol = 0; // the SID player pauses the tune
+        }
         *(mixer++) = vol;
         *(mixer++) = vol;
     }
@@ -2554,7 +2569,7 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_si
     tuneMixer.fmSockets = fmSockets;
     tuneMixer.active = true;
 
-    if (!u64_sids_muted) {
+    if (!u64_sids_muted && !u64_tune_paused) {
         applyTuneMixer(); // otherwise when the freezer opens the SID channels again
     }
 }
@@ -2648,6 +2663,24 @@ void U64Config :: applyTuneMixer(void)
         mixer[0 + channelMap[s]] = (pan_ctrl[10-pan] * volume) >> 8;
         mixer[1 + channelMap[s]] = (pan_ctrl[pan] * volume) >> 8;
     }
+}
+
+// CTRL_CMD_PAUSE_TUNE: the SID player pauses or resumes the tune. Closing the SID channels
+// of the mixer leaves the SIDs as they are, unlike clearing their volume, and also mutes an
+// FM OPL chip on a socket.
+void U64Config :: PauseTune(bool pause)
+{
+    u64_tune_paused = pause;
+    if (!u64_sids_muted) {
+        restoreMixer(); // otherwise when the freezer opens the SID channels again
+    }
+}
+
+// for the SID player, see SidPauseMode in sid_config.h
+uint8_t U64Config :: SidPauseMode(bool fmOpl)
+{
+    bool fmInMixer = fmOpl && (IsFmSocket(0) || IsFmSocket(1));
+    return SID_PAUSE_MIXER | (fmInMixer ? SID_PAUSE_FM : 0);
 }
 
 void U64Config :: unmapAllSids(void)
@@ -2897,6 +2930,11 @@ bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, b
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids)
 {
     return u64_configurator->SidAutoConfigCheck(count, requested, withUltiSids);
+}
+
+uint8_t SidPauseMode(bool fmOpl)
+{
+    return u64_configurator->SidPauseMode(fmOpl);
 }
 
 void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])

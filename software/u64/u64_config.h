@@ -215,6 +215,8 @@ public:
     void set_palette_filename(const char *filename);
 
     bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
+    uint8_t SidPauseMode(bool fmOpl);
+    void PauseTune(bool pause);
     int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
     void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]);
     static void show_sid_addr(UserInterface *intf, ConfigItem *it);

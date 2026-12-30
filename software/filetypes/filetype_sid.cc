@@ -397,6 +397,11 @@ bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bo
 
 bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bool fmOpl) { return true; }
 
+// without a mixer, the player mutes the chips itself during a pause
+uint8_t SidPauseMode(bool fmOpl) __attribute__((weak));
+
+uint8_t SidPauseMode(bool fmOpl) { return 0; }
+
 int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids) __attribute__((weak));
 
 int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids)
@@ -420,6 +425,8 @@ void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SI
  * player cartridge (after the song lengths at $B000):
  *   $B200      version, SID_INFO_VERSION (otherwise the player has no information)
  *   $B201      number of SIDs of the tune
+ *   $B202      how the firmware mutes the tune in the mixer while the player pauses it
+ *              (SidPauseMode, CTRL_CMD_PAUSE_TUNE), 0: the player mutes the chips itself
  *   $B210-$B21F address of each SID, e.g. $42 for $D420
  *   $B220-$B22F index of the chip that plays each SID
  *   $B230-     a 16 byte record per chip: the name in upper case ASCII, terminated by $00.
@@ -427,13 +434,14 @@ void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SI
  */
 #define SID_INFO_OFFSET    0x3200
 #define SID_INFO_VERSION   1
+#define SID_INFO_PAUSE     0x02
 #define SID_INFO_ADDRESSES 0x10
 #define SID_INFO_CHIPS     0x20
 #define SID_INFO_RECORDS   0x30
 #define SID_INFO_RECORD_SIZE 16
 #define SID_INFO_MAX_RECORDS ((256 - SID_INFO_RECORDS) / SID_INFO_RECORD_SIZE)
 
-static void writeSidChipInfo(uint8_t *info, int count, const t_sid_definition *requests)
+static void writeSidChipInfo(uint8_t *info, int count, const t_sid_definition *requests, uint8_t pauseMode)
 {
     char names[MAX_SID_CHIPS][SID_CHIP_NAME_LENGTH + 1];
     memset(names, 0, sizeof(names));
@@ -441,6 +449,7 @@ static void writeSidChipInfo(uint8_t *info, int count, const t_sid_definition *r
 
     memset(info, 0, 256);
     info[1] = (uint8_t)count;
+    info[SID_INFO_PAUSE] = pauseMode;
     int records = 0;
     for (int i = 0; i < count; i++) {
         names[i][SID_CHIP_NAME_LENGTH] = 0;
@@ -511,7 +520,7 @@ bool FileTypeSID ::ConfigSIDs(void)
     bool configured = SidAutoConfig(count, requests, force_ulti_sids, fmOpl);
 
     // the cartridge is already running, it reads the information after the handshake
-    writeSidChipInfo(C64 ::get_cartridge_rom_addr() + SID_INFO_OFFSET, count, requests);
+    writeSidChipInfo(C64 ::get_cartridge_rom_addr() + SID_INFO_OFFSET, count, requests, SidPauseMode(fmOpl));
     return configured;
 }
 

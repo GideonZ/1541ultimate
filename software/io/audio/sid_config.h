@@ -25,6 +25,13 @@ typedef struct _t_sid_definition
 // fmOpl: the tune also plays on an FM OPL chip at $DF00-$DFFF (SID file format V5 flags bit 11)
 bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
 
+// How the firmware mutes a tune of the SID player in the mixer while the player pauses it
+// (CTRL_CMD_PAUSE_TUNE): SID_PAUSE_MIXER when it does, with SID_PAUSE_FM when that includes
+// the FM OPL sound of the tune (fmOpl). 0: the player mutes the chips itself.
+#define SID_PAUSE_MIXER 0x80
+#define SID_PAUSE_FM    0x40
+uint8_t SidPauseMode(bool fmOpl);
+
 // returns the number of requested SIDs that SidAutoConfig can map, without configuring anything.
 // withUltiSids returns the number it can map with forceUltiSids.
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);

@@ -30,6 +30,7 @@
 #define CTRL_CMD_SET_PALETTE       0x52
 #define CTRL_CMD_SET_PALETTE_COLOR 0x53
 #define CTRL_CMD_RESET_PALETTE     0x54
+#define CTRL_CMD_PAUSE_TUNE        0x60 // SID player: pause (param not 0) or resume the tune, muted in the mixer
 
 class ControlTarget : CommandTarget
 {

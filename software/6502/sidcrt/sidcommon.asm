@@ -10,7 +10,7 @@
 ;-----------------------------------------------------------------------
 
 ; CONSTANTS
-INCLUDE_RUNSTOP = 1
+INCLUDE_UCI = 1
 
 SID_MODE = $aa
 DMA_MODE = $ab
@@ -22,6 +22,9 @@ OFFSET_SONG_SCREEN_LOCATION = $ee         ; location at screen + $0300 -> $03ee
 ; Information from the firmware about the SID chips that play the tune
 SID_INFO_VERSION = $b200                  ; 1 when the information is present
 SID_INFO_COUNT = $b201                    ; number of SIDs of the tune
+SID_INFO_PAUSE = $b202                    ; how the firmware mutes the tune in the mixer during a pause:
+                                          ; PAUSE_MIXER, with PAUSE_FM_CHIP when that includes the FM
+                                          ; OPL sound of the tune
 SID_INFO_ADDRESSES = $b210                ; address of each SID, e.g. $42 for $D420
 SID_INFO_CHIPS = $b220                    ; index of the chip that plays each SID
 SID_INFO_RECORDS = $b230                  ; a 16 byte record per chip: the name in upper case ASCII,
@@ -1272,6 +1275,10 @@ setExtraPlayerVars
 +               ldy #extraPlayer.cantPauseLoc - extraPlayer     ; can't pause tune when it's an RSID tune or when play address is zero
                 jsr setExtraPlayerValue
 
+                jsr getPauseMode
+                ldy #extraPlayer.pauseModeLoc - extraPlayer
+                jsr setExtraPlayerValue
+
                 jsr setSidBases
 
                 ldy #$15            ; push speed flag bytes at header offset $15-$12, byte 4 ($12) ends on top
@@ -1328,6 +1335,27 @@ setupSldb       ldy #$0e            ; get number of songs
                 sta $ab
 
                 jmp songlengths.loadSongLengths
+
+; How the extra player mutes the tune during a pause.
+; output: AC - PAUSE_MIXER when the firmware mutes it in the mixer, PAUSE_FM_CHIP when the
+;         tune uses the FM OPL chip (SID file format V5 flags bit 11) and the mixer doesn't
+;         mute its sound
+getPauseMode    ldx #$00
+                ldy #$04
+                jsr readHeader      ; version, converted to little endian
+                cmp #$05
+                bne +
+                ldy #$76
+                jsr readHeader
+                and #$08            ; flags bit 11: $DF00-$DFFF is used by the FM OPL chip
+                beq +
+                ldx #extraPlayer.PAUSE_FM_CHIP
++               txa
+                ldy SID_INFO_VERSION
+                dey
+                bne +               ; no information from the firmware
+                eor SID_INFO_PAUSE  ; the firmware sets PAUSE_FM_CHIP only for such a tune
++               rts
 
 ; output: AC - 1 when the SID header specifies NTSC, 0 for PAL, PAL / NTSC or an unknown clock
 getClockFlag    ldy #$77

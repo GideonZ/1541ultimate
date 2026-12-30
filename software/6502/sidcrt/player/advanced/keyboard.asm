@@ -33,7 +33,7 @@ handleKeyboard  ldx #7
                 dex
                 bne -               ; ignore row 1 (x = 0) since those keys are not supported for now
 
-.if INCLUDE_RUNSTOP==1
+.if INCLUDE_UCI==1
                 lda runStopPressed  ; check if runstop key is pressed and released
                 beq +
                 stx runStopPressed  ; XR = 0
@@ -52,7 +52,7 @@ keyPressed      cmp currentKey,x
                 beq skipKeyCheck    ; row 7 is not handled
 
                 ; row 8: runstop, <-, space, 1 and 2
-.if INCLUDE_RUNSTOP==1
+.if INCLUDE_UCI==1
                 cmp #$7f            ; check if runstop key is pressed
                 bne +
                 stx runStopPressed  ; XR = 7
@@ -64,12 +64,40 @@ keyPressed      cmp currentKey,x
                 cmp #$ef            ; check if space key is pressed
                 bne checkFastFwd
 
-                lda pauseTune
+                ; pauseMode bit 7: the firmware mutes the tune in the mixer (UCI), otherwise
+                ; the volume of the SIDs is turned off. Bit 6: mute the FM OPL chip.
+                lda pauseTune       ; 0: pause, $1f: resume
+.if INCLUDE_UCI==1
+                bit pauseMode
+                bmi +
+.fi
                 ldx #$18            ; toggle volume off
                 jsr storeSids
-                eor #$1f
++               eor #$1f
                 sta pauseTune
 pause           sta @w $0000
+.if INCLUDE_UCI==1
+                bit pauseMode
+                bpl +
+                ldy #UCI_CMD_PAUSE_TUNE
+                jsr uciCommand      ; AC = pauseTune: not zero pauses, zero resumes
++
+.fi
+                ; The FM OPL chip has no volume register and its registers can't be read:
+                ; set the total level of all operators to the most attenuation. On resume
+                ; they stay silent until the tune sets them again.
+                bit pauseMode
+                bvc skipKeyCheck
+                lda pauseTune
+                beq skipKeyCheck    ; resume
+                ldx #$55            ; the total level registers, $40-$55
+-               stx $df40
+                lda #$3f
+                sta $df50
+                jsr skipKeyCheck    ; the chip needs 23 us after a data write
+                dex
+                cpx #$3f
+                bne -
                 rts
 
 checkFastFwd    cmp #$fd            ; check if <- key is pressed
@@ -84,16 +112,16 @@ checkS          and #$7f            ; ignore the key in bit 7
                 lda $d011           ; toggle screen on/off
                 eor #$10
                 sta $d011
-                rts
+keyDone         rts
 
                 ; keys 1 - 0 are in bit 0 and bit 3 of row 0 (1, 2) and row 2 - 5,
                 ; + and - are in bit 0 and bit 3 of row 6
 checkKeys       ldy pauseTune
-                bne skipKeyCheck
+                bne keyDone
                 cmp #$77            ; check for key in bit 3
                 beq +               ; C = 1
                 cmp #$7e            ; check for key in bit 0
-                bne skipKeyCheck
+                bne keyDone
                 clc
 +               txa
                 rol                 ; AC = row * 2 + bit 3 key, C = 0
@@ -121,7 +149,7 @@ plusKey         cpy maxSong
 setCurrentSong  sty currentSong
                 jmp selectSubTune
 
-.if INCLUDE_RUNSTOP==1
+.if INCLUDE_UCI==1
 gotoUltimateMenu
                 lda $dffd ; Identification register
                 cmp #$c9
@@ -132,13 +160,15 @@ gotoUltimateMenu
                 and #$30  ; State bits
                 bne busyUCI ; Temporarily unavailable
 
-                lda #$84  ; Control Target (Target #4 without reply)
+                ldy #$05  ; Command Freeze, AC = 0: parameter, ignored
+
+; Send command YR with parameter AC to the Control Target of the UCI, without reply
+uciCommand      ldx #$84  ; Control Target (Target #4 without reply)
+                stx $dffd ; Command pipe
+                sty $dffd ; Command pipe
                 sta $dffd ; Command pipe
-                lda #$05  ; Command Freeze
-                sta $dffd ; Command pipe
-                ; No params
-                lda #$01  ; New Command!
-                sta $dffc ; Control register
+                ldx #$01  ; New Command!
+                stx $dffc ; Control register
 
                 ; Now wait patiently
 -               lda $dffc
@@ -153,7 +183,7 @@ busyUCI         inc $d021
 .fi
                 .section data
 currentKey      .byte 0, 0, 0, 0, 0, 0, 0, 0
-.if INCLUDE_RUNSTOP==1
+.if INCLUDE_UCI==1
 runStopPressed  .byte 0
 .fi
                 .send data

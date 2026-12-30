@@ -16,6 +16,10 @@
 ;-----------------------------------------------------------------------
 
 MAX_SIDS = 15                                       ; the number of SIDs a tune can have at most (SID file format V5)
+UCI_CMD_PAUSE_TUNE = $60                            ; Control Target command: the SID player pauses (parameter not zero)
+                                                    ; or resumes the tune, the firmware mutes it in the mixer
+PAUSE_MIXER = $80                                   ; pauseMode: the firmware mutes the tune in the mixer
+PAUSE_FM_CHIP = $40                                 ; pauseMode: mute the FM OPL chip
 
 headersize      .word headerEnd - headersize
 codeSize        .word codeEnd
@@ -61,6 +65,7 @@ numColorsLoc    .word numOfColors + 1               ; offset of number of colors
 
 sidFxFound      .word sidFxDetected + 1             ; offset of address of flag that indicated if SIDFX was found
 sidModelFound   .word sidModel                      ; offset of address of detected SID model
+pauseModeLoc    .word pauseMode                     ; offset of address of how the tune is muted during a pause (PAUSE_xxx)
 headerEnd
 
 codeStart
@@ -421,6 +426,7 @@ currentSong     .byte 0
 maxSong         .byte 0
 pauseTune       .byte 0
 cantPause       .byte 0
+pauseMode       .byte 0   ; PAUSE_MIXER, PAUSE_FM_CHIP
 
 curSongDigit1   .byte 0
 curSongDigit2   .byte 0
