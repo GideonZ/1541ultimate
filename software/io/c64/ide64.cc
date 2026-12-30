@@ -1068,6 +1068,8 @@ void Ide64 :: pclink_serve(int sock)
     int out_len = 0;
     TickType_t out_since = 0;
     int in_len = 0, in_pos = 0;
+    TickType_t in_since = 0;
+    bool rx_odd = false; // an odd number of bytes of this reply went to the C64
     TickType_t last_move = 0;
     int flags = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &flags, sizeof(flags));
@@ -1092,6 +1094,7 @@ void Ide64 :: pclink_serve(int sock)
                 out[out_len++] = usb_tx[tail++];
             }
             usb_regs[3] = tail;
+            rx_odd = false; // what comes back is a new reply
             moved = true;
         }
         if ((out_len >= 128) || ((out_len > 0) && ((xTaskGetTickCount() - out_since) >= 1))) {
@@ -1105,7 +1108,8 @@ void Ide64 :: pclink_serve(int sock)
         // PC -> C64: as much as fits in the RX ring; the rest waits (TCP flow control).
         // select() says whether there is something to read, so a failing recv() is a
         // real error or a close, never "no data yet".
-        if (in_pos >= in_len) {
+        // The last byte in the buffer may be waiting for the one that comes next.
+        if (in_len - in_pos <= 1) {
             fd_set readset;
             struct timeval tv = { 0, 0 };
             FD_ZERO(&readset);
@@ -1116,7 +1120,13 @@ void Ide64 :: pclink_serve(int sock)
                 break;
             }
             if ((sel > 0) && FD_ISSET(sock, &readset)) {
-                int r = recv(sock, in, sizeof(in), 0);
+                int rest = in_len - in_pos;
+                if (rest) {
+                    in[0] = in[in_pos];
+                }
+                in_pos = 0;
+                in_len = rest;
+                int r = recv(sock, in + rest, sizeof(in) - rest, 0);
                 if (r == 0) {
                     reason = "closed by the PC";
                     break;
@@ -1125,8 +1135,8 @@ void Ide64 :: pclink_serve(int sock)
                     reason = "receive error";
                     break;
                 }
-                in_len = r;
-                in_pos = 0;
+                in_len += r;
+                in_since = xTaskGetTickCount();
             }
         }
         if (in_pos < in_len) {
@@ -1135,7 +1145,22 @@ void Ide64 :: pclink_serve(int sock)
             uint16_t rx_tail = usb_regs[1];          // reading the low byte latches the high byte
             rx_tail |= (uint16_t)usb_regs[6] << 8;
             uint16_t start = rx_head;
-            while ((in_pos < in_len) && (((rx_head + 1) & mask) != rx_tail)) {
+            // IDEDOS 0.91 looks at the status once and then reads two bytes of a sector. With one
+            // byte in the ring, the second read finds nothing and the rest of the sector is
+            // shifted. A sector starts at an even place in its reply, so the C64 gets an even
+            // number of bytes, until nothing more has come for a while.
+            int count = (rx_tail - rx_head - 1) & mask;
+            bool more = true;
+            if (count >= in_len - in_pos) {
+                count = in_len - in_pos;
+                more = (xTaskGetTickCount() - in_since) < (configTICK_RATE_HZ / 50);
+            }
+            if (more && (count > 0)) {
+                count -= (count + rx_odd) & 1;
+            }
+            rx_odd ^= (count & 1);
+            int in_end = in_pos + count;
+            while ((in_pos < in_end) && (((rx_head + 1) & mask) != rx_tail)) {
                 usb_rx[rx_head] = in[in_pos++];
                 rx_head = (rx_head + 1) & mask;
             }
