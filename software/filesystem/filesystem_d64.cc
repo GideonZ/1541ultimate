@@ -2040,7 +2040,7 @@ FRESULT FileInCBM::fixup_cbm_file(bool close)
 	    p->std_fileType |= 0x80; // close file
     }
 
-    int tr, sec;
+    int tr = 0, sec = 0;
     fs->get_track_sector(start_cluster, tr, sec);
     p->data_track = (uint8_t) tr;
     p->data_sector = (uint8_t) sec;
