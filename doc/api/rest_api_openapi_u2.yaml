@@ -2367,7 +2367,7 @@ paths:
         - Machine
       summary: Upload bytes into C64 memory
       description: |2-
-        The same DMA write as the PUT form, with the bytes in the request body instead of the URL, which raises the limit from 128 bytes to all of the memory. The body may be sent raw or as a multipart file part. The write may not pass the end of the memory.
+        The same DMA write as the PUT form, with the bytes in the request body instead of the URL, which raises the limit from 128 bytes to all of the memory. The body may be sent raw or as a multipart file part. Of a form with several parts only the first one is written, and the others are ignored. The write may not pass the end of the memory.
 
         With space=reu the bytes go to the memory of the REU instead, up to its size in the settings. They are written while they come in: when they don't fit, the call answers 400, but the part that fits has been written.
 
@@ -2703,6 +2703,8 @@ paths:
       summary: Upload and play an Amiga MOD file
       description: |2-
         The same as the PUT form, with the module in the request body. The upload is streamed straight into the REU memory rather than through a temporary file, so a module larger than the file system would hold can still be played.
+
+        Of a form with several parts only the first one is loaded, and the others are ignored.
 
         **Caution (machine-state):** Takes the machine over: whatever it was running stops.
       operationId: uploadAndPlayMod

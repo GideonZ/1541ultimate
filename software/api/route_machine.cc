@@ -367,7 +367,8 @@ API_DOC(POST, machine, writemem,
     CAUTION("destructive,idempotent", "Overwrites whatever the running program had at those addresses. Writing the same bytes again changes nothing further.")
     DESCRIPTION("The same DMA write as the PUT form, with the bytes in the request body instead "
                 "of the URL, which raises the limit from 128 bytes to all of the memory. The body may be sent "
-                "raw or as a multipart file part. The write may not pass the end of the memory.\n"
+                "raw or as a multipart file part. Of a form with several parts only the first one is "
+                "written, and the others are ignored. The write may not pass the end of the memory.\n"
                 "\n"
                 "With space=reu the bytes go to the memory of the REU instead, up to its size in the "
                 "settings. They are written while they come in: when they don't fit, the call "

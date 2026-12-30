@@ -258,7 +258,10 @@ API_DOC(POST, runners, modplay,
     CAUTION("machine-state", "Takes the machine over: whatever it was running stops.")
     DESCRIPTION("The same as the PUT form, with the module in the request body. The upload is "
                 "streamed straight into the REU memory rather than through a temporary file, so a "
-                "module larger than the file system would hold can still be played.")
+                "module larger than the file system would hold can still be played.\n"
+                "\n"
+                "Of a form with several parts only the first one is loaded, and the others are "
+                "ignored.")
     PATH("/v1/runners:modplay", "uploadAndPlayMod", "")
     BODY("multipart/form-data", "FileUpload", "The module to play.")
     BODY("application/octet-stream", "", "The module to play, sent raw.")
