@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ide64.h"
+#include "pclink_reply.h"
 #include "c64.h"
 #include "itu.h"
 #include "filemanager.h"
@@ -1069,7 +1070,8 @@ void Ide64 :: pclink_serve(int sock)
     TickType_t out_since = 0;
     int in_len = 0, in_pos = 0;
     TickType_t in_since = 0;
-    bool rx_odd = false; // an odd number of bytes of this reply went to the C64
+    TickType_t out_last = 0;
+    PCLinkReply reply;
     TickType_t last_move = 0;
     int flags = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &flags, sizeof(flags));
@@ -1090,11 +1092,15 @@ void Ide64 :: pclink_serve(int sock)
             if (out_len == 0) {
                 out_since = xTaskGetTickCount();
             }
+            int start = out_len;
             while ((tail != head) && (out_len < (int)sizeof(out))) {
                 out[out_len++] = usb_tx[tail++];
             }
             usb_regs[3] = tail;
-            rx_odd = false; // what comes back is a new reply
+            // The PC waits one second for the rest of a command
+            TickType_t t = xTaskGetTickCount();
+            reply.from_c64(out + start, out_len - start, (t - out_last) > configTICK_RATE_HZ);
+            out_last = t;
             moved = true;
         }
         if ((out_len >= 128) || ((out_len > 0) && ((xTaskGetTickCount() - out_since) >= 1))) {
@@ -1145,25 +1151,11 @@ void Ide64 :: pclink_serve(int sock)
             uint16_t rx_tail = usb_regs[1];          // reading the low byte latches the high byte
             rx_tail |= (uint16_t)usb_regs[6] << 8;
             uint16_t start = rx_head;
-            // IDEDOS 0.91 looks at the status once and then reads two bytes of a sector. With one
-            // byte in the ring, the second read finds nothing and the rest of the sector is
-            // shifted. A sector starts at an even place in its reply, so the C64 gets an even
-            // number of bytes, until nothing more has come for a while.
-            int count = (rx_tail - rx_head - 1) & mask;
-            if (rx_head != rx_tail) {
-                // The ring is not written while the C64 reads from it: the next part waits until the
-                // C64 has read everything.
-                count = 0;
-            }
-            bool more = true;
-            if (count >= in_len - in_pos) {
-                count = in_len - in_pos;
-                more = (xTaskGetTickCount() - in_since) < (configTICK_RATE_HZ / 50);
-            }
-            if (more && (count > 0)) {
-                count -= (count + rx_odd) & 1;
-            }
-            rx_odd ^= (count & 1);
+            // The ring is not written while the C64 reads from it: the next part waits until the
+            // C64 has read everything.
+            int room = (rx_head == rx_tail) ? mask : 0;
+            int count = reply.to_c64(in + in_pos, in_len - in_pos, room,
+                                     (xTaskGetTickCount() - in_since) >= (configTICK_RATE_HZ / 50));
             for (int i = 0; i < count; i++) {
                 usb_rx[rx_head] = in[in_pos++];
                 rx_head = (rx_head + 1) & mask;
