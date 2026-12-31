@@ -1,5 +1,5 @@
 ;-----------------------------------------------------------------------
-; Ultimate SID Player V2.0d - Sidplayer for the Ultimate hardware
+; Ultimate SID Player V3.0 - Sidplayer for the Ultimate hardware
 ;
 ; Written by Wilfred Bos - April 2009
 ;                          August 2017 - January 2018
