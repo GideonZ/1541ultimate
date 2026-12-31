@@ -93,7 +93,8 @@ void SidDeviceSidKick :: write_mode(volatile uint8_t *base, uint8_t mode)
     select_config(base);
     base[0x1d] = mode;
     base[0x1d] = 0xFE;
-    wait_ms(20);
+    // The Pico applies it within the write, the Teensy version in its main loop.
+    wait_ms(pico ? 5 : 20);
 }
 
 void SidDeviceSidKick :: SetSidType(int type)
