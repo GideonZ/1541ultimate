@@ -36,7 +36,7 @@ jobs:
         run: |
           docker run --rm \
           -v /opt/build-tools:/mnt/build-tools:ro \
-          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/app_loader/tests"
+          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/app_loader/tests && make -C apps/cartridge/tests"
 
       # The harness that watches an E2E gate run, checked on every push. It
       # needs no device and no network beyond loopback, and it runs before the
@@ -297,7 +297,7 @@ jobs:
         run: |
           docker run --rm \
           -v /opt/build-tools:/mnt/build-tools:ro \
-          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/appsdk/samples/hello"
+          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/appsdk/samples/hello && make -C apps/cartridge"
 
       - name: Build U64 Software
         run: |
