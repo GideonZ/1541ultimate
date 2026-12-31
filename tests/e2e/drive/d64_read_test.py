@@ -44,16 +44,16 @@ PAYLOAD = bytes((i * 37 + 13) & 0xFF for i in range(200))
 def run(args: argparse.Namespace) -> None:
     api = UltimateApi(args.host, args.password or None, args.timeout)
     before = api.drives.get("a")
+    for slot, drive in api.drives.list().items():
+        if slot != "a" and drive.enabled and drive.bus_id == DEVICE:
+            raise Failure(f"device {DEVICE} is already in use by drive {slot!r}")
     saved = Snapshot(args.host, {STORE: api.configs.category(STORE)})
     path = f"/Temp/rd{uuid.uuid4().hex[:6]}.d64"
 
-    def restore_drive() -> None:
-        api.drives.remove("a")
+    def restore_settings() -> None:
         _, refused = saved.restore(api)
         if refused:
             raise Failure(f"settings restoration refused: {refused}")
-        if before.mounted:
-            api.drives.mount("a", posixpath.join(before.image_path, before.image_file))
 
     try:
         with check("a D64 is mounted in drive A as a 1541"):
@@ -79,7 +79,12 @@ def run(args: argparse.Namespace) -> None:
                 raise Failure(f"read {len(data)} bytes, {data[:16].hex(' ')}..., "
                               f"expected {len(PAYLOAD)}, {PAYLOAD[:16].hex(' ')}...")
     finally:
-        teardown_step("put drive A back", restore_drive)
+        # One step each: a drive that refuses to give up its disk still gets its settings back.
+        teardown_step("remove the disk from drive A", lambda: api.drives.remove("a"))
+        teardown_step("restore the drive A settings", restore_settings)
+        if before.mounted:
+            teardown_step("mount the disk drive A had", lambda: api.drives.mount(
+                "a", posixpath.join(before.image_path, before.image_file)))
 
         def remove_image() -> None:
             with ftp.session(args.host, args.password or None) as client:
