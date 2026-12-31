@@ -1043,6 +1043,8 @@ def row_short_write(ctx: Context, name: str) -> None:
 # The Menu and Telnet browsers share the code behind these operations, so below
 # the deep profile each of them runs from the Menu alone. The other Telnet rows
 # still rename, delete and create, and every row checks what Telnet shows after it.
+# "Enter a TAP index" is not here: its action pushes a key into the session's own
+# keyboard, which is Keyboard_VT100 over Telnet and Keyboard_C64 in the Menu.
 DEEP_ROWS = (
     "rename under observer-queue pressure from Telnet",
     "rename a directory from Telnet",
@@ -1051,7 +1053,6 @@ DEEP_ROWS = (
     "copy over an existing file from Telnet",
     "move an entry out of the watched directory from Telnet",
     "paste into the watched directory from Telnet",
-    "enter a TAP index from Telnet",
 )
 
 
