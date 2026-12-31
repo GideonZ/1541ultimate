@@ -94,7 +94,7 @@ MODES = {
     # Two transports rather than three: a second pass over the UI suites is
     # what catches a transport-specific defect, and the third costs as much
     # again for the narrowest return. Measured on an Ultimate 64, one overlay
-    # pass over every suite is about 31 minutes.
+    # pass over the `standard` suites is about 65 minutes.
     DEEP: ("overlay", "freeze"),
     EXHAUSTIVE: ("overlay", "freeze", "telnet"),
 }

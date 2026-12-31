@@ -115,8 +115,7 @@ class Suite:
         A suite whose argument template names no host never contacts one, so
         the health sweep and the UI-state gate in front of it can only cost
         time: it cannot be affected by the device's state and cannot leave it
-        dirty. Eight of the e2e suites are in that position, four of them in
-        the smoke profile, where the gates were most of the run.
+        dirty.
         """
         return "@HOST@" in self.args
 
@@ -392,8 +391,8 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "printer-polled", "tests/e2e/io/printer/printer_polled_test.py",
           "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
     # usb-mouse drives the mouse over REST and needs no hardware; it runs the
-    # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from two in
-    # smoke to every one in deep, where it also sweeps PAL and NTSC and takes
+    # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from five in
+    # quick to every one in deep, where it also sweeps PAL and NTSC and takes
     # minutes. usb-mouse-pico runs the same scenarios with the Pico 2 W fixture
     # (tests/lib/pico_hid.py) as a USB mouse on control port 1, and micromys-wheel
     # needs the fixture too.
@@ -540,10 +539,8 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # The device's own FTP server: a name it reports in a listing has to be a
     # name it accepts back for SIZE and DELE.
-    # In smoke because nothing else there touches a filesystem. The rest of
-    # that profile proves the device answers, renders its menu, takes injected
-    # keys and reads and writes memory; without this, a device whose storage
-    # had stopped working would pass it. 0.8s of checking.
+    # In smoke because it is the only suite there whose subject is a filesystem:
+    # d64-read stores one file and reads it back through a drive. 0.8s of checking.
     Suite("e2e", "ftp-server", "tests/e2e/network/ftp_server_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Needs passwordless "sudo -n ip" plus an --iface/--victim-ip for this LAN,
@@ -581,7 +578,8 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
     # Streams leave through the wired port whichever interface asked for them:
     # every pairing of the interface that starts a stream with the one that
-    # stops it, unicast and multicast.
+    # stops it, unicast and multicast. Below deep only unicast video runs every
+    # pairing, and below standard video and audio start and stop once each.
     Suite("e2e", "stream-routing", "tests/e2e/network/stream_routing_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Drives the machine's online file search (Assembly 64, or CommoServe on a
