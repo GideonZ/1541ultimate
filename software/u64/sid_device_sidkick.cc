@@ -48,6 +48,10 @@ static void leave_config_mode(volatile uint8_t *base)
     base[0x1f] = 0x00;
 }
 
+// The time until the Teensy version has left config mode: 25000 cycles after the last access. Before that the C64
+// must not run: what it writes to $D41D would go into the configuration, and 0xFF there writes the EEPROM.
+#define TEENSY_CONFIG_TIMEOUT_MS 30
+
 SidDeviceSidKick::SidDeviceSidKick(int socket, volatile uint8_t *base, int subtype) : SidDevice(socket)
 {
     pico = (subtype == 1);
@@ -160,6 +164,9 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
             config[i] = base[0x1d];
         }
         leave_config_mode(base);
+        if (!parent->pico) {
+            wait_ms(TEENSY_CONFIG_TIMEOUT_MS);
+        }
         i->setValueQuietly(config[CFG_SID1_TYPE] & 3);
 
         printf("Current SidKick configuration:\n");
@@ -196,6 +203,7 @@ int SidDeviceSidKick::detect(volatile uint8_t *base)
     if ( memcmp( SIDKickVersion, teen, 7) == 0) {
         // SIDKick (Teensy-based) detected
         printf( "DETECTED SIDKICK (TEENSY-BASED).\n" );
+        wait_ms(TEENSY_CONFIG_TIMEOUT_MS);
         return 2;
     }
     return 0;
