@@ -3,7 +3,7 @@
  *
  * IDE64 ATA device emulation. The FPGA (ide64_ata.vhd) handles the C64 bus,
  * the task file, BSY/DRQ and the 512-byte sector buffer; this driver executes
- * the ATA commands against a disk image file (.hdd / .cfa, as used by VICE).
+ * the ATA commands against a disk image file (.hdd / .cfa / .img).
  *
  * Behaviour follows VICE (src/core/ata.c, src/c64/cart/ide64.c).
  */
@@ -58,13 +58,18 @@ static uint32_t be32(const uint8_t *p)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+bool Ide64Drive :: is_formatted(const uint8_t *header)
+{
+    return (memcmp(header, "C64-IDE V", 9) == 0) || (memcmp(header + 8, "C64 CFS V", 9) == 0);
+}
+
 // detect_ide64_image() and the CHS calculation of ata_poweron() in VICE
 void Ide64Drive :: detect_geometry(void)
 {
     uint8_t header[24];
     uint32_t transferred = 0;
 
-    size = file->get_size() >> 9;
+    size = file->get_size64() >> 9;
     cylinders = heads = sectors = 0;
 
     file->seek(0);
@@ -511,7 +516,7 @@ bool Ide64 :: fill_cache(uint32_t lba, int wanted, int ahead)
     for (;;) {
         uint32_t transferred = 0;
         uint32_t bytes = (uint32_t)count << 9;
-        if ((drive.file->seek(lba << 9) == FR_OK) &&
+        if ((drive.file->seek64((uint64_t)lba << 9) == FR_OK) &&
             (drive.file->read(cache, bytes, &transferred) == FR_OK)) {
             if (transferred < bytes) { // beyond the end of the file: zeros, as VICE does
                 memset(cache + transferred, 0, bytes - transferred);
@@ -531,12 +536,12 @@ bool Ide64 :: fill_cache(uint32_t lba, int wanted, int ahead)
 int Ide64 :: write_cache(uint32_t lba, int count)
 {
     uint32_t transferred = 0;
-    uint32_t end = (lba + count) << 9;
+    uint64_t end = (uint64_t)(lba + count) << 9;
     if (!count) {
         return 0;
     }
-    bool grows = (end > drive.file->get_size()); // before seek(), which already extends the file
-    if (drive.file->seek(lba << 9) != FR_OK) {
+    bool grows = (end > drive.file->get_size64()); // before seek(), which already extends the file
+    if (drive.file->seek64((uint64_t)lba << 9) != FR_OK) {
         return 0;
     }
     if (drive.file->write(cache, (uint32_t)count << 9, &transferred) != FR_OK) {
@@ -798,7 +803,7 @@ FRESULT Ide64 :: open_image(const char *fullpath, File **f, bool &readonly)
     if (fres != FR_OK) {
         return fres;
     }
-    if ((*f)->get_size() < 512) {
+    if ((*f)->get_size64() < 512) {
         fm->fclose(*f);
         *f = NULL;
         return FR_INVALID_OBJECT;
@@ -816,6 +821,9 @@ void Ide64 :: attach_locked(File *f, const char *fullpath, bool readonly)
     const char *ext = strrchr(fullpath, '.');
     drive.cf = !(ext && (strcasecmp(ext, ".hdd") == 0));
     drive.detect_geometry();
+    if (f->get_size64() >= ((uint64_t)drive.size << 9)) { // a smaller file still has to grow
+        f->prepare_random_access();
+    }
     mstring rtcname(fullpath);
     rtcname += ".rtc";
     rtc_load(rtcname.c_str()); // the IDEDOS settings follow the image

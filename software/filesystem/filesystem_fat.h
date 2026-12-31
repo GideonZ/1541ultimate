@@ -69,6 +69,7 @@ public:
 class FileFAT : public File
 {
 FIL fatfile;
+    DWORD *link_map; // where the parts of the file are, for fast seek
     FileSystemFAT *owner;
     friend class FileSystemFAT;
 public:
@@ -82,6 +83,9 @@ public:
     FRESULT write(const void *buffer, uint32_t len, uint32_t *transferred);
     FRESULT seek(uint32_t pos);
     uint32_t get_size(void);
+    FRESULT seek64(uint64_t pos);
+    uint64_t get_size64(void);
+    void prepare_random_access(void);
     uint32_t get_inode(void);
 };
 

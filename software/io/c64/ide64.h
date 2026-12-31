@@ -73,7 +73,7 @@ public:
     File *file;
     mstring name;
     bool readonly;
-    bool cf;            // CompactFlash (.cfa) or hard disk (.hdd)
+    bool cf;            // CompactFlash (.cfa, .img) or hard disk (.hdd)
     uint32_t size;      // in sectors
     uint16_t cylinders; // default geometry
     uint8_t  heads;
@@ -87,6 +87,7 @@ public:
                    cur_cylinders(0), cur_heads(0), cur_sectors(0) { }
 
     void detect_geometry(void);
+    static bool is_formatted(const uint8_t *header); // the first 24 bytes of the image
     void reset_translation(void) {
         cur_cylinders = cylinders;
         cur_heads = heads;
