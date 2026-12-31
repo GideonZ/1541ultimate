@@ -130,6 +130,8 @@ SRCS_CC	 =  u2p_init.cc \
 			filetype_crt.cc \
 			filetype_sid.cc \
 			filetype_bin.cc \
+			app_resources.cc \
+			app_tables.cc \
 			filetype_cfg.cc \
 			filetype_vpl.cc \
 			filetype_esp.cc \

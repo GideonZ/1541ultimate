@@ -10,8 +10,8 @@ CXXFLAGS := -std=c++14 -g -Wall -Wno-format -I.. -I$(SW)/api -I$(SW)/components 
 	-I$(SW)/io/stream -I$(HOST_TEST)
 JSON_SRC := $(SW)/api/json.cc $(SW)/components/mystring.cc $(SW)/components/pattern.cc $(SW)/system/small_printf.cc
 
-.PHONY: all format packer clean
-all: format packer
+.PHONY: all format resources packer clean
+all: format resources packer
 
 $(BUILD)/format_test: app_format_test.cpp ../app_header.cc ../app_manifest.cc ../app_header.h ../app_manifest.h \
 		../app_format.h
@@ -21,6 +21,13 @@ $(BUILD)/format_test: app_format_test.cpp ../app_header.cc ../app_manifest.cc ..
 
 format: $(BUILD)/format_test
 	./$(BUILD)/format_test
+
+$(BUILD)/resources_test: app_resources_test.cpp ../app_resources.cc ../app_resources.h ../app_api.h stubs/filemanager.h
+	@mkdir -p $(BUILD)
+	$(CXX) -Istubs $(CXXFLAGS) app_resources_test.cpp ../app_resources.cc $(HOST_TEST)/host_test_main.cpp -o $@
+
+resources: $(BUILD)/resources_test
+	./$(BUILD)/resources_test
 
 packer:
 	python3 mk_u2a_test.py

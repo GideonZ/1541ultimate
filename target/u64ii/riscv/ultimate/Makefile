@@ -138,6 +138,8 @@ SRCS_CC	 =  u64ii_init.cc \
 			filetype_crt.cc \
 			filetype_sid.cc \
 			filetype_bin.cc \
+			app_resources.cc \
+			app_tables.cc \
 			filetype_cfg.cc \
 			filetype_vpl.cc \
 			host_stream.cc \
