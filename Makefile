@@ -74,6 +74,8 @@ host_tests:
 	@$(MAKE) -C software/system/tests
 	@$(MAKE) -C software/filemanager/tests
 	@$(MAKE) -C software/filetypes/tests
+	@$(MAKE) -C software/u64/tests
+	@$(MAKE) -C software/6502/sidcrt/tests
 	@$(MAKE) -C software/io/usb/tests
 	@$(MAKE) -C target/pc/linux/configiotest test
 	@$(MAKE) -C target/pc/linux/powerstate test

@@ -5,6 +5,11 @@
 # esp32_verify_test.cpp runs Esp32 :: VerifyFlash and Esp32 :: Command, cut out of
 # software/io/wifi/esp32.cc, against a UART that answers with scripted frames. No hardware
 # needed.
+# filetype_sid_test.cpp runs filetype_sid.cc as it is against the stand-ins of sid_env.h: SID
+# files in memory, the C64's memory and the cartridge ROM as arrays, and the SID configuration
+# of sid_config.h as the test scripts it. A quoted #include first searches the directory of the
+# including file, so filetype_sid.cc and filetype_sid.h are copied to $(SHADOW) and compiled from
+# there, with the stubs in sid_stubs/ ahead of every other include path.
 #
 #   make          build and run
 #
@@ -20,6 +25,10 @@ CXXFLAGS := -std=c++14 -g -O0 -Wall -Wno-unused-parameter -Wno-unused-variable -
 # esp32.h as it is, with the UART of esp32stubs and the other stand-ins of the WiFi host tests
 VERIFY_FLAGS := -fno-access-control -DRISCV=1 -Iesp32stubs -I$(SW)/io/wifi/tests/stubs -I$(SW)/io/uart
 ESP32_CC := ../../io/wifi/esp32.cc
+
+SHADOW := $(OUT)/shadow
+# -fpermissive: the firmware is 32-bit and keeps pointers in ints (Action and SubsysCommand modes)
+SID_FLAGS := -std=gnu++11 -g -O0 -w -fpermissive -fno-access-control -Isid_stubs -I. -I$(SHADOW) 	-I$(SW)/components -I$(SW)/infra -I$(SW)/io/audio
 
 # Prints the function $(1) of $(SRC), and stops when it is not there
 extract = out=$$(awk -v f="$(1)" -f $(EXTRACT) $(SRC) | tr -d '\r'); \
@@ -54,9 +63,24 @@ $(OUT)/esp32_verify_test: $(OUT)/esp32_funcs.cc esp32_verify_test.cpp esp32stubs
 		$(HOST_TEST)/host_test_main.cpp ../../io/wifi/esp32.h ../../io/wifi/esp_md5.h
 	$(CXX) $(CXXFLAGS) $(VERIFY_FLAGS) -o $@ esp32_verify_test.cpp $(HOST_TEST)/host_test_main.cpp
 
-run: $(OUT)/esp_flash_test $(OUT)/esp32_verify_test
+$(SHADOW)/%: ../%
+	@mkdir -p $(SHADOW)
+	cp $< $@
+
+# SubsysCommand :: error_string, the messages of the error popups, as it is in subsys.h
+$(SHADOW)/subsys_error_string.inc: Makefile $(SW)/infra/subsys.h
+	@mkdir -p $(SHADOW)
+	@sed -n '/static const char \*error_string(/,/^    }/p' $(SW)/infra/subsys.h | tr -d '\r' > $@.tmp
+	@grep -q 'return error_strings' $@.tmp || { echo "filetype_sid_test: error_string not found in subsys.h" >&2; exit 1; }
+	@mv $@.tmp $@
+
+$(OUT)/filetype_sid_test: filetype_sid_test.cpp sid_world.cpp sid_env.h sid_v5_panning.inc $(wildcard sid_stubs/*.h) 		$(SHADOW)/subsys_error_string.inc $(SHADOW)/filetype_sid.cc $(SHADOW)/filetype_sid.h $(SW)/io/audio/sid_config.h $(HOST_TEST)/host_test_main.cpp
+	$(CXX) $(SID_FLAGS) -o $@ filetype_sid_test.cpp sid_world.cpp $(SW)/components/mystring.cc 		$(SW)/components/pattern.cc $(HOST_TEST)/host_test_main.cpp
+
+run: $(OUT)/esp_flash_test $(OUT)/esp32_verify_test $(OUT)/filetype_sid_test
 	@echo "esp_flash_test:"; $(OUT)/esp_flash_test
 	@echo "esp32_verify_test:"; $(OUT)/esp32_verify_test
+	@echo "filetype_sid_test:"; $(OUT)/filetype_sid_test > $(OUT)/filetype_sid_test.log && tail -1 $(OUT)/filetype_sid_test.log
 
 clean:
 	@rm -rf $(OUT)

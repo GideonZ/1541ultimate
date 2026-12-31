@@ -125,6 +125,18 @@ void SidDeviceSidKick::SidKickConfig :: effectuate(void)
     set_effectuated();
 }
 
+// The version string, e.g. "SKpico0.30/UDAC64" with "pico" in screen codes: the U after the
+// slash marks the firmware for the Ultimate 64 / C64 Ultimate adapter board (U64BOARD).
+static bool isU64Build(const uint8_t *version, int length)
+{
+    for (int n = 6; n < length - 1; n++) {
+        if (version[n] == '/') {
+            return (version[n + 1] == 'U');
+        }
+    }
+    return false;
+}
+
 // SID2 is a SID when its type is 6581, 8580 or 8580 DigiBoost (not none or Sound Expander).
 // The U64 build detects the FM sound by its address, so there SID2 also plays with type 4 or 5,
 // as an 8580, and only none disables it.
@@ -180,14 +192,7 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
         i->setValueQuietly(config[CFG_SID1_TYPE] & 3);
         parent->sid2Type = config[CFG_SID2_TYPE];
 
-        // e.g. "SKpico0.30/UDAC64": the U after the slash marks the U64 build (U64BOARD)
-        parent->u64Build = false;
-        for (int n = 6; n < 31; n++) {
-            if (version[n] == '/') {
-                parent->u64Build = (version[n + 1] == 'U');
-                break;
-            }
-        }
+        parent->u64Build = isU64Build(version, sizeof(version));
 
         printf("Current SidKick configuration:\n");
         dump_hex_relative(config, 64);
