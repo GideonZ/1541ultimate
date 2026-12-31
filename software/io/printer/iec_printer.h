@@ -40,7 +40,9 @@
 #include "filemanager.h"
 #include "mystring.h"
 #include "mps_printer.h"
+#include "page_number.h"
 #include "printer_spool.h"
+#include "plotter_1520.h"
 
 /*******************************  Constants  ****************************/
 
@@ -51,6 +53,12 @@
 #ifndef IEC_PRINTER_FLUSH_WAIT_MS
 #define IEC_PRINTER_FLUSH_WAIT_MS 20000
 #endif
+
+/* The plotter's file is made complete when nothing has come for this long */
+#define IEC_PRINTER_PLOTTER_IDLE_MS 1000
+
+/* Added to the channel of a bus command that is not one for data to a channel from 0 to 7 */
+#define IEC_PRINTER_OTHER_CMD 0x10
 
 /* Max text lines in a page */
 #define IEC_PRINTER_PAGE_LINES	70
@@ -64,7 +72,8 @@ enum t_printer_output_type {
     PRINTER_UNSET_OUTPUT=0,
     PRINTER_PNG_OUTPUT,
     PRINTER_RAW_OUTPUT,
-    PRINTER_ASCII_OUTPUT
+    PRINTER_ASCII_OUTPUT,
+    PRINTER_SVG_OUTPUT          /* a Commodore 1520 plotter instead of a printer */
 };
 
 /* Type of an event in the spool (bits 8-9; the value is in bits 0-7) */
@@ -73,6 +82,28 @@ enum t_printer_event_type {
     PRINTER_EVENT_DATA
 };
 
+
+/*======================================================================*/
+/* The files of the plotter: <output file>-001.svg and so on            */
+/*======================================================================*/
+
+class PlotterFile : public Plotter1520
+{
+        FileManager *fm;
+        File *f;
+        char basename[64];          /* its own copy: the caller changes the string before it says so */
+        Path *path;                 /* to look for the numbers that are in use */
+        char filename[80];
+
+    protected:
+        bool file_do_open(bool new_page);
+        bool file_do_write(uint32_t pos, const char *data, int length);
+        void file_do_close(void);
+
+    public:
+        PlotterFile();
+        void set_filename(const char *name);
+};
 
 /*======================================================================*/
 /* Class IecPrinter                                                     */
@@ -105,6 +136,9 @@ class IecPrinter : public IecSlave, SubSystem, ObjectWithMenu, ConfigurableObjec
 
         /* Printer emulation interface */
         MpsPrinter *mps;
+
+        /* Plotter emulation, for the SVG output */
+        PlotterFile plotter;
 
         /* Printer buffer and its pointer */
         uint8_t buffer[IEC_PRINTER_BUFFERSIZE];
