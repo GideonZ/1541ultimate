@@ -63,11 +63,12 @@ ORDER: tuple[str, ...] = (SMOKE, QUICK, STANDARD, DEEP, EXHAUSTIVE)
 CORE_FUNCTIONS = {
     "read and write C64 memory over REST": "readmem-writemem",
     "open and read the menu": "menu-screen",
-    "drive the file browser, also over Telnet": "ui-backend-smoke",
+    "drive the file browser": "ui-backend-smoke",
     "send joystick input": "input",
-    "store and fetch files over FTP": "ftp-server",
+    "store, list and delete files over FTP": "ftp-server",
     "start a program and read a disk in the emulated 1541": "d64-read",
-    "answer on the bus as the Software IEC drive": "iec-atn-pulse",
+    # Any drive that is on answers the pulse, so this does not show that Software IEC does.
+    "leave the serial bus free with the Software IEC drive on": "iec-atn-pulse",
     "start a cartridge": "ocean-cartridge",
     "answer Ultimate Command Interface commands": "uci-targets",
     "stream video and audio": "stream-routing",
