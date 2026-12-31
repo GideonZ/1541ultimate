@@ -99,6 +99,7 @@ host_tests:
 	@$(MAKE) -C target/pc/linux/confighook test
 	@$(MAKE) -C target/pc/linux/ucitargets test
 	@$(MAKE) -C target/pc/linux/httpdbody test
+	@$(MAKE) -C target/pc/linux/caseled test
 	@$(MAKE) -C software/io/acia/tests
 	@$(MAKE) -C software/userinterface/tests
 	@$(MAKE) -C software/filesystem/tests/rel_start_block

@@ -1422,13 +1422,26 @@ int U64Config :: setPllOffset(ConfigItem *it)
 }
 
 
+// The settings hooks and the timer of the SoftIEC LED both write the case LEDs
+#define CASELED_LOCK()    taskENTER_CRITICAL()
+#define CASELED_UNLOCK()  taskEXIT_CRITICAL()
+#define CASELED_WRITE(v)  U64_CASELED_SELECT = (v)
+#include "caseled.h"
+
+static CaseLeds case_leds;
+
+void caseled_softiec(bool on)
+{
+    case_leds.set_softiec(on);
+}
+
 int U64Config :: setLedSelector(ConfigItem *it)
 {
     if(it) {
         ConfigStore *cfg = it->store;
         uint8_t sel0 = (uint8_t)cfg->get_value(CFG_LED_SELECT_0);
         uint8_t sel1 = (uint8_t)cfg->get_value(CFG_LED_SELECT_1);
-        U64_CASELED_SELECT = (sel1 << 4) | sel0;
+        case_leds.configure(sel0, sel1);
     }
     return 0;
 }
