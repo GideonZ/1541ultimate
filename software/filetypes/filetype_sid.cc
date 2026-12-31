@@ -767,6 +767,7 @@ SubsysResultCode_e FileTypeSID ::processHeader(void)
 {
     header_version = ((int)sid_header[0x04]) << 8;
     header_version |= (int)sid_header[0x05];
+    file_version = header_version;
 
     data_offset = uint32_t(sid_header[0x06]) << 8;
     data_offset |= sid_header[0x07];
@@ -919,6 +920,20 @@ int FileTypeSID ::createMusHeader(void)
     return number_of_songs;
 }
 
+// the clock of the header flags, bits 2-3
+static const char *clockName(int clock)
+{
+    static const char *names[4] = {"unknown", "PAL", "NTSC", "PAL and NTSC"};
+    return names[clock & 3];
+}
+
+// a SID model of the header flags
+static const char *sidModelName(int model)
+{
+    static const char *names[4] = {"unknown", "6581", "8580", "6581 and 8580"};
+    return names[model & 3];
+}
+
 void FileTypeSID ::showInfo()
 {
     StreamTextLog stream(1024);
@@ -946,16 +961,76 @@ void FileTypeSID ::showInfo()
         }
     }
 
+    // the player shows none of this: the clock and SID model it shows are the ones it detects
+    uint16_t flags = (uint16_t(sid_header[0x76]) << 8) | sid_header[0x77];
+    bool rsid = (sid_header[0] == 'R');
     if (!mus_file) {
-        stream.format("\nSID version: %d\n", header_version);
+        stream.format("\nFormat: %s V%d\n", rsid ? "RSID" : "PSID", file_version);
+        stream.format("Clock: %s\n", clockName((flags >> 2) & 3));
+        if (!rsid && (flags & 2)) {
+            stream.format("PlaySID specific\n");
+        }
 
         // the player screen shows at most 3 SID chips, so list all of them here
         t_sid_definition sids[MAX_SID_CHIPS];
         int sid_count = getSidConfig(sid_header, header_version, sids);
+        bool same_model = true;
+        for (int i = 1; i < sid_count; i++) {
+            same_model &= (sids[i].sidType == sids[0].sidType);
+        }
+        if (same_model) {
+            stream.format("SID model: %s\n", sidModelName(sids[0].sidType));
+        }
         if (sid_count > 1) {
             stream.format("SID chips: %d\n", sid_count);
             for (int i = 0; i < sid_count; i++) {
-                stream.format("$D%02X0%s", sids[i].baseAddress, (i < sid_count - 1) ? " " : "\n");
+                if (same_model) {
+                    // six addresses per line
+                    bool last = (i % 6 == 5) || (i == sid_count - 1);
+                    stream.format("$D%02X0%s", sids[i].baseAddress, last ? "\n" : " ");
+                } else {
+                    stream.format("$D%02X0 %s\n", sids[i].baseAddress, sidModelName(sids[i].sidType));
+                }
+            }
+        }
+        if (flags & FLAGS_FM_OPL) {
+            stream.format("FM OPL chip: yes\n");
+        }
+    }
+
+    int length;
+    bool loaded = (readLoadRange(&length) == SSRET_OK);
+    stream.format("\n");
+    if (loaded && length) {
+        stream.format("Load: $%04X-$%04X (%d bytes)\n", start, start + length - 1, length);
+    } else if (loaded) {
+        stream.format("Load: $%04X (no data)\n", start);
+    }
+
+    if (!mus_file) {
+        uint16_t init = (uint16_t(sid_header[0x0A]) << 8) | sid_header[0x0B];
+        uint16_t play = (uint16_t(sid_header[0x0C]) << 8) | sid_header[0x0D];
+        if (rsid && (flags & 2)) {
+            stream.format("Init: BASIC\n"); // the tune is started with RUN
+        } else if (init || loaded) {
+            stream.format("Init: $%04X\n", init ? init : start); // 0 is the load address
+        }
+        if (play) {
+            stream.format("Play: $%04X\n", play);
+        } else {
+            stream.format("Play: set up by init\n"); // the tune installs its own interrupt
+        }
+
+        // startPage +78 and pageLength +79, not in a v1 header
+        int page = sid_header[0x78];
+        int pages = sid_header[0x79];
+        if (file_version >= 2) {
+            if (page == 0x00) {
+                stream.format("Free pages: outside load range\n");
+            } else if ((page == 0xFF) || (pages == 0)) {
+                stream.format("Free pages: none\n");
+            } else {
+                stream.format("Free pages: $%02X00-$%04X\n", page, (page + pages) * 256 - 1);
             }
         }
     }
@@ -964,6 +1039,19 @@ void FileTypeSID ::showInfo()
     uint16_t sng = ((uint16_t)sid_header[0x10]) << 8;
     sng |= sid_header[0x11];
     stream.format("Default song: %d\n", sng);
+
+    if (!mus_file && !rsid) {
+        // a bit per song from bit 0 for song 1, the songs from 32 on use bit 31; RSID tunes
+        // set up their own timing
+        uint32_t speed = (uint32_t(sid_header[0x12]) << 24) | (uint32_t(sid_header[0x13]) << 16) |
+                         (uint32_t(sid_header[0x14]) << 8) | sid_header[0x15];
+        uint32_t songs = (number_of_songs >= 32) ? 0xFFFFFFFF : ((1UL << number_of_songs) - 1);
+        speed &= songs;
+        stream.format("Speed: %s\n", (speed == 0) ? "VBI" : (speed == songs) ? "CIA" : "VBI and CIA");
+    }
+    if (song_length_entries) {
+        stream.format("Song lengths: embedded\n");
+    }
 
     cmd->user_interface->run_editor(stream.getText(), stream.getLength());
     // stream gets out of scope.
@@ -1185,6 +1273,81 @@ bool FileTypeSID ::tryLoadStereoMus(int offset)
     return false;
 }
 
+// The file with the C64 data: for a selected .str file, the .mus file that goes with it.
+void FileTypeSID ::getDataFileName(char *filename)
+{
+    strncpy(filename, file_string.c_str(), 79);
+    filename[79] = 0;
+
+    if (mus_file && !sid_file) {
+        set_extension(filename, ".mus", 80);
+    }
+}
+
+/*
+ * Positions the file at the first byte of the C64 data, after the processed header (and data
+ * offset 0 for a MUS file).
+ * output: start - the load address: $1000 for MUS data, which follows its own load address,
+ *                 otherwise the load address of the header, or when that is 0 the one in front
+ *                 of the data, stored little-endian and not loaded
+ *         bytesToSkip - the number of bytes in front of the C64 data
+ */
+SubsysResultCode_e FileTypeSID ::seekC64Data(File *f, int *bytesToSkip)
+{
+    *bytesToSkip = 0;
+    if (sid_header[0x77] & 1) {
+        start = 0x1000; // sidplayer music data at $1000
+        *bytesToSkip = 2;
+    } else {
+        start = uint16_t(sid_header[0x08]) << 8;
+        start |= sid_header[0x09];
+    }
+
+    if (f->seek(data_offset + *bytesToSkip) != FR_OK) {
+        return SSRET_FILE_SEEK_FAILED;
+    }
+
+    if (start == 0) {
+        uint32_t bytes_read;
+        if (f->read(&start, 2, &bytes_read) != FR_OK) {
+            return SSRET_FILE_READ_FAILED;
+        }
+        start = le2cpu(start);
+        *bytesToSkip = 2;
+    }
+    return SSRET_OK;
+}
+
+/*
+ * Reads where the C64 data loads, as prepare loads it, for the processed header: without the
+ * load address in front of the data and the v5 song length table at the end of the file.
+ * output: start - the load address
+ *         length - the number of bytes to load
+ */
+SubsysResultCode_e FileTypeSID ::readLoadRange(int *length)
+{
+    char filename[80];
+    getDataFileName(filename);
+
+    File *f;
+    if (fm->fopen(path_string.c_str(), filename, FA_READ, &f) != FR_OK) {
+        return SSRET_CANNOT_OPEN_FILE;
+    }
+    if (mus_file && !sid_file) {
+        data_offset = 0;
+    }
+    int size = int(f->get_size()) - song_length_entries * V5_SONG_LENGTH_ENTRY_SIZE;
+    int bytesToSkip;
+    SubsysResultCode_e result = seekC64Data(f, &bytesToSkip);
+    fm->fclose(f);
+
+    *length = size - int(data_offset) - bytesToSkip;
+    if (*length < 0) {
+        *length = 0;
+    }
+    return result;
+}
+
 SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
 {
     if (use_default) {
@@ -1199,13 +1362,7 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     int length;
 
     char filename[80];
-    strncpy(filename, file_string.c_str(), 79);
-    filename[79] = 0;
-
-    if (mus_file && !sid_file) {
-        // when .str file is selected, first load the .mus file
-        set_extension(filename, ".mus", 80);
-    }
+    getDataFileName(filename);
 
     // reload header, reset state of file
     uint32_t *magic = (uint32_t *)sid_header;
@@ -1226,14 +1383,7 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
 
     if (mus_file && !sid_file) {
         createMusHeader();
-
         data_offset = 0;
-        start = 0x1000; // sidplayer music data at $1000
-        bytesToSkip = 2;
-
-        if (file->seek(data_offset + bytesToSkip) != FR_OK) {
-            return SSRET_FILE_SEEK_FAILED;
-        }
     } else {
         if (file->read(sid_header, 0x7E, &bytes_read) != FR_OK) {
             return SSRET_FILE_READ_FAILED;
@@ -1262,30 +1412,11 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
                 return result;
             }
         }
+    }
 
-        if ((sid_header[0x77] & 1) == 1) {
-            start = 0x1000; // sidplayer music data at $1000
-            bytesToSkip = 2;
-
-            if (file->seek(data_offset + bytesToSkip) != FR_OK) {
-                return SSRET_FILE_SEEK_FAILED;
-            }
-        } else {
-            if (file->seek(data_offset) != FR_OK) {
-                return SSRET_FILE_SEEK_FAILED;
-            }
-            start = uint16_t(sid_header[0x08]) << 8;
-            start |= sid_header[0x09];
-
-            if (start == 0) {
-                // the load address prefix is stored little-endian in the file and is not loaded
-                if (file->read(&start, 2, &bytes_read) != FR_OK) {
-                    return SSRET_FILE_READ_FAILED;
-                }
-                start = le2cpu(start);
-                bytesToSkip = 2;
-            }
-        }
+    SubsysResultCode_e seek_result = seekC64Data(file, &bytesToSkip);
+    if (seek_result != SSRET_OK) {
+        return seek_result;
     }
 
     // the player reads the load address at +08, also for the load address that was in front

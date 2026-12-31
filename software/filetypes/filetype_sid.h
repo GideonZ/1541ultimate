@@ -15,6 +15,7 @@ class FileTypeSID : public FileType
 	File *file;
 	uint8_t sid_header[0x80];
 	int header_version;
+	int file_version;                      // the version in the file: header_version is 2 for a v1 file
 	uint16_t song;
 	uint16_t default_song;
 	uint16_t start;
@@ -34,6 +35,9 @@ class FileTypeSID : public FileType
 	char metadata[3][0x61];                // name, author and released, complete and null-terminated
 
 	SubsysResultCode_e prepare(bool);
+	void getDataFileName(char *filename);
+	SubsysResultCode_e seekC64Data(File *f, int *bytesToSkip);
+	SubsysResultCode_e readLoadRange(int *length);
 	void load(void);
 	int loadFile(File *file, int offset, int max_length);
 	SubsysResultCode_e readEmbeddedSongLengths(uint32_t table_offset);

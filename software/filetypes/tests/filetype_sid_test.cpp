@@ -350,7 +350,7 @@ TEST(SidV5Metadata, show_info_shows_the_full_strings)
     SubsysCommand cmd(&ui, -1, SIDFILE_SHOW_INFO, 0);
     EXPECT_EQ(sid.execute(&cmd), SSRET_OK);
     EXPECT_TRUE(world.editor.find(name + "\nAuthor\n2026 Group\n") != std::string::npos);
-    EXPECT_TRUE(world.editor.find("SID version: 5") != std::string::npos);
+    EXPECT_TRUE(world.editor.find("Format: PSID V5") != std::string::npos);
 }
 
 // ==== v5 multi-SID configuration ===========================================================
@@ -1318,4 +1318,140 @@ TEST(SidBrowser, show_info_lists_all_sid_chips)
     SubsysCommand cmd(&ui, -1, SIDFILE_SHOW_INFO, 0);
     EXPECT_EQ(sid.execute(&cmd), SSRET_OK);
     EXPECT_TRUE(world.editor.find("SID chips: 4\n$D400 $D420 $D440 $D460\n") != std::string::npos);
+}
+
+namespace {
+
+// what Show Info shows for a file, which the browser has read
+std::string show_info(const std::vector<uint8_t> &content, const char *name = "t.sid", const char *extension = "SID")
+{
+    world.files[name] = content;
+    BrowsableDirEntry node(name, extension);
+    FileTypeSID sid(&node);
+    IndexedList<Action *> list;
+    sid.fetch_context_items(list);
+    for (size_t i = 0; i < list.items.size(); i++) {
+        delete list.items[i];
+    }
+    UserInterface ui;
+    SubsysCommand cmd(&ui, -1, SIDFILE_SHOW_INFO, 0);
+    sid.execute(&cmd);
+    return world.editor;
+}
+
+void speed(Sid &file, uint32_t value)
+{
+    file.put16(0x12, value >> 16);
+    file.put16(0x14, value & 0xFFFF);
+}
+
+const std::string FIELDS = "NAME\nAUTHOR\n2026 RELEASED\n";
+
+} // namespace
+
+TEST(SidInfo, shows_the_header_and_where_the_tune_loads)
+{
+    setup();
+    Sid file(2);
+    file.songs(3);
+    file.put16(0x10, 2);
+    file.put16(0x0A, 0x1000);
+    file.put16(0x0C, 0x1003);
+    file.flags(0x0014); // PAL, 6581
+    file.b[0x78] = 0x04;
+    file.b[0x79] = 0x04;
+    file.data(0x1000, 16);
+    EXPECT_EQ(show_info(file.b), FIELDS +
+              "\nFormat: PSID V2\nClock: PAL\nSID model: 6581\n"
+              "\nLoad: $1000-$100F (16 bytes)\nInit: $1000\nPlay: $1003\nFree pages: $0400-$07FF\n"
+              "\nNumber of songs: 3\nDefault song: 2\nSpeed: VBI\n");
+}
+
+TEST(SidInfo, a_v1_file_with_the_load_address_in_its_header)
+{
+    // init 0 is the load address, play 0 means that init installs an interrupt; a v1 header
+    // has no flags and no free pages
+    setup();
+    Sid file(1);
+    file.data(0x2000, 0x100, false);
+    EXPECT_EQ(show_info(file.b), FIELDS +
+              "\nFormat: PSID V1\nClock: unknown\nSID model: unknown\n"
+              "\nLoad: $2000-$20FF (256 bytes)\nInit: $2000\nPlay: set up by init\n"
+              "\nNumber of songs: 1\nDefault song: 1\nSpeed: VBI\n");
+}
+
+TEST(SidInfo, an_rsid_basic_tune_has_no_init_address_and_no_speed)
+{
+    setup();
+    Sid file(2, "RSID");
+    file.flags(0x002A); // C64 BASIC, NTSC, 8580
+    file.b[0x78] = 0xFF;
+    file.data(0x0801, 32);
+    EXPECT_EQ(show_info(file.b), FIELDS +
+              "\nFormat: RSID V2\nClock: NTSC\nSID model: 8580\n"
+              "\nLoad: $0801-$0820 (32 bytes)\nInit: BASIC\nPlay: set up by init\nFree pages: none\n"
+              "\nNumber of songs: 1\nDefault song: 1\n");
+}
+
+TEST(SidInfo, a_v5_tune_without_its_song_length_table)
+{
+    setup();
+    Sid file(5);
+    file.songs(3);
+    file.b[0x7A] = 0x04;
+    file.flags(0x0C3C); // FM OPL, embedded song lengths, 6581 and 8580, PAL and NTSC
+    speed(file, 0x00000002);
+    file.data(0x1000, 16);
+    file.append(v5_song_lengths("02 44 05 54 01 16 08 10 00 00 00 00"));
+    EXPECT_EQ(show_info(file.b), FIELDS +
+              "\nFormat: PSID V5\nClock: PAL and NTSC\nSID model: 6581 and 8580\n"
+              "SID chips: 4\n$D400 $D420 $D440 $D460\nFM OPL chip: yes\n"
+              "\nLoad: $1000-$100F (16 bytes)\nInit: $1000\nPlay: set up by init\nFree pages: outside load range\n"
+              "\nNumber of songs: 3\nDefault song: 1\nSpeed: VBI and CIA\nSong lengths: embedded\n");
+}
+
+TEST(SidInfo, lists_the_model_of_each_sid_when_they_differ)
+{
+    setup();
+    Sid file(4);
+    file.b[0x7A] = 0x42;
+    file.b[0x7B] = 0x50;
+    file.flags(0x0094); // PAL, SID 1 6581, SID 2 8580, SID 3 unknown
+    file.data(0x1000, 16);
+    std::string info = show_info(file.b);
+    EXPECT_TRUE(info.find("Clock: PAL\nSID chips: 3\n$D400 6581\n$D420 8580\n$D500 unknown\n\n") != std::string::npos);
+    EXPECT_TRUE(info.find("SID model") == std::string::npos);
+}
+
+TEST(SidInfo, shows_six_sid_addresses_per_line)
+{
+    setup();
+    Sid file(5);
+    file.b[0x7A] = 0x0F;
+    file.data(0x1000, 16);
+    EXPECT_TRUE(show_info(file.b).find("SID chips: 15\n$D400 $D420 $D440 $D460 $D480 $D4A0\n"
+                                       "$D4C0 $D4E0 $D500 $D520 $D540 $D560\n$D580 $D5A0 $D5C0\n") != std::string::npos);
+}
+
+TEST(SidInfo, the_speed_of_song_32_holds_for_the_songs_after_it)
+{
+    setup();
+    Sid file(2);
+    file.songs(40);
+    file.data(0x1000, 16);
+    speed(file, 0xFFFFFFFF);
+    EXPECT_TRUE(show_info(file.b).find("Speed: CIA\n") != std::string::npos);
+    speed(file, 0x80000000);
+    EXPECT_TRUE(show_info(file.b).find("Speed: VBI and CIA\n") != std::string::npos);
+    file.songs(3);
+    speed(file, 0xFFFFFFF8); // the bits of songs that the tune doesn't have
+    EXPECT_TRUE(show_info(file.b).find("Speed: VBI\n") != std::string::npos);
+}
+
+TEST(SidInfo, a_mus_file_loads_at_1000_without_its_load_address)
+{
+    setup();
+    std::vector<uint8_t> mus = { 0x00, 0x20 }; // the load address, ignored
+    mus.resize(2 + 100, 0xA0);
+    EXPECT_EQ(show_info(mus, "t.mus", "MUS"), std::string("t\n\nLoad: $1000-$1063 (100 bytes)\n\nNumber of songs: 1\nDefault song: 1\n"));
 }
