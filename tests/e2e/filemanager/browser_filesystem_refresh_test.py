@@ -1041,7 +1041,8 @@ def row_short_write(ctx: Context, name: str) -> None:
 
 
 # The Menu and Telnet browsers share the code behind these operations, so below
-# the deep profile each of them runs from the Menu alone.
+# the deep profile each of them runs from the Menu alone. The other Telnet rows
+# still rename, delete and create, and every row checks what Telnet shows after it.
 DEEP_ROWS = (
     "rename under observer-queue pressure from Telnet",
     "rename a directory from Telnet",

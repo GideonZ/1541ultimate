@@ -513,13 +513,15 @@ runner establishes that the device is **healthy**:
 They are checked in that order, because reaching the documented state shuts the
 menu, and the jiffy and raster checks are skipped while it is open.
 
-Eight of the E2E suites are handed no device at all: their entry in the
+Some of the E2E suites are handed no device at all: their entry in the
 registry names no host, because they read the tree or check the runner's own
 decisions rather than a device. The health sweep and the UI-state gate in front
 of such a suite are skipped, and so is the state check after it. A suite with
 no device cannot be affected by the device's state and cannot leave it dirty,
-so both gates could only cost time and misattribute a fault. Four of those
-suites are in the smoke profile.
+so both gates could only cost time and misattribute a fault. They start at the
+`quick` profile, except `lint`: a syntax fault would otherwise read as a device
+failure. `registry_test.py` checks this, and that `smoke` covers every function in
+`CORE_FUNCTIONS` in `tests/lib/profiles.py`.
 
 Three rules follow, and there are no others:
 
