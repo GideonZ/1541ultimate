@@ -174,7 +174,7 @@ static SemaphoreHandle_t resetSemaphore;
 #define CFG_PALETTE           0x4E
 #define CFG_IEC_BUS_MODE      0x4F
 #define CFG_USERPORT_EN       0x50
-
+#define CFG_PAUSE_MUTE        0x51
 #define CFG_SPEED_PREF        0x52
 #define CFG_BADLINES_EN       0x53
 #define CFG_SUPERCPU_DET      0x54
@@ -277,6 +277,7 @@ static const char *en_dis5[] = { "Disabled", "Enabled", "Transp. Border" };
 static const char *digi_levels[] = { "Off", "Low", "Medium", "High" };
 static const char *burst_modes[] = { "Off", "CIA1", "CIA2" };
 static const char *yes_no[] = { "No", "Yes" };
+static const char *pause_mutes[] = { "Mixer", "Sound Chips" };
 static const char *dvi_hdmi[] = { "Auto", "HDMI", "DVI" };
 static const char *video_sel[] = { "CVBS + SVideo", "RGB" };
 static const char *color_sel[] = { "PAL", "NTSC", "PAL-60", "NTSC-50", "PAL-60/L", "NTSC-50/L" };
@@ -393,6 +394,7 @@ struct t_cfg_definition u64_cfg[] = {
 #endif
     { CFG_PLAYER_AUTOCONFIG,    CFG_TYPE_ENUM, "SID Player Autoconfig",        "%s", en_dis,       0,  1, 1 },
     { CFG_ALLOW_EMUSID,         CFG_TYPE_ENUM, "Allow Autoconfig uses UltiSid","%s", yes_no,       0,  1, 1 },
+    { CFG_PAUSE_MUTE,           CFG_TYPE_ENUM, "Pause Mutes Via",              "%s", pause_mutes,  0,  1, 0 },
 #if DEVELOPER
     { CFG_VIC_TEST,             CFG_TYPE_ENUM, "VIC Test Colors",              "%s", en_dis5,      0,  2, 0 },
 #endif
@@ -2676,9 +2678,26 @@ void U64Config :: PauseTune(bool pause)
     }
 }
 
-// for the SID player, see SidPauseMode in sid_config.h
+// for the SID player, see SidPauseMode in sid_config.h. The SID TAP output carries the sound
+// of the socket chips without the mixer: with "Pause Mutes Via" on Sound Chips, the
+// player mutes the chips itself when a socket plays a SID of the tune, or when the tune uses
+// the FM OPL chip, which may be on a socket or e.g. an FM-YAM cartridge with its own output.
+// Without the auto configuration, any enabled socket may play the tune.
 uint8_t U64Config :: SidPauseMode(bool fmOpl)
 {
+    if (cfg->get_value(CFG_PAUSE_MUTE)) {
+        bool chips = fmOpl;
+        if (tuneMixer.active) {
+            for (int i = 0; i < tuneMixer.count; i++) {
+                if ((tuneMixer.unit[i] == 0) || (tuneMixer.unit[i] == 1)) {
+                    chips = true;
+                }
+            }
+        } else if (C64_SID1_EN_BAK || C64_SID2_EN_BAK) {
+            chips = true;
+        }
+        return chips ? 0 : SID_PAUSE_MIXER;
+    }
     bool fmInMixer = fmOpl && (IsFmSocket(0) || IsFmSocket(1));
     return SID_PAUSE_MIXER | (fmInMixer ? SID_PAUSE_FM : 0);
 }
@@ -3845,6 +3864,10 @@ void U64Config :: setup_config_menu(void)
     grp = ConfigGroupCollection :: getGroup("SID Player Behavior", SORT_ORDER_CFG_SIDPLAY);
     grp->append(cfg->find_item(CFG_PLAYER_AUTOCONFIG));
     grp->append(cfg->find_item(CFG_ALLOW_EMUSID));
+    grp->append(cfg->find_item(CFG_PAUSE_MUTE));
+    grp->append(ConfigItem :: separator());
+    grp->append(ConfigItem :: heading("Set 'Pause Mutes Via' to Sound Chips"));
+    grp->append(ConfigItem :: heading("for SID TAP or FM carts (no mixer)."));
 }
 
 void U64Config :: DetermineOverlaySettings(t_video_mode mode, t_hdmi_mode hdmimode)

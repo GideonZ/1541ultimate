@@ -465,6 +465,67 @@ TEST(SidFmOpl, the_mixer_mutes_the_fm_opl_chip_during_a_pause)
     EXPECT_EQ((int)config().SidPauseMode(true), SID_PAUSE_MIXER);
 }
 
+namespace {
+// "Pause Mutes Via" on Sound Chips, for the SID TAP output, with the tune that the
+// auto configuration put on these units
+void sound_chips_mute(std::initializer_list<int> units)
+{
+    player_settings.set(CFG_PAUSE_MUTE, 1);
+    U64Config &c = config();
+    c.tuneMixer.active = true;
+    c.tuneMixer.count = 0;
+    for (int u : units) {
+        c.tuneMixer.unit[c.tuneMixer.count++] = u;
+    }
+}
+} // namespace
+
+TEST(SidFmOpl, sound_chips_the_player_mutes_a_tune_on_a_socket)
+{
+    addresses(0x40, 0xF4); // the FM OPL chip on socket 2
+    sound_chips_mute({ 2, 0 });
+    EXPECT_EQ((int)config().SidPauseMode(true), 0);
+    EXPECT_EQ((int)config().SidPauseMode(false), 0);
+    sound_chips_mute({ -1, 1 });
+    EXPECT_EQ((int)config().SidPauseMode(false), 0);
+    player_settings.set(CFG_PAUSE_MUTE, 0);
+    config().tuneMixer.active = false;
+}
+
+TEST(SidFmOpl, sound_chips_the_mixer_mutes_a_tune_on_the_ultisids_without_fm)
+{
+    addresses(0x40, 0x42); // no FM OPL chip on a socket
+    sound_chips_mute({ 2, 3, -1 });
+    EXPECT_EQ((int)config().SidPauseMode(false), SID_PAUSE_MIXER);
+    player_settings.set(CFG_PAUSE_MUTE, 0);
+    config().tuneMixer.active = false;
+}
+
+TEST(SidFmOpl, sound_chips_the_player_mutes_a_tune_with_fm_also_on_the_ultisids)
+{
+    // the FM OPL chip may be a cartridge with its own audio output, e.g. an FM-YAM
+    addresses(0x40, 0x42);
+    sound_chips_mute({ 2, 3 });
+    EXPECT_EQ((int)config().SidPauseMode(true), 0);
+    addresses(0x40, 0xF4);
+    EXPECT_EQ((int)config().SidPauseMode(true), 0);
+    player_settings.set(CFG_PAUSE_MUTE, 0);
+    config().tuneMixer.active = false;
+}
+
+TEST(SidFmOpl, sound_chips_without_the_auto_configuration_an_enabled_socket_may_play)
+{
+    sound_chips_mute({});
+    config().tuneMixer.active = false;
+    C64_SID1_EN_BAK = 0;
+    C64_SID2_EN_BAK = 1;
+    EXPECT_EQ((int)config().SidPauseMode(false), 0);
+    C64_SID2_EN_BAK = 0;
+    EXPECT_EQ((int)config().SidPauseMode(false), SID_PAUSE_MIXER);
+    EXPECT_EQ((int)config().SidPauseMode(true), 0);
+    player_settings.set(CFG_PAUSE_MUTE, 0);
+}
+
 // ==== the names of the SID chips ===========================================================
 
 namespace {
