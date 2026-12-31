@@ -72,6 +72,7 @@ openapi_validate:
 # these need a host g++.
 host_tests:
 	@$(MAKE) -C software/system/tests
+	@$(MAKE) -C software/u64/tests
 	@$(MAKE) -C software/filemanager/tests
 	@$(MAKE) -C software/filesystem/tests
 	@$(MAKE) -C software/filetypes/tests

@@ -1,0 +1,155 @@
+// The emulation mode of a SIDKick, against a model of the chip's configuration registers.
+//
+// The model follows the handling of $1D-$1F in the chips' own firmware: SIDKick pico (github.com/frntc/SIDKick-pico, Source/SKpico.c) and
+// SIDKick for the Teensy (github.com/frntc/SIDKick, Source/SIDKick/SIDKick.ino).
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+struct Chip {
+    bool pico;
+    uint8_t flash[704], config[704];    // the Teensy version: ten profiles of 64 bytes, then the number of the active one. The pico: one of 64.
+    int playing;                        // the type the emulation runs with
+    bool config_mode, write_only;
+    int index;
+
+    void power_on(bool is_pico, uint8_t type, int profile = 0) {
+        pico = is_pico;
+        memset(flash, 0, sizeof(flash));
+        for (int i = 0; i < 10; i++) {
+            flash[i * 64] = 3;          // no profile but the active one may be touched or shown
+        }
+        flash[profile * 64] = type;
+        if (!pico) {
+            flash[640] = profile;
+        }
+        memcpy(config, flash, sizeof(config));
+        playing = type;
+        config_mode = write_only = false;
+        index = 0;
+    }
+    int active(void) { return pico ? 0 : config[640] * 64; }
+    uint8_t &at(int i) { return config[pico ? (i & 63) : i]; }
+
+    void write(int reg, uint8_t data) {
+        if (write_only) {
+            return;
+        }
+        if (reg == 0x1F) {
+            if (data == 0xFF) {
+                config_mode = true;
+            } else if (pico) {
+                config_mode = false;
+            } else if (data == 0xFD) {
+                write_only = true;
+            }
+        } else if (config_mode && (reg == 0x1E)) {
+            index = data * 64;
+        } else if (config_mode && (reg == 0x1D)) {
+            if (data >= 0xFE) {
+                playing = config[active()];
+                config_mode = false;
+                if (data == 0xFF) {
+                    memcpy(flash, config, sizeof(flash));
+                }
+            } else {
+                at(index++) = data;
+            }
+        }
+    }
+    uint8_t read(int reg) {
+        return (!write_only && config_mode && (reg == 0x1D)) ? at(index++) : 0;
+    }
+};
+
+static Chip chip;
+
+// The driver reaches the chip through a volatile uint8_t *. Compiled with this class in place of uint8_t, each access to the register window
+// goes to the model, in order.
+class BusByte {
+    uint8_t v;
+    int reg(void) const volatile;
+public:
+    BusByte() = default;
+    constexpr BusByte(int x) : v((uint8_t)x) { }
+    BusByte(const BusByte &) = default;
+    BusByte &operator=(const BusByte &) = default;
+    BusByte &operator=(int x) { *(volatile BusByte *)this = x; return *this; }
+    void operator=(int x) volatile {
+        if (reg() >= 0) {
+            chip.write(reg(), (uint8_t)x);
+        } else {
+            v = (uint8_t)x;
+        }
+    }
+    operator int() const volatile { return reg() >= 0 ? chip.read(reg()) : v; }
+};
+static BusByte window[32];
+int BusByte :: reg(void) const volatile
+{
+    return ((this >= window) && (this < window + 32)) ? (int)(this - window) : -1;
+}
+
+#define uint8_t BusByte
+#include "../sid_device_sidkick.cc"
+#undef uint8_t
+
+int C64_MODE = 0;
+void wait_ms(int) { }
+SidDevice :: SidDevice(int socket) : socket(socket) { }
+SidDevice :: ~SidDevice() { }
+volatile BusByte *SidDevice :: pre(void) { return window; }
+void SidDevice :: post(void) { }
+
+static int failures = 0;
+static void check(const char *what, int got, int want)
+{
+    printf("%s %s: %d", got == want ? "ok  " : "FAIL", what, got);
+    if (got != want) {
+        printf(", expected %d", want);
+        failures++;
+    }
+    printf("\n");
+}
+
+static void test_chip(const char *name, bool pico, int profile)
+{
+    printf("%s\n", name);
+    chip.power_on(pico, 1, profile);
+    SidDeviceSidKick *dev = new SidDeviceSidKick(0, window, pico ? 1 : 0);
+    ConfigStore *store = ConfigManager :: getConfigManager()->added;
+    check("the setting is the chip's own mode at the start", store->item.getValue(), 1);
+
+    static const char *menu[] = { "menu: 6581", "menu: 8580", "menu: 8580 DigiBoost" };
+    for (int type = 0; type < 3; type++) {
+        store->at_open_config();
+        store->item.change(type);
+        check(menu[type], chip.playing, type);
+        store->at_open_config();
+        check("  the menu shows it when opened again", store->item.getValue(), type);
+    }
+
+    chip.power_on(pico, 1, profile);
+    store->item.setValueQuietly(0);
+    store->effectuate();
+    check(".cfg file: 6581", chip.playing, 0);
+
+    chip.power_on(pico, 1, profile);
+    dev->SetSidType(1);
+    check("SetSidType: 6581", chip.playing, 0);
+    dev->SetSidType(2);
+    check("SetSidType: 8580", chip.playing, 2);
+
+    check("the flash is unchanged", chip.flash[profile * 64], 1);
+    check("the other profiles are unchanged", (profile == 0) || (chip.config[0] == 3), 1);
+    delete dev;
+}
+
+int main(void)
+{
+    test_chip("SIDKick pico", true, 0);
+    test_chip("SIDKick (Teensy), profile 0", false, 0);
+    test_chip("SIDKick (Teensy), profile 4", false, 4);
+    printf("%s\n", failures ? "FAILED" : "PASSED");
+    return failures ? 1 : 0;
+}
