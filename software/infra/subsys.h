@@ -190,6 +190,7 @@ public:
             "No Operational Network Interface",
             "Network Host Resolve Error",
             "Wired Ethernet link is down or has no IP address",
+            "SID tune leaves no room for player",
         };
         return error_strings[(int)resultCode];
     }
@@ -226,11 +227,12 @@ public:
             HTTP_BAD_REQUEST, // MP3 invalid size
             HTTP_BAD_REQUEST, // MP3 dnp too large
             HTTP_INTERNAL_SERVER_ERROR, //    SSRET_INTERNAL_ERROR,
-            HTTP_UNSUPPORTED_MEDIA_TYPE, // SSRET_SID_ROLLOVER,
+            HTTP_UNPROCESSABLE_ENTITY, // SSRET_SID_ROLLOVER,
             HTTP_BAD_REQUEST, //  SSRET_INVALID_SONGNR,
             HTTP_INTERNAL_SERVER_ERROR, // NO NETWORK (should never happen)
             HTTP_NOT_FOUND, // NETWORK RESOLVE ERROR
             HTTP_INTERNAL_SERVER_ERROR, // NO ETHERNET LINK
+            HTTP_UNPROCESSABLE_ENTITY, // SSRET_SID_NO_ROOM_FOR_PLAYER
         }; 
         return codes[(int)resultCode];
     }

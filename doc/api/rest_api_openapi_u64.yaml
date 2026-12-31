@@ -3347,8 +3347,8 @@ paths:
                   value:
                     errors:
                       - Cannot open file
-        '415':
-          description: Unsupported media type
+        '422':
+          description: Unprocessable content
           content:
             application/json:
               schema:
@@ -3358,6 +3358,10 @@ paths:
                   value:
                     errors:
                       - SID File Memory Rollover
+                SID tune leaves no room for player:
+                  value:
+                    errors:
+                      - SID tune leaves no room for player
   '/v1/streams/{stream}:start':
     put:
       tags:

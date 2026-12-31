@@ -320,6 +320,59 @@ static int getSidConfig(const uint8_t *header, int version, t_sid_definition *si
     return count;
 }
 
+// The RAM that the code of the SID player can run in: the CPU sees it also with the BASIC and
+// KERNAL ROM and I/O banked in, $0400-$9FFF and $C000-$CFFF.
+static bool isPlayerPage(int page)
+{
+    return ((page >= 0x04) && (page < 0xA0)) || ((page >= 0xC0) && (page < 0xD0));
+}
+
+// Checks the free pages for the player, which needs two pages for its code, where the player
+// cartridge looks for them (calculateLocations in sidcrt.asm):
+// - in the free page range of the header (startPage +78, pageLength +79, from 2 pages). The
+//   player goes inside it, at its start when nothing else fits, also when that is in ROM or
+//   I/O, so the range is cut down to its largest part in the RAM of the player;
+// - otherwise outside the load range [start, end). The variables of a BASIC tune don't change
+//   that: a tune that ends below $CE00 leaves $CE00-$CFFF free.
+// Returns false when there is no room for the player.
+static bool checkPlayerPages(uint8_t *header, int start, int end)
+{
+    int base = header[0x78];
+    int length = header[0x79];
+
+    if ((base != 0x00) && (base != 0xFF) && (length >= 2)) {
+        int best = 0;
+        int best_length = 0;
+        for (int page = base; page < base + length; ) {
+            int run = page;
+            while ((run < base + length) && isPlayerPage(run)) {
+                run++;
+            }
+            if (run - page > best_length) {
+                best = page;
+                best_length = run - page;
+            }
+            page = run + 1;
+        }
+        if (best_length < 2) {
+            return false;
+        }
+        header[0x78] = uint8_t(best);
+        header[0x79] = uint8_t(best_length);
+        return true;
+    }
+
+    int first = start >> 8;
+    int last = (end > start) ? ((end - 1) >> 8) : first - 1;
+    for (int page = 0x04; page < 0xCF; page++) {
+        bool free = (page + 1 < first) || (page > last);
+        if (free && isPlayerPage(page) && isPlayerPage(page + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool isBcd(uint8_t b) { return ((b >> 4) <= 9) && ((b & 0x0F) <= 9); }
 
 static int bcdToBin(uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); }
@@ -692,16 +745,29 @@ SubsysResultCode_e FileTypeSID ::processHeader(void)
         return SSRET_ERROR_IN_FILE_FORMAT;
     }
 
-    if (data_offset < 0x7C) {
-        // convert header to V2 header
-        for (int i = data_offset; i < 0x7C; i++) {
+    if ((header_version == 1) || (data_offset < 0x7C)) {
+        // convert header to V2 header: v1 has no fields after the strings, so +76-+7B are C64
+        // data or garbage, also when the data offset is not $76
+        for (int i = SID_HEADER_SIZE_V1; i < 0x7C; i++) {
             sid_header[i] = 0;
         }
         sid_header[0x04] = 0;
         sid_header[0x05] = 2;
         header_version = 2;
-        // only update data offset in header
-        sid_header[0x07] = 0x7C;
+    }
+
+    // clear the flags that this version does not define, so that neither the firmware nor the
+    // player interprets them: bits 6-7 are the model of SID #2 (v3-v4), bits 8-9 the model of
+    // SID #3 (v4), bits 10-11 are defined in v5 only and bits 12-15 are reserved
+    static const uint16_t defined_flags[MAX_HEADER_VERSION + 1] = {0, 0, 0x003F, 0x00FF, 0x03FF, 0x0FFF};
+    sid_header[0x76] &= uint8_t(defined_flags[header_version] >> 8);
+    sid_header[0x77] &= uint8_t(defined_flags[header_version]);
+
+    // pageLength must be 0 when startPage is 0 (the memory outside the load range is free) or
+    // $FF (no free page). The player reads it in both cases: with startPage $FF and a pageLength
+    // from 2 it would place itself at $FF00.
+    if ((sid_header[0x78] == 0x00) || (sid_header[0x78] == 0xFF)) {
+        sid_header[0x79] = 0;
     }
 
     full_metadata_valid = false;
@@ -1221,6 +1287,15 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         }
     }
 
+    // the player takes the load address from the two bytes at the data offset when the load
+    // address in the header is zero, and places its code and screen using the byte at +7D.
+    // Store the effective load address there with a data offset of $7C, since these bytes are
+    // C64 data for a load address in the header or another data offset.
+    sid_header[0x06] = 0;
+    sid_header[0x07] = 0x7C;
+    sid_header[0x7C] = uint8_t(start & 0xFF);
+    sid_header[0x7D] = uint8_t(start >> 8);
+
     length = (file_size - data_offset - bytesToSkip);
     load_length = length;
     end = start + length;
@@ -1235,13 +1310,21 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         return SSRET_SID_ROLLOVER;
     }
 
+    // Refuse a tune that leaves no room for the SID player, which would otherwise copy itself
+    // over the zero page and the stack. MUS files are not checked: the MUS player uses fixed
+    // memory locations.
+    if (!mus_file && !checkPlayerPages(sid_header, start, load_end)) {
+        printf("No room for the SID player: no two free pages at $0400-$9FFF or $C000-$CFFF.\n");
+        return SSRET_SID_NO_ROOM_FOR_PLAYER;
+    }
+
     if (start >= 0x03c0) {
         header_location = 0x0340;
     } else if (load_end < 0xff70) {
         header_location = 0xff70;
     } else {
         printf("Space for header too small.\n");
-        return SSRET_OUT_OF_MEMORY; // FIXME
+        return SSRET_SID_NO_ROOM_FOR_PLAYER;
     }
 
     printf("SID header address: %04x.\n", header_location);

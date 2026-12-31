@@ -25,7 +25,8 @@ API_DOC(PUT, runners, sidplay,
     RESPONSE("200", "application/json", "ErrorResponse", "The tune is playing.", "")
     RESPONSE_ERROR("400", "Invalid Song Number Requested", "")
     RESPONSE_ERROR("404", "Cannot open file", "")
-    RESPONSE_ERROR("415", "SID File Memory Rollover", "")
+    RESPONSE_ERROR("422", "SID File Memory Rollover", "")
+    RESPONSE_ERROR("422", "SID tune leaves no room for player", "")
 )
 API_CALL(PUT, runners, sidplay, NULL, ARRAY( { { "file", P_REQUIRED }, { "songnr", P_OPTIONAL } }))
 {

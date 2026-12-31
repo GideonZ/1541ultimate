@@ -17,6 +17,7 @@ HTTP_REASON = {
     "405": "Method not allowed",
     "412": "Precondition failed",
     "415": "Unsupported media type",
+    "422": "Unprocessable content",
     "423": "Locked",
     "424": "Failed dependency",
     "429": "Too many requests",
