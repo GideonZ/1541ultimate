@@ -38,7 +38,8 @@ void WifiStreamerRegisters :: pause()
 }
 
 // Stop FPGA writes to old heap buffers before the application constructors allocate memory.
-static void __attribute__((constructor(101))) stop_wifi_stream_early()
+// Also called before the updater starts, which flashes the module over the same serial line.
+void __attribute__((constructor(101))) stop_wifi_stream()
 {
     if (getFpgaCapabilities() & CAPAB_WIFI_STREAM) {
         WifiStreamerRegisters regs((volatile uint8_t *)WIFI_STREAMER_BASE);
