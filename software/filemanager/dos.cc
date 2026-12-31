@@ -189,6 +189,7 @@ void Dos::parse_command(Message *command, Message **reply, Message **status) {
     case DOS_CMD_FILE_STAT:
         *reply = &c_message_empty;
         *status = &c_status_ok;
+        command->message[command->length] = 0;
         ffi = new FileInfo(INFO_SIZE);
         res = fm->fstat(path, (char *) &command->message[2], *ffi);
         if (res != FR_OK) {
