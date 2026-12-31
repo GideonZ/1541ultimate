@@ -11,6 +11,7 @@ struct Chip {
     uint8_t flash[704], config[704];    // the Teensy version: ten profiles of 64 bytes, then the number of the active one. The pico: one of 64.
     int playing;                        // the type the emulation runs with
     bool config_mode, write_only;
+    int config_ms;                      // time left in config mode; each access to $1D and $1E starts it again
     int index;
 
     void power_on(bool is_pico, uint8_t type, int profile = 0) {
@@ -26,7 +27,22 @@ struct Chip {
         memcpy(config, flash, sizeof(config));
         playing = type;
         config_mode = write_only = false;
+        config_ms = 0;
         index = 0;
+    }
+    void stay(void) {
+        config_mode = true;
+        config_ms = 26;                 // 25000 cycles
+    }
+    void elapse(int ms) {
+        config_ms -= ms;
+        if (config_ms <= 0) {
+            config_mode = false;
+        }
+    }
+    uint8_t version(int i) {
+        static const unsigned char p[] = { 0x53, 0x4b, 0x10, 0x09, 0x03, 0x0f }, t[] = { 0x53, 0x49, 0x44, 0x4b, 0x09, 0x03, 0x0b };
+        return pico ? (i < 6 ? p[i] : 0) : (i < 7 ? t[i] : 0);
     }
     int active(void) { return pico ? 0 : config[640] * 64; }
     uint8_t &at(int i) { return config[pico ? (i & 63) : i]; }
@@ -37,14 +53,15 @@ struct Chip {
         }
         if (reg == 0x1F) {
             if (data == 0xFF) {
-                config_mode = true;
+                stay();
             } else if (pico) {
                 config_mode = false;
             } else if (data == 0xFD) {
                 write_only = true;
             }
         } else if (config_mode && (reg == 0x1E)) {
-            index = data * 64;
+            index = (data >= 224) ? 65536 - 224 + data : data * 64;
+            stay();
         } else if (config_mode && (reg == 0x1D)) {
             if (data >= 0xFE) {
                 playing = config[active()];
@@ -54,11 +71,16 @@ struct Chip {
                 }
             } else {
                 at(index++) = data;
+                stay();
             }
         }
     }
     uint8_t read(int reg) {
-        return (!write_only && config_mode && (reg == 0x1D)) ? at(index++) : 0;
+        if (write_only || !config_mode || (reg != 0x1D)) {
+            return 0;
+        }
+        stay();
+        return (index >= 65536) ? version(index++ - 65536) : (uint8_t)at(index++);
     }
 };
 
@@ -95,11 +117,12 @@ int BusByte :: reg(void) const volatile
 #undef uint8_t
 
 int C64_MODE = 0;
-void wait_ms(int) { }
+void wait_ms(int ms) { chip.elapse(ms); }
 SidDevice :: SidDevice(int socket) : socket(socket) { }
 SidDevice :: ~SidDevice() { }
 volatile BusByte *SidDevice :: pre(void) { return window; }
-void SidDevice :: post(void) { }
+static int resumed_in_config_mode = 0;
+void SidDevice :: post(void) { resumed_in_config_mode += chip.config_mode; }    // the C64 runs again
 
 static int failures = 0;
 static void check(const char *what, int got, int want)
@@ -116,6 +139,9 @@ static void test_chip(const char *name, bool pico, int profile)
 {
     printf("%s\n", name);
     chip.power_on(pico, 1, profile);
+    resumed_in_config_mode = 0;
+    check("detected", SidDeviceSidKick :: detect(window), pico ? 1 : 2);
+    check("  and out of config mode after it", chip.config_mode, 0);
     SidDeviceSidKick *dev = new SidDeviceSidKick(0, window, pico ? 1 : 0);
     ConfigStore *store = ConfigManager :: getConfigManager()->added;
     check("the setting is the chip's own mode at the start", store->item.getValue(), 1);
@@ -140,6 +166,7 @@ static void test_chip(const char *name, bool pico, int profile)
     dev->SetSidType(2);
     check("SetSidType: 8580", chip.playing, 2);
 
+    check("the C64 never runs with the chip in config mode", resumed_in_config_mode, 0);
     check("the flash is unchanged", chip.flash[profile * 64], 1);
     check("the other profiles are unchanged", (profile == 0) || (chip.config[0] == 3), 1);
     delete dev;
