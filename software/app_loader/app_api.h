@@ -111,6 +111,24 @@ enum u2p_color_e {
     U2P_COLOR_BORDER = 3,
 };
 
+/* The bus of the stopped C64, and the cartridge in its port */
+typedef struct u2p_c64_api_s
+{
+    uint32_t size;
+    uint8_t (*peek)(uint16_t addr);
+    void (*poke)(uint16_t addr, uint8_t value);
+    int (*read)(uint16_t addr, void *dest, int len); /* len, or an error when the range passes $FFFF */
+
+    uint8_t (*cart_detect)(void); /* the GAME (bit 0) and EXROM (bit 1) lines; 3 means no cartridge */
+    int (*cart_preference)(void); /* Cartridge Preference: 0 Auto, 1 Internal, 2 External, 3 Manual */
+
+    /* cart_setup_bus makes the cartridge visible to peek, poke and read: only the external bus is on, and the CPU
+     * port selects the ROMs and I/O. cart_restore_bus puts everything back, as does the end of the app. */
+    void (*cart_setup_bus)(void);
+    void (*cart_restore_bus)(void);
+    void (*cart_mode)(uint8_t mode); /* GAME and EXROM driven by the Ultimate: 0 none, 2 Ultimax */
+} u2p_c64_api_t;
+
 typedef struct u2p_api_s
 {
     uint32_t size;
@@ -121,6 +139,7 @@ typedef struct u2p_api_s
     const u2p_mem_api_t *mem;
     const u2p_fs_api_t *fs;
     const u2p_ui_api_t *ui;
+    const u2p_c64_api_t *c64;
 } u2p_api_t;
 
 /* Every app implements this. It returns 0 on success. */

@@ -139,6 +139,7 @@ SRCS_CC	 =  u64ii_init.cc \
 			filetype_crt.cc \
 			filetype_sid.cc \
 			filetype_bin.cc \
+			app_c64.cc \
 			app_header.cc \
 			app_image.cc \
 			app_loader.cc \

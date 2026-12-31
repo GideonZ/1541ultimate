@@ -10,8 +10,8 @@ CXXFLAGS := -std=c++14 -g -Wall -Wno-format -I.. -I$(SW)/api -I$(SW)/components 
 	-I$(SW)/io/stream -I$(HOST_TEST)
 JSON_SRC := $(SW)/api/json.cc $(SW)/components/mystring.cc $(SW)/components/pattern.cc $(SW)/system/small_printf.cc
 
-.PHONY: all format resources image registry packer clean
-all: format resources image registry packer
+.PHONY: all format resources image registry c64 packer clean
+all: format resources image registry c64 packer
 
 $(BUILD)/format_test: app_format_test.cpp ../app_header.cc ../app_manifest.cc ../app_header.h ../app_manifest.h \
 		../app_format.h
@@ -46,6 +46,13 @@ $(BUILD)/registry_test: app_registry_test.cpp ../app_registry.cc ../app_manifest
 
 registry: $(BUILD)/registry_test
 	./$(BUILD)/registry_test
+
+$(BUILD)/c64_test: app_c64_test.cpp ../app_c64.cc ../app_c64.h ../app_api.h c64stubs/c64.h c64stubs/u64.h
+	@mkdir -p $(BUILD)
+	$(CXX) -Ic64stubs $(CXXFLAGS) app_c64_test.cpp ../app_c64.cc $(HOST_TEST)/host_test_main.cpp -o $@
+
+c64: $(BUILD)/c64_test
+	./$(BUILD)/c64_test
 
 packer:
 	python3 mk_u2a_test.py

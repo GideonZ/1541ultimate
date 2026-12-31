@@ -11,6 +11,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "app_c64.h"
 #include "app_resources.h"
 #include "app_tables.h"
 #include "keyboard.h"
@@ -175,5 +176,5 @@ static const u2p_ui_api_t ui_table = {
 };
 
 const u2p_api_t app_api = {
-    sizeof(u2p_api_t), U2P_ABI_MAJOR, APPL_VERSION_ASCII, &sys_table, &mem_table, &fs_table, &ui_table,
+    sizeof(u2p_api_t), U2P_ABI_MAJOR, APPL_VERSION_ASCII, &sys_table, &mem_table, &fs_table, &ui_table, &app_c64_table,
 };

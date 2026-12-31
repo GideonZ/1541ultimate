@@ -11,6 +11,7 @@
 #include "semphr.h"
 #include "task.h"
 
+#include "app_c64.h"
 #include "app_format.h"
 #include "app_image.h"
 #include "app_loader.h"
@@ -114,6 +115,7 @@ static const char *load_and_run(UserInterface *ui, const char *path, const char 
     app_tables_set_ui(ui);
     bool started = run_task(params);
     int released = app_resources_release();
+    app_c64_release();
     app_tables_set_ui(NULL);
     if (!started) {
         return "Not enough memory to start the app.";
