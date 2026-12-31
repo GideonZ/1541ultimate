@@ -177,6 +177,9 @@ void Ide64 :: init(void)
     for (int i = 0; i < 64; i++) {
         rtc_regs[i] = 0;
     }
+    // Trickle charger off. A DS1302 that lost its power has no $A in the upper half of
+    // this register, and IDEDOS then warns that the battery was low.
+    rtc_regs[8] = 0xA0;
     rtc_load(IDE64_RTC_FLASH_FILE);
 
     // With a startup image, drive 0 is there from power-on, like a disk that is
