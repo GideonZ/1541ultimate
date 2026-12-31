@@ -25,6 +25,7 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                           if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
+import profiles  # noqa: E402
 from api import UltimateApi  # noqa: E402
 from assembler import assemble  # noqa: E402
 from config_snapshot import Snapshot  # noqa: E402
@@ -32,7 +33,8 @@ from report import Failure, check, detail, section, suite_fail, suite_ok, teardo
 
 SUITE = "atn_pulse_test"
 # CLK hold settings for iec_atn_pulse.asm: 0 is IDEDOS's 12 cycles, n is 10 + 5n cycles.
-HOLDS = (0, 1, 2, 4, 8)
+# Below the standard profile only IDEDOS's own pulse runs.
+HOLDS = (0, 1, 2, 4, 8) if profiles.includes(profiles.STANDARD) else (0,)
 TRIES = 10
 STEP_CYCLES = 11
 # The longest DATA may stay low after CLK is released: a 1541 emulation takes up to about

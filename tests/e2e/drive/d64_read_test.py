@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""E2E: a C64 reads a file from a D64 in the emulated 1541, byte for byte.
+
+The short check of the whole path a disk game needs: the image is mounted, a
+program starts on the C64, and the KERNAL opens and reads a file over the IEC
+bus from the 1541 emulation. The other drive suites check single features.
+
+Works on every target. The suite uses drive A, and puts its settings and a disk
+that was in it back afterwards.
+"""
+
+from __future__ import annotations
+
+import argparse
+import posixpath
+import sys
+import uuid
+from pathlib import Path
+
+# The one stanza that puts the shared library on sys.path; see tests/lib/bootstrap.py.
+sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
+                            if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
+import bootstrap  # noqa: E402,F401
+sys.path.insert(0, bootstrap.directory("e2e", "filemanager"))
+sys.path.insert(0, bootstrap.directory("e2e", "io", "iec"))
+sys.path.insert(0, bootstrap.directory("e2e", "lib"))
+import cli  # noqa: E402
+import ftp  # noqa: E402
+from api import UltimateApi  # noqa: E402
+from config_snapshot import Snapshot  # noqa: E402
+from iec_agent import CLOSE, OPEN, READ_TO_EOI, Agent  # noqa: E402
+from prg_context_menu_test import build_d64  # noqa: E402
+from report import (Failure, check, format_exception, suite_fail,  # noqa: E402
+                    suite_ok, teardown_step)
+
+SUITE = "d64_read_test"
+STORE = "Drive A Settings"
+DEVICE = 8
+NAME = "PAYLOAD"
+# Not text, and no two neighbours alike, so a lost or doubled byte shows.
+PAYLOAD = bytes((i * 37 + 13) & 0xFF for i in range(200))
+
+
+def run(args: argparse.Namespace) -> None:
+    api = UltimateApi(args.host, args.password or None, args.timeout)
+    before = api.drives.get("a")
+    saved = Snapshot(args.host, {STORE: api.configs.category(STORE)})
+    path = f"/Temp/rd{uuid.uuid4().hex[:6]}.d64"
+
+    def restore_drive() -> None:
+        api.drives.remove("a")
+        _, refused = saved.restore(api)
+        if refused:
+            raise Failure(f"settings restoration refused: {refused}")
+        if before.mounted:
+            api.drives.mount("a", posixpath.join(before.image_path, before.image_file))
+
+    try:
+        with check("a D64 is mounted in drive A as a 1541"):
+            with ftp.session(args.host, args.password or None) as client:
+                ftp.store(client, path, build_d64("READ TEST", NAME, PAYLOAD))
+            api.configs.set(STORE, "Drive Bus ID", DEVICE)
+            api.drives.set_mode("a", "1541")
+            api.drives.on("a")
+            api.drives.mount("a", path, type="d64", mode="readonly")
+            mounted = api.drives.get("a")
+            if posixpath.basename(path) not in mounted.image_file:
+                raise Failure(f"drive A reports {mounted.image_file!r}, expected {path}")
+
+        agent = Agent(api)
+        with check("a program sent over REST starts on the C64"):
+            agent.start()
+
+        with check(f"the KERNAL reads the file's {len(PAYLOAD)} bytes from device {DEVICE}"):
+            agent.call(OPEN, data=f"{NAME},P,R".encode(), device=DEVICE)
+            data = agent.call(READ_TO_EOI, device=DEVICE, expect=len(PAYLOAD))
+            agent.call(CLOSE, device=DEVICE)
+            if data != PAYLOAD:
+                raise Failure(f"read {len(data)} bytes, {data[:16].hex(' ')}..., "
+                              f"expected {len(PAYLOAD)}, {PAYLOAD[:16].hex(' ')}...")
+    finally:
+        teardown_step("put drive A back", restore_drive)
+
+        def remove_image() -> None:
+            with ftp.session(args.host, args.password or None) as client:
+                client.delete(path)
+        teardown_step("remove the disk image", remove_image)
+        teardown_step("return the C64 to BASIC", lambda: api.machine.reset(force=True))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    cli.add_device_arguments(parser)
+    args = parser.parse_args()
+    try:
+        run(args)
+    except Exception as exc:  # noqa: BLE001
+        suite_fail(SUITE, format_exception(exc))
+        return 1
+    suite_ok(SUITE)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

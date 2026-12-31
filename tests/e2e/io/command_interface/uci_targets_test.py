@@ -65,6 +65,7 @@ import assembler  # noqa: E402
 import cli  # noqa: E402
 from api import UltimateApi  # noqa: E402
 import ftp as ftp_lib
+import profiles
 import rest as rest_lib
 import machine as machine_lib
 import streams as stream_lib
@@ -264,6 +265,15 @@ TESTS = [
     "palette-stream",
     "interface-usable-after",
 ]
+# What a shallow profile runs: smoke shows that a command and its reply get through.
+SMOKE_TESTS = ["transport"]
+QUICK_TESTS = [*SMOKE_TESTS, "control-target", "get-drvinfo", "interface-usable-after"]
+
+
+def tests_for_profile() -> list[str]:
+    if profiles.includes(profiles.STANDARD):
+        return TESTS
+    return QUICK_TESTS if profiles.includes(profiles.QUICK) else SMOKE_TESTS
 
 
 class Wedged(Failure):
@@ -1597,7 +1607,10 @@ def main() -> int:
                         help="Don't restore the original Command Interface and REU settings on exit.")
     args = parser.parse_args()
 
-    selected = TESTS if not args.test or "all" in args.test else [t for t in TESTS if t in args.test]
+    if not args.test:
+        selected = tests_for_profile()
+    else:
+        selected = TESTS if "all" in args.test else [t for t in TESTS if t in args.test]
     session = RestSession(args.host, args.password, args.timeout)
     ftp = FtpFixture(args.host, args.password, args.timeout)
     uci = Uci(session, args.busy_timeout)

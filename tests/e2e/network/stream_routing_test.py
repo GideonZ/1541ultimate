@@ -19,7 +19,9 @@ a fresh device boot and address the suite to WiFi, without prior traffic to
 the wired address. A successful start with a warm wired ARP entry does not by
 itself prove that an uncached lookup uses the wired port.
 
-    ./run-tests --suite stream-routing u64
+Below the standard profile only video and audio start and stop once each.
+
+    ./run-tests --suite stream-routing --profile standard u64
 """
 
 import argparse
@@ -41,6 +43,7 @@ sys.path.insert(0, bootstrap.directory("soak", "network"))
 
 import dma_probe  # noqa: E402
 import machine as machine_lib  # noqa: E402
+import profiles  # noqa: E402
 import streams  # noqa: E402
 import targets  # noqa: E402
 from api import UltimateApi  # noqa: E402
@@ -150,8 +153,18 @@ def routing(apis: dict[str, UltimateApi], wired: str, wireless: str | None,
     names = [name for name in ("WiFi", "Ethernet") if name in apis]
     controllers = [(name, protocol) for name in names for protocol in ("REST", "DMA")]
     pairs = [(a, b) for a in controllers for b in controllers]
+    # startStream() and stopStream() take the stream as a number, and neither asks who
+    # started it. So the first case runs every pairing, and the others start and stop
+    # once through each controller. The deep profile runs every pairing for all of them.
+    crossed = [(a, b) for a, b in zip(controllers, controllers[1:] + controllers[:1])]
     cases = [(stream, joined) for stream in STREAM_SOURCE for joined in (None, group)]
-    for stream, joined in cases:
+    if not profiles.includes(profiles.STANDARD):
+        # Video and sound arrive and stop. That is all a short profile asks.
+        cases = [("video", None), ("audio", None)]
+        crossed = pairs = [(("Ethernet", "REST"), ("Ethernet", "REST"))]
+    every_pair = pairs
+    for index, (stream, joined) in enumerate(cases):
+        pairs = every_pair if index == 0 or profiles.includes(profiles.DEEP) else crossed
         where = "multicast" if joined else "unicast"
         for (via_start, start_protocol), (via_stop, stop_protocol) in pairs:
             sock, port = receiver(joined)
@@ -431,6 +444,9 @@ def main() -> int:
         if wireless:
             apis["WiFi"] = UltimateApi(wireless, password, args.timeout)
         routing(apis, wired, wireless, local, target.video_group)
+        if not profiles.includes(profiles.STANDARD):
+            suite_ok(SUITE)
+            return 0
         lifecycle(api, wired, wireless, local, target.video_group, args.receiver_name)
         interactions(api, wired, wireless, local)
         refusals(api)

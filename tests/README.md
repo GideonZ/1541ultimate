@@ -298,11 +298,11 @@ e2e:
   assembly64                        .      x      x      x      x
   assembly64-jumpman-reload         .      .      .      x      x
   av-stream                         .      .      x      x      x
-  browser-cbm-names                 .      x      x      x      x
+  browser-cbm-names                 .      .      x      x      x
   browser-filesystem-refresh        .      .      x      x      x
-  browser-long-filename             .      x      x      x      x
+  browser-long-filename             .      .      x      x      x
   c64gs-cartridge                   .      .      x      x      x
-  cfg-loader-log                    x      x      x      x      x
+  cfg-loader-log                    .      x      x      x      x
   cfg-partial-effectuate            .      .      .      x      x
   cfg-single-group                  .      x      x      x      x
   cfg-unknown-items                 .      .      x      x      x
@@ -310,25 +310,26 @@ e2e:
   comal80-cartridge                 .      .      x      x      x
   cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
+  d64-read                          x      x      x      x      x
   d64-single-sync-track             .      .      x      x      x
   d64-single-sync-track-disk        .      x      x      x      x
-  d81-track-bounds                  .      x      x      x      x
+  d81-track-bounds                  .      .      x      x      x
   deferred-machine-actions          .      .      x      x      x
-  dma-round-trip                    .      x      x      x      x
+  dma-round-trip                    .      .      x      x      x
   doom-release                      .      .      .      x      x
-  easyflash-cartridge               .      .      x      x      x
-  esp-depends                       x      x      x      x      x
+  easyflash-cartridge               .      x      x      x      x
+  esp-depends                       .      x      x      x      x
   fast-reset                        .      .      x      x      x
   freeze-menu                       .      .      x      x      x
   freezer-audio                     .      x      x      x      x
   ftp-client                        .      x      x      x      x
   ftp-server                        x      x      x      x      x
-  g71-mfm-bounds                    .      x      x      x      x
+  g71-mfm-bounds                    .      .      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
   hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
-  iec-atn-pulse                     .      .      x      x      x
+  iec-atn-pulse                     x      x      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
   iec-ide64-speeder                 .      .      x      x      x
@@ -338,10 +339,10 @@ e2e:
   image-copy                        .      .      x      x      x
   image-copy-oracle                 .      x      x      x      x
   input                             x      x      x      x      x
-  input-batching                    x      x      x      x      x
+  input-batching                    .      x      x      x      x
   jiffy-load                        .      x      x      x      x
   key-injection                     .      .      x      x      x
-  keystroke-read-back               x      x      x      x      x
+  keystroke-read-back               .      x      x      x      x
   lint                              x      x      x      x      x
   machine-code-monitor              .      .      .      x      x
   machine-code-monitor-debug        .      .      .      x      x
@@ -355,10 +356,10 @@ e2e:
   menu-screen                       x      x      x      x      x
   micromys-wheel                    .      .      .      x      x
   mus-rest-play                     .      .      x      x      x
-  navigation-keys                   x      x      x      x      x
+  navigation-keys                   .      x      x      x      x
   observability                     .      .      x      x      x
-  ocean-cartridge                   .      .      x      x      x
-  openapi-contract                  .      x      x      x      x
+  ocean-cartridge                   x      x      x      x      x
+  openapi-contract                  .      .      x      x      x
   openapi-validator                 .      x      x      x      x
   power-cycle                       .      .      .      x      x
   prg-context-menu                  .      .      x      x      x
@@ -368,7 +369,7 @@ e2e:
   printer-stall                     .      .      x      x      x
   readmem-mode                      .      .      x      x      x
   readmem-writemem                  x      x      x      x      x
-  registry                          x      x      x      x      x
+  registry                          .      x      x      x      x
   rel-copy                          .      .      x      x      x
   rest-api-coverage                 .      x      x      x      x
   reu-turbo                         .      .      x      x      x
@@ -378,7 +379,7 @@ e2e:
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
-  stream-routing                    .      .      x      x      x
+  stream-routing                    x      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
   tcp-port-reuse                    .      .      x      x      x
@@ -386,19 +387,19 @@ e2e:
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
   temp-auto-cleanup                 .      .      x      x      x
-  transport-usage                   x      x      x      x      x
-  u64ctrl-ca                        x      x      x      x      x
+  transport-usage                   .      x      x      x      x
+  u64ctrl-ca                        .      x      x      x      x
   uci-net-route                     .      .      .      x      x
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
-  uci-targets                       .      .      x      x      x
+  uci-targets                       x      x      x      x      x
   uci-time-roundtrip                .      .      .      x      x
   uci-usb-write                     .      .      .      x      x
-  ui-backend-parse                  x      x      x      x      x
+  ui-backend-parse                  .      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
   ultimax-cartridge                 .      .      x      x      x
   usb-bulk-out-integrity            .      .      .      x      x
-  usb-mouse                         x      x      x      x      x
+  usb-mouse                         .      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
   vice-cia                          .      .      .      x      x
   vice-cpu                          .      .      .      x      x
@@ -437,8 +438,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39    101    134    134
-  suite runs                       16     39    101    268    402
+  suites                           11     40    104    137    137
+  suite runs                       11     40    104    274    411
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

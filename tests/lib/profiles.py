@@ -58,6 +58,21 @@ EXHAUSTIVE = "exhaustive"
 # In order, shallowest first. Membership is cumulative along this list.
 ORDER: tuple[str, ...] = (SMOKE, QUICK, STANDARD, DEEP, EXHAUSTIVE)
 
+# What a user cannot do without, and the smoke suite that shows it works.
+# registry_test.py fails when one of these is not in the smoke profile.
+CORE_FUNCTIONS = {
+    "read and write C64 memory over REST": "readmem-writemem",
+    "open and read the menu": "menu-screen",
+    "drive the file browser, also over Telnet": "ui-backend-smoke",
+    "send joystick input": "input",
+    "store and fetch files over FTP": "ftp-server",
+    "start a program and read a disk in the emulated 1541": "d64-read",
+    "answer on the bus as the Software IEC drive": "iec-atn-pulse",
+    "start a cartridge": "ocean-cartridge",
+    "answer Ultimate Command Interface commands": "uci-targets",
+    "stream video and audio": "stream-routing",
+}
+
 # What a bare `run-tests` does. Deliberately not the deepest: the default is
 # the one a person runs before pushing, and a default that takes twenty minutes
 # is a default that gets skipped.
