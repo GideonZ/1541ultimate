@@ -14,6 +14,7 @@
 #include "app_format.h"
 #include "app_image.h"
 #include "app_loader.h"
+#include "app_menu.h"
 #include "app_resources.h"
 #include "app_tables.h"
 #include "c64.h"
@@ -92,6 +93,9 @@ static const char *load_and_run(UserInterface *ui, const char *path, const char 
     uint32_t entry_offset = 0;
     const char *error = app_image_load(file, NATIVE_ARCH, (uint8_t *)U2A_LOAD_ADDR, *manifest, entry_offset);
     fm->fclose(file);
+    if (!error && !action && manifest->id[0]) { // "Run App"
+        app_menu_register(ui, path, *manifest);
+    }
     delete manifest;
     if (error) {
         return error;

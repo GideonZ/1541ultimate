@@ -143,6 +143,8 @@ SRCS_CC	 =  u64ii_init.cc \
 			app_image.cc \
 			app_loader.cc \
 			app_manifest.cc \
+			app_menu.cc \
+			app_registry.cc \
 			app_resources.cc \
 			app_tables.cc \
 			filetype_cfg.cc \
