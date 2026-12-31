@@ -429,7 +429,7 @@ bool DataStreamer :: sendVicPalette()
 
     uint8_t packet[60] = { 0 };
     uint8_t rgb[16][3];
-    const uint16_t generation = U64Config::get_palette_rgb(rgb);
+    const uint16_t generation = U64Config::get_shown_palette_rgb(rgb);
     packet[0] = (uint8_t)generation;
     packet[1] = (uint8_t)(generation >> 8);
     packet[4] = 239;  // reserved line number
