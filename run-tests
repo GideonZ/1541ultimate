@@ -328,6 +328,9 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     Suite("e2e", "prg-context-menu", "tests/e2e/filemanager/prg_context_menu_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
+    # Needs software/appsdk/samples/hello/hello.u2a, which make builds there.
+    Suite("e2e", "app-loader", "tests/e2e/filemanager/app_loader_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     # No device: reject corrupt images before trusting the image-copy E2E verdict.
     Suite("e2e", "image-copy-oracle", "tests/lib/image_copy_oracle_test.py",
           "", profile=profiles.QUICK),
