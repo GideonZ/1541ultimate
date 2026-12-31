@@ -249,17 +249,17 @@ NUnit's categories, xUnit's traits, pytest's markers and CTest's labels are.
 Profiles are ordered and cumulative, so a suite names the shallowest profile
 that includes it and every deeper profile picks it up:
 
-| `--profile` | Measured | Transports | When you reach for it |
+| `--profile` | Duration | Transports | When you reach for it |
 | --- | ---: | --- | --- |
 | `smoke` | 1 min | overlay | After a deploy, a reflash, or a wedge recovery |
-| `quick` | 5 min | overlay | **The default.** Before pushing |
-| `standard` | 15 min | overlay | The merge gate, and CI on a pull request |
-| `deep` | 60 min | overlay, freeze | Nightly. Adds the manual suites |
-| `exhaustive` | 90 min | all three | Before a release, or chasing a ghost |
+| `quick` | 6 min | overlay | **The default.** Before pushing |
+| `standard` | 65 min | overlay | The merge gate, and CI on a pull request |
+| `deep` | about 3 h | overlay, freeze | Nightly. Adds the manual suites |
+| `exhaustive` | about 4 h | all three | Before a release, or chasing a ghost |
 
-The durations are measured rather than intended: every suite the profile
-selects, at the duration it recorded on a full Ultimate 64 run on 2026-09-02,
-multiplied by the transports swept.
+The first three durations are measured on an Ultimate 64 on 2026-12-31. `deep`
+and `exhaustive` are estimates: a `standard` run per transport, plus the suites
+that only they run.
 
 Two things always win over the profile, because they are more specific
 instructions: `-s/--suite` runs a suite whatever the profile says, and
@@ -299,11 +299,11 @@ e2e:
   assembly64                        .      x      x      x      x
   assembly64-jumpman-reload         .      .      .      x      x
   av-stream                         .      .      x      x      x
-  browser-cbm-names                 .      x      x      x      x
+  browser-cbm-names                 .      .      x      x      x
   browser-filesystem-refresh        .      .      x      x      x
-  browser-long-filename             .      x      x      x      x
+  browser-long-filename             .      .      x      x      x
   c64gs-cartridge                   .      .      x      x      x
-  cfg-loader-log                    x      x      x      x      x
+  cfg-loader-log                    .      x      x      x      x
   cfg-partial-effectuate            .      .      .      x      x
   cfg-single-group                  .      x      x      x      x
   cfg-unknown-items                 .      .      x      x      x
@@ -311,20 +311,21 @@ e2e:
   comal80-cartridge                 .      .      x      x      x
   cpu-port-ram-write                .      .      x      x      x
   create-disk-image                 .      x      x      x      x
+  d64-read                          x      x      x      x      x
   d64-single-sync-track             .      .      x      x      x
   d64-single-sync-track-disk        .      x      x      x      x
-  d81-track-bounds                  .      x      x      x      x
+  d81-track-bounds                  .      .      x      x      x
   deferred-machine-actions          .      .      x      x      x
-  dma-round-trip                    .      x      x      x      x
+  dma-round-trip                    .      .      x      x      x
   doom-release                      .      .      .      x      x
-  easyflash-cartridge               .      .      x      x      x
-  esp-depends                       x      x      x      x      x
+  easyflash-cartridge               .      x      x      x      x
+  esp-depends                       .      x      x      x      x
   fast-reset                        .      .      x      x      x
   freeze-menu                       .      .      x      x      x
   freezer-audio                     .      x      x      x      x
   ftp-client                        .      x      x      x      x
   ftp-server                        x      x      x      x      x
-  g71-mfm-bounds                    .      x      x      x      x
+  g71-mfm-bounds                    .      .      x      x      x
   g71-mfm-format-refused            .      .      x      x      x
   gmod2-eeprom-dirty                .      .      x      x      x
   hangman-suite                     .      .      .      x      x
@@ -339,10 +340,10 @@ e2e:
   image-copy                        .      .      x      x      x
   image-copy-oracle                 .      x      x      x      x
   input                             x      x      x      x      x
-  input-batching                    x      x      x      x      x
+  input-batching                    .      x      x      x      x
   jiffy-load                        .      x      x      x      x
   key-injection                     .      .      x      x      x
-  keystroke-read-back               x      x      x      x      x
+  keystroke-read-back               .      x      x      x      x
   lint                              x      x      x      x      x
   machine-code-monitor              .      .      .      x      x
   machine-code-monitor-debug        .      .      .      x      x
@@ -356,10 +357,10 @@ e2e:
   menu-screen                       x      x      x      x      x
   micromys-wheel                    .      .      .      x      x
   mus-rest-play                     .      .      x      x      x
-  navigation-keys                   x      x      x      x      x
+  navigation-keys                   .      x      x      x      x
   observability                     .      .      x      x      x
-  ocean-cartridge                   .      .      x      x      x
-  openapi-contract                  .      x      x      x      x
+  ocean-cartridge                   x      x      x      x      x
+  openapi-contract                  .      .      x      x      x
   openapi-validator                 .      x      x      x      x
   power-cycle                       .      .      .      x      x
   prg-context-menu                  .      .      x      x      x
@@ -369,7 +370,7 @@ e2e:
   printer-stall                     .      .      x      x      x
   readmem-mode                      .      .      x      x      x
   readmem-writemem                  x      x      x      x      x
-  registry                          x      x      x      x      x
+  registry                          .      x      x      x      x
   rel-copy                          .      .      x      x      x
   rest-api-coverage                 .      x      x      x      x
   reu-turbo                         .      .      x      x      x
@@ -379,7 +380,7 @@ e2e:
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
-  stream-routing                    .      .      x      x      x
+  stream-routing                    x      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
   tcp-port-reuse                    .      .      x      x      x
@@ -387,19 +388,19 @@ e2e:
   telnet-stale-session              .      .      .      x      x
   telnet-sustained-input            .      .      .      x      x
   temp-auto-cleanup                 .      .      x      x      x
-  transport-usage                   x      x      x      x      x
-  u64ctrl-ca                        x      x      x      x      x
+  transport-usage                   .      x      x      x      x
+  u64ctrl-ca                        .      x      x      x      x
   uci-net-route                     .      .      .      x      x
   uci-net-route-precondition        .      x      x      x      x
   uci-net-target                    .      .      .      x      x
-  uci-targets                       .      .      x      x      x
+  uci-targets                       x      x      x      x      x
   uci-time-roundtrip                .      .      .      x      x
   uci-usb-write                     .      .      .      x      x
-  ui-backend-parse                  x      x      x      x      x
+  ui-backend-parse                  .      x      x      x      x
   ui-backend-smoke                  x      x      x      x      x
   ultimax-cartridge                 .      .      x      x      x
   usb-bulk-out-integrity            .      .      .      x      x
-  usb-mouse                         x      x      x      x      x
+  usb-mouse                         .      x      x      x      x
   usb-mouse-pico                    .      .      .      x      x
   vice-cia                          .      .      .      x      x
   vice-cpu                          .      .      .      x      x
@@ -438,8 +439,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     40    104    137    137
-  suite runs                       16     40    104    274    411
+  suites                           10     39    105    138    138
+  suite runs                       10     39    105    276    414
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
@@ -513,13 +514,15 @@ runner establishes that the device is **healthy**:
 They are checked in that order, because reaching the documented state shuts the
 menu, and the jiffy and raster checks are skipped while it is open.
 
-Eight of the E2E suites are handed no device at all: their entry in the
+Some of the E2E suites are handed no device at all: their entry in the
 registry names no host, because they read the tree or check the runner's own
 decisions rather than a device. The health sweep and the UI-state gate in front
 of such a suite are skipped, and so is the state check after it. A suite with
 no device cannot be affected by the device's state and cannot leave it dirty,
-so both gates could only cost time and misattribute a fault. Four of those
-suites are in the smoke profile.
+so both gates could only cost time and misattribute a fault. They start at the
+`quick` profile, except `lint`: a syntax fault would otherwise read as a device
+failure. `registry_test.py` checks this, and that `smoke` covers every function in
+`CORE_FUNCTIONS` in `tests/lib/profiles.py`.
 
 Three rules follow, and there are no others:
 

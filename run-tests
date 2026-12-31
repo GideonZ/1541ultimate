@@ -115,8 +115,7 @@ class Suite:
         A suite whose argument template names no host never contacts one, so
         the health sweep and the UI-state gate in front of it can only cost
         time: it cannot be affected by the device's state and cannot leave it
-        dirty. Eight of the e2e suites are in that position, four of them in
-        the smoke profile, where the gates were most of the run.
+        dirty.
         """
         return "@HOST@" in self.args
 
@@ -135,27 +134,28 @@ SUITES: Sequence[Suite] = (
     # select. telnet_sustained_input_test.py sat in the tree unregistered, so
     # the regression it guards, a held cursor key dropping a Telnet session on
     # a slow link, had never been checked since the day it was written.
-    Suite("e2e", "registry", "tests/lib/registry_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "registry", "tests/lib/registry_test.py", "", profile=profiles.QUICK),
     # Needs no device either: it reads the tree and fails if a suite has grown
     # its own HTTP client again. Seven had, each with the retry rule wrong in its own
     # way, and each was found only when a transient timeout failed a whole run.
     # First, so that lands as a clear message rather than as a flaky suite.
-    Suite("e2e", "transport-usage", "tests/lib/check_transport_usage.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "transport-usage", "tests/lib/check_transport_usage.py", "",
+          profile=profiles.QUICK),
     # Needs no device either: CI skips the ESP32 build on a cache hit, so a
     # project missing from the cache key gets its previous binary handed back
     # forever. raw_u64 was, for a misspelling, and the firmware change that
     # exposed it had already been merged before anyone noticed.
-    Suite("e2e", "esp-depends", "tests/lib/esp_depends_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "esp-depends", "tests/lib/esp_depends_test.py", "", profile=profiles.QUICK),
     # Needs no device either: u64ctrl's network recovery trusts a committed copy
     # of Mozilla's root list, because ESP-IDF 5.3.1's own still holds three roots
     # Mozilla removed. A regenerated sdkconfig would drop back to it without a word.
-    Suite("e2e", "u64ctrl-ca", "tests/lib/u64ctrl_ca_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "u64ctrl-ca", "tests/lib/u64ctrl_ca_test.py", "", profile=profiles.QUICK),
     # Needs no device either: machine:input has an event limit and a body-size
     # limit, and a request that breaks either is refused. Splitting on the
     # count alone sent a 64-keypress field clear as one 4110-byte request and
     # failed every context-menu action that types into a field, with a message
     # about the request rather than about the keys.
-    Suite("e2e", "input-batching", "tests/lib/input_batching_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "input-batching", "tests/lib/input_batching_test.py", "", profile=profiles.QUICK),
     # Also needs no device: it checks the two decisions this runner makes when
     # a run goes wrong - when the recovery command may fire, and what status the
     # run exits with. Both only show themselves on a run that has already gone
@@ -196,19 +196,19 @@ SUITES: Sequence[Suite] = (
     # device. A C64 Ultimate ships with that reading, and getting it wrong
     # turns a quick-seek into a walk down the listing and a popup's All button
     # into a cursor move, neither of which reads as a keyboard problem.
-    Suite("e2e", "navigation-keys", "tests/lib/navigation_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "navigation-keys", "tests/lib/navigation_test.py", "", profile=profiles.QUICK),
     # Needs no device either: the screen parsers every navigating suite
     # depends on, against screens built to be read wrongly. Until this existed
     # only a device exercised them, so every change to a selection rule cost a
     # device run, and a wrong answer showed up as a suite picking the entry
     # two places past the one it named.
     Suite("e2e", "ui-backend-parse", "tests/e2e/lib/ui_backend_parse_test.py",
-          "", profile=profiles.SMOKE),
+          "", profile=profiles.QUICK),
     # Also needs no device: the string boxes and popup keys every browser suite
     # sends are read back, against backends that drop the keys each case names,
     # because a device loses a key only now and then.
     Suite("e2e", "keystroke-read-back", "tests/e2e/lib/keystroke_read_back_test.py",
-          "", profile=profiles.SMOKE),
+          "", profile=profiles.QUICK),
     # Also needs no device: the Telnet backend decides a redraw is over by
     # watching the stream go quiet, and the three waits that do that cannot be
     # told apart by watching a real device, which never produces them on
@@ -254,7 +254,7 @@ SUITES: Sequence[Suite] = (
     # writemem then readmem in every machine state, across each region split of
     # the frozen transfer and a seeded run of random windows; leaves RAM as found.
     Suite("e2e", "dma-round-trip", "tests/e2e/api/dma_round_trip_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # readmem and writemem back to back while machine:menu_button opens and closes the
     # menu; every answer must be the data, none the $FF a half-frozen bus gives (#1106).
     # Opening the menu must also run no code on the 6510 (#1205).
@@ -278,17 +278,22 @@ SUITES: Sequence[Suite] = (
     # fail for a reason that is not its own.
     Suite("e2e", "create-disk-image", "tests/e2e/api/create_disk_image_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+    # Reads a file from a generated D64 through the emulated 1541 and the KERNAL:
+    # the path every disk game needs. It also reads the status of the Software IEC
+    # drive. The other drive suites check single features.
+    Suite("e2e", "d64-read", "tests/e2e/drive/d64_read_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Reads physical track 81 through a real emulated 1581, then mounts an
     # oversized D81 and proves the bounded layout leaves the device usable.
     Suite("e2e", "d81-track-bounds", "tests/e2e/drive/d81_track_bounds_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --test all", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --test all"),
     # Mounts a G71 whose MFM-marked track is malformed -- one declaring a
     # single byte where the metadata area alone is 162, and one declaring
     # 0x4123, which is 16675 read as a length and 291 read as fourteen bits --
     # and proves the GCR side of the same disk still reads afterwards. The
     # first exercise of the mixed GCR/MFM path on real hardware.
     Suite("e2e", "g71-mfm-bounds", "tests/e2e/drive/g71_mfm_bounds_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # Formats three MFM cylinders of a G71 through the 1571's burst format
     # command, sent from the C64: one with room for nine 512-byte sectors, the
     # control; one of 4000 bytes, too short for them; and one of 100 bytes,
@@ -325,7 +330,7 @@ SUITES: Sequence[Suite] = (
     # them, and the answers are validated against them. --validate-openapi
     # extends that last part to every suite above and below.
     Suite("e2e", "openapi-contract", "tests/e2e/api/openapi_contract_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     Suite("e2e", "prg-context-menu", "tests/e2e/filemanager/prg_context_menu_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     # No device: reject corrupt images before trusting the image-copy E2E verdict.
@@ -335,9 +340,9 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "image-copy", "tests/e2e/filemanager/image_copy_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     Suite("e2e", "browser-long-filename", "tests/e2e/filemanager/browser_long_filename_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     Suite("e2e", "browser-cbm-names", "tests/e2e/filemanager/browser_cbm_names_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@", profile=profiles.QUICK),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --mode @MODE@"),
     # Drives the menu, a Telnet session and FTP at once to check they converge
     # on the same filesystem state, so it is not mode-switchable by design.
     Suite("e2e", "browser-filesystem-refresh",
@@ -357,7 +362,7 @@ SUITES: Sequence[Suite] = (
     # the splice is not reproducible on demand, which is why the case is a
     # recorded one rather than a device run.
     Suite("e2e", "cfg-loader-log", "tests/e2e/filemanager/cfg_loader_log_test.py",
-          "", profile=profiles.SMOKE),
+          "", profile=profiles.QUICK),
     # Manual: loading a partial .cfg is supposed to leave the stores it does
     # not name alone, and that no longer holds. Measured on a C64 Ultimate
     # 1.2.0, a file naming one store listed nineteen in its loader
@@ -387,13 +392,13 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "printer-polled", "tests/e2e/io/printer/printer_polled_test.py",
           "-H @HOST@ -p @PASS@", profile=profiles.STANDARD),
     # usb-mouse drives the mouse over REST and needs no hardware; it runs the
-    # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from two in
-    # smoke to every one in deep, where it also sweeps PAL and NTSC and takes
+    # scenarios its profile asks for (mouse_test.py PROFILE_TESTS), from five in
+    # quick to every one in deep, where it also sweeps PAL and NTSC and takes
     # minutes. usb-mouse-pico runs the same scenarios with the Pico 2 W fixture
     # (tests/lib/pico_hid.py) as a USB mouse on control port 1, and micromys-wheel
     # needs the fixture too.
     Suite("e2e", "usb-mouse", "tests/e2e/io/usb/mouse_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     Suite("e2e", "usb-mouse-pico", "tests/e2e/io/usb/mouse_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --backend pico", manual=True, profile=profiles.DEEP),
     Suite("e2e", "micromys-wheel", "tests/e2e/io/usb/micromys_wheel_test.py",
@@ -438,7 +443,7 @@ SUITES: Sequence[Suite] = (
     # pulse of 12 cycles, then a wait for DATA. A drive that misses the pulse holds DATA
     # and every device on the bus is reported as not present.
     Suite("e2e", "iec-atn-pulse", "tests/e2e/io/iec/atn_pulse_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.STANDARD),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # IDEDOS's own LOAD and SAVE code against IDE64 Mode, sent by a C64 program with the
     # bus timing of a real IDE64 and a watchdog: byte for byte, a SAVE to a name that
     # exists, and what comes after a transfer that hung or was stopped.
@@ -463,7 +468,7 @@ SUITES: Sequence[Suite] = (
     # until the firmware restarts, so run it after the suites that drive the menu
     # and the file system.
     Suite("e2e", "uci-targets", "tests/e2e/io/command_interface/uci_targets_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@ --test all"),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # #1169 needs a physical USB volume. It deliberately fails on firmware that
     # acknowledges a whole-sector UCI write while storing different bytes.
     Suite("e2e", "uci-usb-write", "tests/e2e/io/command_interface/uci_usb_write_test.py",
@@ -535,10 +540,8 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # The device's own FTP server: a name it reports in a listing has to be a
     # name it accepts back for SIZE and DELE.
-    # In smoke because nothing else there touches a filesystem. The rest of
-    # that profile proves the device answers, renders its menu, takes injected
-    # keys and reads and writes memory; without this, a device whose storage
-    # had stopped working would pass it. 0.8s of checking.
+    # In smoke because it is the only suite there whose subject is a filesystem:
+    # d64-read stores one file and reads it back through a drive. 0.8s of checking.
     Suite("e2e", "ftp-server", "tests/e2e/network/ftp_server_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Needs passwordless "sudo -n ip" plus an --iface/--victim-ip for this LAN,
@@ -576,9 +579,10 @@ SUITES: Sequence[Suite] = (
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@", manual=True),
     # Streams leave through the wired port whichever interface asked for them:
     # every pairing of the interface that starts a stream with the one that
-    # stops it, unicast and multicast.
+    # stops it, unicast and multicast. Below deep only unicast video runs every
+    # pairing, and below standard video and audio start and stop once each.
     Suite("e2e", "stream-routing", "tests/e2e/network/stream_routing_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Drives the machine's online file search (Assembly 64, or CommoServe on a
     # C64 Ultimate), mostly with negative cases. Skips when it is unreachable.
     Suite("e2e", "assembly64", "tests/e2e/io/c64/assembly64_test.py",
@@ -643,7 +647,7 @@ SUITES: Sequence[Suite] = (
     # through the UCI at $DE1C, which its prohibition of the UCI at $DF1C used
     # to switch off. It reboots the machine afterwards to remove the cartridge.
     Suite("e2e", "easyflash-cartridge", "tests/e2e/io/c64/easyflash_cartridge_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.QUICK),
     # A GMod2 game's save lives in the cartridge's serial EEPROM, and the
     # hardware flag that says it changed used to be cleared by reading it. Any
     # screen that looked first took the save with it: System Info reads the flag
@@ -667,7 +671,7 @@ SUITES: Sequence[Suite] = (
     # bank's marker byte back from screen RAM. It reboots the machine
     # afterwards to remove the cartridge.
     Suite("e2e", "ocean-cartridge", "tests/e2e/io/c64/ocean_cartridge_test.py",
-          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@", profile=profiles.SMOKE),
     # Action Replay (type 1) and Retro Replay (type 36) cartridges share one
     # cartridge logic. The suite builds a CRT of each in code and checks that it
     # starts, that $DE00 selects every ROM bank, that the whole ROM reads back
