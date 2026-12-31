@@ -162,6 +162,7 @@ begin
     dma_req.first       <= first_byte;
     dma_req.last        <= '1' when (count(15 downto 0) = 1 and not g_extended) or (count = 1 and g_extended) else '0';
     dma_req.swap        <= '1' when command.mode = c_mode_swap and glob_rwn = '0' else '0';
+    dma_req.reu         <= '1';
     c64_rack            <= dma_resp.rack;
     c64_dack            <= dma_resp.dack;
 

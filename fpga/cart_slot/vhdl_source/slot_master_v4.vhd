@@ -85,7 +85,8 @@ architecture gideon of slot_master_v4 is
     --  pace        BA high in the next cycle    BA low in the next cycle
     --  ----------  ---------------------------  --------------------------------------------
     --  running     any access                   none                             -> lost
-    --  written     any access                   one more, not the last write     -> lost
+    --  written     any access                   one more, not the last write,    -> lost
+    --                                           and a read only for the REU
     --  half_way    any access                   only the last write of a swap    -> kept
     --  kept        any access                   none; after a bad line's length  -> lost
     --  lost        any access, but instead of   none
@@ -95,6 +96,9 @@ architecture gideon of slot_master_v4 is
     --  With BA high the next pace is 'written' after a write, else 'running'. A read during
     --  which BA has gone low leaves 'half_way'. BA is looked at just before the cycle ends;
     --  right after it, it can already have the value of the next one.
+    --
+    -- The PLA does not select I/O for a read while BA is low. A 17xx does that read all the
+    -- same, but the others need what is in the I/O chip, such as the keyboard scan of the menu.
     --
     -- 'kept' and 'lost' tell if a byte of a swap that was read before the pause can still be
     -- used. The first write of a copy to the C64 is seen on the bus in the first cycle with
@@ -121,7 +125,8 @@ begin
             else
                 action <= do_access;
             end if;
-        elsif pace = written and not (copy_write and dma_req.last = '1') then
+        elsif pace = written and not (copy_write and dma_req.last = '1') and
+              (dma_req.read_writen = '0' or dma_req.reu = '1') then
             action <= do_access;
         elsif pace = half_way and swap_write and dma_req.last = '1' then
             action <= do_access;

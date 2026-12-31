@@ -13,6 +13,7 @@ package dma_bus_pkg is
         first       : std_logic; -- first byte of a block
         last        : std_logic; -- last byte of a block
         swap        : std_logic; -- second half of an exchange: the write that follows a read
+        reu         : std_logic; -- of the REU: like a 17xx, it also reads right after BA has gone low
     end record;
     
     type t_dma_resp is record
@@ -29,7 +30,8 @@ package dma_bus_pkg is
         data        => X"00",
         first       => '0',
         last        => '0',
-        swap        => '0' );
+        swap        => '0',
+        reu         => '0' );
      
     constant c_dma_resp_init : t_dma_resp := (
         data        => X"00",

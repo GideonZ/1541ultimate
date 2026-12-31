@@ -17,6 +17,7 @@
 --   * DMA writes take place in the first cycle after BA has gone low, never
 --     later; a write that waits there shows on the bus as a read
 --   * R/W does not change within a half cycle that the cartridge drives
+--   * a read finds the I/O chip: the PLA selects I/O for a read only while BA is high
 --------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
@@ -45,6 +46,7 @@ architecture test of slot_ba_low_cycles_run is
     constant c_settle_lines     : natural := 2;
     constant c_write_addr       : unsigned(15 downto 0) := X"DC00";
     constant c_read_addr        : unsigned(15 downto 0) := X"DC01";
+    constant c_io_value         : std_logic_vector(7 downto 0) := X"5A"; -- what is in $DC01
 
     type t_cycle_counts is array(0 to c_cycles_per_line-1) of natural;
 
@@ -73,6 +75,7 @@ architecture test of slot_ba_low_cycles_run is
     signal address_tri_h    : std_logic;
     signal address_tri_l    : std_logic;
     signal data_tri         : std_logic;
+    signal data_in          : std_logic_vector(7 downto 0);
 
     signal dma_req          : t_dma_req := c_dma_req_init;
     signal dma_resp         : t_dma_resp;
@@ -147,7 +150,7 @@ begin
         ADDRESS_out     => address_out,
         ADDRESS_tri_h   => address_tri_h,
         ADDRESS_tri_l   => address_tri_l,
-        DATA_in         => X"FF",
+        DATA_in         => data_in,
         DATA_out        => open,
         DATA_tri        => data_tri,
         vic_cycle       => vic_cycle,
@@ -165,6 +168,10 @@ begin
         stop_cond       => "00",
         c64_stop        => '1',
         c64_stopped     => open );
+
+    -- The PLA: a read finds $DC01 while BA is high, and the RAM below it while BA is low
+    data_in <= c_io_value when phi2 = '1' and ba = '1' and address_tri_l = '1' and rwn_out = '1' and
+                               unsigned(address_out) = c_read_addr else X"FF";
 
     -- The requester always has an access waiting: three writes in four, in an order
     -- that differs from line to line.
@@ -213,6 +220,8 @@ begin
         variable v_vic_hits     : t_cycle_counts := (others => 0);
         variable v_writes       : t_cycle_counts := (others => 0);
         variable v_rw_glitches  : natural := 0;
+        variable v_reads        : natural := 0;
+        variable v_missed_io    : natural := 0;
         variable v_as_read      : natural := 0;
         variable v_errors       : natural := 0;
 
@@ -232,6 +241,13 @@ begin
         end function;
     begin
         if rising_edge(clock) then
+            if dma_resp.dack = '1' and line >= c_settle_lines then
+                v_reads := v_reads + 1;
+                if dma_resp.data /= c_io_value then
+                    v_missed_io := v_missed_io + 1;
+                end if;
+            end if;
+
             -- the cycle that has just ended is counted when PHI2 falls
             if v_phi2_d = '1' and phi2 = '0' then
                 if line >= c_settle_lines then
@@ -299,7 +315,9 @@ begin
                      & "/" & integer'image(v_writes(c_first_ba_low + 1))
                      & "/" & integer'image(v_writes(c_first_ba_low + 2))
                      & ", waiting writes shown as reads " & integer'image(v_as_read)
-                     & ", R/W changes within a half " & integer'image(v_rw_glitches);
+                     & ", R/W changes within a half " & integer'image(v_rw_glitches)
+                     & ", reads that missed the I/O chip " & integer'image(v_missed_io)
+                     & " of " & integer'image(v_reads);
 
                 if total(v_undriven, 0, c_cycles_per_line-1) /= 0 then
                     fail("a PHI2 half of the CPU is not driven");
@@ -315,6 +333,9 @@ begin
                 end if;
                 if v_rw_glitches /= 0 then
                     fail("R/W changes within a half cycle");
+                end if;
+                if v_missed_io /= 0 or v_reads = 0 then
+                    fail("a DMA read missed the I/O chip");
                 end if;
                 errors <= v_errors;
                 done   <= true;
