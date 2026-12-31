@@ -24,6 +24,7 @@ int last_status_size;
 void create_iec_d64_fixture(const char *path);
 void create_iec_geos_fixture(const char *path);
 void execute_suite12(FileManager *fm);
+void execute_suite13(FileManager *fm);
 void execute_suite14(FileManager *fm);
 void create_iec_d81_fixture(const char *path);
 FRESULT copy_to(const char *from, const char *to);
@@ -7414,6 +7415,54 @@ struct Suite11Case {
     void (*run)(FileManager *fm, IecDrive *dr);
 };
 
+// SI-108: the activity LED, one step per 100 ms.
+static int s11_led_steps(IecDrive *dr, int steps)
+{
+    int on = 0;
+    while (steps--) {
+        on += dr->led_step() ? 1 : 0;
+    }
+    return on;
+}
+
+static void s11_si108_led(FileManager *fm, IecDrive *dr)
+{
+    const char *testname = "Suite11-SI108-ActivityLed";
+    s11_partition(fm, dr, "si108");
+    get_status(dr);
+    dr->led_step();
+    REQUIRE(s11_led_steps(dr, 8) == 0);
+    get_status(dr); // a poll of the error channel is no activity
+    REQUIRE(s11_led_steps(dr, 8) == 0);
+
+    uint8_t data[4] = { 1, 2, 3, 4 };
+    open_file(dr, 1, "LED");
+    send_channel_data(dr, 1, data, 4);
+    REQUIRE(s11_led_steps(dr, 8) == 8); // on until the file is closed
+    close_file(dr, 1);
+    dr->led_step();
+    REQUIRE(s11_led_steps(dr, 8) == 0);
+
+    expect_command_ok(testname, dr, "MD:LED2\r");
+    REQUIRE(s11_led_steps(dr, 8) == 1); // short, but seen
+
+    open_file(dr, 0, "NOTTHERE");
+    dr->push_ctrl(SLAVE_CMD_ATN);
+    dr->push_ctrl(0xE0); // close_file() would read the error too
+    REQUIRE(s11_led_steps(dr, 16) == 8); // blinks until the error is read
+    REQUIRE(s11_led_steps(dr, 16) == 8);
+    get_status(dr);
+    expect_status_prefix(testname, "missing file", "62,");
+    REQUIRE(s11_led_steps(dr, 8) == 0);
+
+    open_file(dr, 1, "HELD");
+    send_channel_data(dr, 1, data, 4);
+    send_command(dr, "UJ\r"); // closes the file; 73 is not an error
+    dr->led_step();
+    REQUIRE(s11_led_steps(dr, 8) == 0);
+    get_status(dr);
+}
+
 static const Suite11Case suite11_cases[] = {
     { "Suite11-PartitionConfigFile",     s11_partition_config_file },
     { "Suite11-SI031-Unrecognised",      s11_si031_unrecognised },
@@ -7468,6 +7517,7 @@ static const Suite11Case suite11_cases[] = {
     { "Suite11-SI093-BoundPartition",    s11_si093_bound_partition },
     { "Suite11-SI094-BlockLength",       s11_si094_block_length },
     { "Suite11-SI103-Resets",            s11_si103_resets },
+    { "Suite11-SI108-ActivityLed",       s11_si108_led },
     { "Suite11-SI144-ReadX00",           s11_si144_read_x00 },
     { "Suite11-SI144c-RenameX00",        s11_si144c_rename_x00 },
     { "Suite11-SI144-SharedHeader",      s11_si144_shared_header },
@@ -7584,6 +7634,7 @@ int main(int argc, const char **argv)
         execute_suite7(fm, dr);
         execute_suite10(fm, dr);
         execute_suite12(fm);
+        execute_suite13(fm);
         execute_suite14(fm);
     }
     execute_suite11(fm, dr, only);

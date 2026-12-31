@@ -410,13 +410,28 @@ bool C1541 :: save_if_needed(SubsysCommand *cmd)
         if(cmd->user_interface->popup("About to remove a changed disk. Save?", BUTTON_YES|BUTTON_NO) == BUTTON_NO) {
             return true; // user decides not to, so OK
         }
+        int next_mode = cmd->mode; // the save has its own mode, and the mount that follows still needs this one
         cmd->mode = (disk_state == e_gcr_disk) ? 1 : 0;
         if (are_mfm_dirty_bits_set()) {
             cmd->mode = 1; // force GCR save when MFM tracks have been written
         }
-        return save_disk_to_file(cmd);
+        SubsysResultCode_e result = save_disk_to_file(cmd);
+        cmd->mode = next_mode;
+        return (result == SSRET_OK);
     }
     return true; // not needed, so success
+}
+
+// For a command that mounts a disk and then uses it: tells the user why it goes no further.
+void C1541 :: report_mount_failure(UserInterface *ui, SubsysResultCode_e result)
+{
+    // These two have been on the screen already: as a message, or as the user's own answer
+    if (!ui || (result == SSRET_CANNOT_OPEN_FILE) || (result == SSRET_ABORTED_BY_USER)) {
+        return;
+    }
+    char message[80];
+    snprintf(message, sizeof(message), "Disk not mounted:\n%s", SubsysCommand :: error_string(result));
+    ui->popup(message, BUTTON_OK);
 }
 
 void C1541 :: remove_disk(void)
@@ -1004,7 +1019,8 @@ SubsysResultCode_e C1541 :: executeCommand(SubsysCommand *cmd)
     case MENU_1541_MOUNT_G64:
         if (cmd->user_interface) {
             if (!save_if_needed(cmd)) {
-                if (cmd->user_interface->popup("Disk could not be saved. Continue?", BUTTON_YES|BUTTON_NO) == BUTTON_NO) {
+                if (cmd->user_interface->popup("Disk could not be saved. Continue?", BUTTON_YES|BUTTON_NO) != BUTTON_YES) {
+                    returnValue = SSRET_ABORTED_BY_USER;
                     break;
                 }
             }
@@ -1082,7 +1098,8 @@ SubsysResultCode_e C1541 :: executeCommand(SubsysCommand *cmd)
 	case MENU_1541_REMOVE:
         if (cmd->user_interface) {
             if (!save_if_needed(cmd)) {
-                if (cmd->user_interface->popup("Disk could not be saved. Continue?", BUTTON_YES|BUTTON_NO) == BUTTON_NO) {
+                if (cmd->user_interface->popup("Disk could not be saved. Continue?", BUTTON_YES|BUTTON_NO) != BUTTON_YES) {
+                    returnValue = SSRET_ABORTED_BY_USER;
                     break;
                 }
             }

@@ -376,7 +376,7 @@ bool ContextMenu :: perform_quick_seek(void)
     int num_el = this->actions.get_elements();
     for(int i=0;i<num_el;i++) {
     	Action *t = actions[i];
-		if(pattern_match(quick_seek_string, t->getDisplayName(user_interface), false)) {
+		if(t->isEnabled() && pattern_match(quick_seek_string, t->getDisplayName(user_interface), false)) {
 			item_index = i;
 			return true;
 		}
@@ -452,6 +452,10 @@ void ContextMenu :: draw()
 
 int ContextMenu :: select_item(void)
 {
-    selectedAction = actions[item_index];
+    Action *a = actions[item_index];
+    if (a && !a->isEnabled()) {
+        return 0; // greyed out: stay in the menu
+    }
+    selectedAction = a;
     return 1;
 }

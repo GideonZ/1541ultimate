@@ -12,6 +12,8 @@
 
 #define IEC_PARTITION_CONFIG "iec_partitions.ipr"
 
+#define IEC_LED_STEP_MS      100
+
 #define MENU_IEC_ON          0xCA0E
 #define MENU_IEC_OFF         0xCA0F
 #define MENU_IEC_RESET       0xCA10
@@ -84,6 +86,11 @@ class IecDrive : public IecSlave, SubSystem, ObjectWithMenu, ConfigurableObject
     IecChannel *deferred_channel;
     int deferred_pop;
     void take_deferred_pop(void);
+
+    // The activity LED (SI-108)
+    volatile bool led_touched;    // something was opened or done since the last step
+    volatile bool led_in_command;
+    uint8_t led_phase;
 public:
     IecDrive();
     virtual ~IecDrive();
@@ -143,6 +150,10 @@ public:
     const char *get_partition_dir(int p);
     void add_partition(int p, const char *path, const char *name);
     void load_partitions(const char *p, const char *f);
+
+    void led_touch(void) { led_touched = true; }
+    void led_command(bool busy) { led_in_command = busy; led_touched = true; }
+    bool led_step(void); // whether the LED is on for the next IEC_LED_STEP_MS
 
     void lock(void);
     void unlock(void);
