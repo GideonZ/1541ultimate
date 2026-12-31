@@ -70,9 +70,14 @@ const uint8_t default_colors[16][3] = {
     { 0x6D, 0x6A, 0xEF },
     { 0xB2, 0xB2, 0xB2 } };
 
+// The user's palette (from the configuration, or a .vpl file) and the one the C64 uses, which
+// a program can change through the command interface. The freeze menu is drawn by the VIC, so
+// while it is open the user's palette is shown.
+static uint8_t user_palette[16][3];
 static uint8_t active_palette[16][3];
 static bool active_palette_valid = false;
-static uint16_t active_palette_generation = 0;
+static bool menu_palette_shown = false;
+static uint16_t shown_palette_generation = 0;
 
 // static pointer
 U64Config *u64_configurator = NULL;
@@ -1417,13 +1422,26 @@ int U64Config :: setPllOffset(ConfigItem *it)
 }
 
 
+// The settings hooks and the timer of the SoftIEC LED both write the case LEDs
+#define CASELED_LOCK()    taskENTER_CRITICAL()
+#define CASELED_UNLOCK()  taskEXIT_CRITICAL()
+#define CASELED_WRITE(v)  U64_CASELED_SELECT = (v)
+#include "caseled.h"
+
+static CaseLeds case_leds;
+
+void caseled_softiec(bool on)
+{
+    case_leds.set_softiec(on);
+}
+
 int U64Config :: setLedSelector(ConfigItem *it)
 {
     if(it) {
         ConfigStore *cfg = it->store;
         uint8_t sel0 = (uint8_t)cfg->get_value(CFG_LED_SELECT_0);
         uint8_t sel1 = (uint8_t)cfg->get_value(CFG_LED_SELECT_1);
-        U64_CASELED_SELECT = (sel1 << 4) | sel0;
+        case_leds.configure(sel0, sel1);
     }
     return 0;
 }
@@ -2861,6 +2879,32 @@ static void program_palette_color(uint8_t index, const uint8_t rgb[3])
     yuv_registers[2] = yuv[2];
 }
 
+// Only call these inside a critical section.
+static const uint8_t (*shown_palette(void))[3]
+{
+    if (!active_palette_valid) {
+        return default_colors;
+    }
+    return menu_palette_shown ? user_palette : active_palette;
+}
+
+static void init_palettes(void)
+{
+    if (!active_palette_valid) {
+        memcpy(user_palette, default_colors, sizeof(user_palette));
+        memcpy(active_palette, default_colors, sizeof(active_palette));
+        active_palette_valid = true;
+    }
+}
+
+static void palette_changed(void)
+{
+    if (dataStreamer) {
+        dataStreamer->vicPaletteChanged();
+    }
+}
+
+// The palette the user chose. It replaces the one of a program too.
 void U64Config :: set_palette_rgb(const uint8_t rgb[16][3])
 {
     // The registers are written inside the same critical section, so that
@@ -2868,22 +2912,70 @@ void U64Config :: set_palette_rgb(const uint8_t rgb[16][3])
     // disagree when two writers race. That is 16 colours of register writes
     // and integer YUV conversion; nothing in it blocks.
     taskENTER_CRITICAL();
+    memcpy(user_palette, rgb, sizeof(user_palette));
     memcpy(active_palette, rgb, sizeof(active_palette));
     active_palette_valid = true;
-    active_palette_generation++;
+    shown_palette_generation++;
     program_palette_rgb(rgb);
     taskEXIT_CRITICAL();
-    if (dataStreamer) {
-        dataStreamer->vicPaletteChanged();
+    palette_changed();
+}
+
+// The palette of a program. With the freeze menu open it is shown when the menu closes.
+void U64Config :: set_program_palette_rgb(const uint8_t rgb[16][3])
+{
+    taskENTER_CRITICAL();
+    init_palettes();
+    memcpy(active_palette, rgb, sizeof(active_palette));
+    const bool shown = !menu_palette_shown;
+    if (shown) {
+        shown_palette_generation++;
+        program_palette_rgb(rgb);
+    }
+    taskEXIT_CRITICAL();
+    if (shown) {
+        palette_changed();
     }
 }
 
-uint16_t U64Config :: get_palette_rgb(uint8_t rgb[16][3])
+// Called when the freeze menu takes the screen, and when it gives it back.
+void U64Config :: show_menu_palette(bool menu)
+{
+    taskENTER_CRITICAL();
+    init_palettes();
+    const bool changed = (menu != menu_palette_shown) && memcmp(user_palette, active_palette, sizeof(user_palette));
+    menu_palette_shown = menu;
+    if (changed) {
+        shown_palette_generation++;
+        program_palette_rgb(shown_palette());
+    }
+    taskEXIT_CRITICAL();
+    if (changed) {
+        palette_changed();
+    }
+}
+
+// For C64::freeze and unfreeze, which the updater application links without this file.
+void u64_show_menu_palette(bool menu)
+{
+    U64Config::show_menu_palette(menu);
+}
+
+// The palette the C64 uses, also while the freeze menu shows the user's.
+void U64Config :: get_palette_rgb(uint8_t rgb[16][3])
+{
+    taskENTER_CRITICAL();
+    memcpy(rgb, active_palette_valid ? active_palette : default_colors, sizeof(active_palette));
+    taskEXIT_CRITICAL();
+}
+
+// The palette on the screen now, for the video stream.
+uint16_t U64Config :: get_shown_palette_rgb(uint8_t rgb[16][3])
 {
     // Pair the generation and RGB bytes from one complete palette snapshot.
     taskENTER_CRITICAL();
-    memcpy(rgb, active_palette_valid ? active_palette : default_colors, sizeof(active_palette));
-    const uint16_t generation = active_palette_generation;
+    memcpy(rgb, shown_palette(), sizeof(active_palette));
+    const uint16_t generation = shown_palette_generation;
     taskEXIT_CRITICAL();
     return generation;
 }
@@ -2891,22 +2983,22 @@ uint16_t U64Config :: get_palette_rgb(uint8_t rgb[16][3])
 void U64Config :: set_palette_color(uint8_t index, const uint8_t rgb[3])
 {
     taskENTER_CRITICAL();
-    if (!active_palette_valid) {
-        memcpy(active_palette, default_colors, sizeof(active_palette));
-        active_palette_valid = true;
-    }
+    init_palettes();
     memcpy(active_palette[index], rgb, 3);
-    active_palette_generation++;
-    program_palette_color(index, rgb);
+    const bool shown = !menu_palette_shown;
+    if (shown) {
+        shown_palette_generation++;
+        program_palette_color(index, rgb);
+    }
     taskEXIT_CRITICAL();
-    if (dataStreamer) {
-        dataStreamer->vicPaletteChanged();
+    if (shown) {
+        palette_changed();
     }
 }
 
 void U64Config :: reset_palette()
 {
-    set_palette_rgb(default_colors);
+    set_program_palette_rgb(default_colors);
 }
 
 void U64Config :: set_palette_yuv(const uint8_t yuv[16][3])

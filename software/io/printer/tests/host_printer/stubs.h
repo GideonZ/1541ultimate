@@ -11,7 +11,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <map>
+#include <set>
 #include <string>
+#include <vector>
 #include <atomic>
 #include <pthread.h>
 #include "FreeRTOS.h"
@@ -41,10 +43,24 @@ typedef int FRESULT;
 #define FA_WRITE 1
 #define FA_OPEN_ALWAYS 2
 #define FA_CREATE_NEW 4
+#define FR_OK 0
+#define FR_EXIST 8
 
 struct JSON_Object;
 struct StreamTextLog { };
-struct Path;
+struct Path { std::string dir; void cd(const char *d) { dir = d; } };
+#define AM_DIR 0x10
+struct FileInfo {
+    char *lfname; uint8_t attrib;
+    FileInfo(const char *n, uint8_t a) : lfname(strdup(n)), attrib(a) { }
+    ~FileInfo() { free(lfname); }
+};
+template <class T> struct IndexedList {
+    std::vector<T> v;
+    IndexedList(int, T) { }
+    int get_elements() { return (int)v.size(); }
+    T operator[](int i) { return v[i]; }
+};
 
 struct t_cfg_definition {
     uint8_t id;
@@ -60,7 +76,7 @@ static const char *en_dis[] = { "Disabled", "Enabled" };
 struct Record {
     std::atomic<int> configure, readdress, form_feed, mps_reset, file_opens, file_closes, progress_shown, progress_hidden, popups;
     std::atomic<int> progress_steps, ui_violations;   /* steps drawn; screen use in a state or a task where it is not allowed */
-    std::atomic<int> file_is_open;
+    std::atomic<int> file_is_open, files_created;
     char popup_text[128];
     std::atomic<int> interpreted_bytes, written_bytes;
     char last_name[64];                     /* of the last file that was opened */
@@ -69,6 +85,7 @@ struct Record {
     {
         configure = readdress = form_feed = mps_reset = file_opens = file_closes = 0;
         popups = 0; popup_text[0] = 0; progress_steps = ui_violations = 0;
+        files_created = 0;
         progress_shown = progress_hidden = file_is_open = interpreted_bytes = written_bytes = 0;
         last_name[0] = 0;
     }
@@ -78,7 +95,18 @@ extern pthread_t gui_thread;            /* the task that runs the menu command *
 extern void (*ui_popup_hook)(void);     /* what the printer task does while the popup is open */
 extern void (*render_hook)(void);       /* what the printer task does while it renders a page (a form feed) */
 
+struct ConfigStore;
+struct ConfigItem { ConfigStore *store; };
+typedef int (*t_change_hook)(ConfigItem *);
 struct ConfigStore {
+    std::map<int, bool> disabled;
+    t_change_hook hook;
+    int need_effectuate;
+    ConfigStore() : hook(NULL), need_effectuate(0) { }
+    void disable(uint8_t id) { disabled[id] = true; }
+    void enable(uint8_t id) { disabled[id] = false; }
+    void set_change_hook(uint8_t, t_change_hook h) { hook = h; }
+    void set_need_effectuate() { need_effectuate++; }
     std::map<int, int> values;
     std::map<int, std::string> strings;
     int get_value(uint8_t id) { return values[id]; }
@@ -184,8 +212,24 @@ struct FileManager {
         *f = new File;
         return 0;
     }
-    FRESULT fopen(const char *, int, File **f)
+    std::set<std::string> host_files;       /* made with FA_CREATE_NEW; a test may delete them */
+    std::set<std::string> host_dirs;
+    Path *get_new_path(const char *) { return new Path; }
+    FRESULT get_directory(Path *p, IndexedList<FileInfo *> &list, const char *)
     {
+        for (int d = 0; d < 2; d++)
+            for (const std::string &n : d ? host_dirs : host_files)
+                if (n.rfind('/') == p->dir.size() && !n.compare(0, p->dir.size(), p->dir))
+                    list.v.push_back(new FileInfo(n.c_str() + p->dir.size() + 1, d ? AM_DIR : 0));
+        return 0;
+    }
+    FRESULT fopen(const char *name, int flags, File **f)
+    {
+        if (flags & FA_CREATE_NEW) {
+            if (!host_files.insert(name).second) return FR_EXIST;
+            rec.files_created++;
+            strncpy(rec.last_name, name, sizeof(rec.last_name) - 1);
+        }
         rec.file_opens++;
         *f = new File;
         return 0;

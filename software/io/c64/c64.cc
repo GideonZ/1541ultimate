@@ -1002,6 +1002,7 @@ void C64::dma_transfer_frozen(uint16_t offset, uint8_t *buffer, int length, int 
 // without that one; there the SID writes below stand on their own.
 extern void u64_mute_sids(void) __attribute__((weak));
 extern void u64_unmute_sids(void) __attribute__((weak));
+extern void u64_show_menu_palette(bool menu) __attribute__((weak));
 #endif
 
 // Silence the SIDs while the freezer owns the machine. Where an FPGA mixer is
@@ -1031,6 +1032,17 @@ static void freezer_unmute_sids(void)
     SID_VOLUME = 15;
     SID2_VOLUME = 15;
     SID3_VOLUME = 15;
+}
+
+// The freezer draws its menu with the VIC, so a palette that a program has set would color it
+// too. On the U64 the menu gets the user's own palette, and the program its own one back.
+static void freezer_menu_palette(bool menu)
+{
+#if U64
+    if (u64_show_menu_palette) {
+        u64_show_menu_palette(menu);
+    }
+#endif
 }
 
 /*
@@ -1174,6 +1186,7 @@ void C64::freeze_locked(void)
     stop(true);
     backup_io();
     init_io();
+    freezer_menu_palette(true);
 
     isFrozen = true;
     keyboardScanAllowed = true;
@@ -1323,6 +1336,7 @@ void C64::unfreeze_locked()
         // interrupts off, so the device stops answering and needs a
         // power cycle. Clear the flag and let the caller carry on.
         printf("C64::unfreeze: no backup held, nothing to restore\n");
+        freezer_menu_palette(false);
         isFrozen = false;
         return;
     }
@@ -1337,6 +1351,7 @@ void C64::unfreeze_locked()
     // just resume and resync the flag.
     if (backupIsValid)
         restore_io();
+    freezer_menu_palette(false);
     // resume C64
     resume();
 
@@ -1421,6 +1436,7 @@ void C64 :: start_cartridge(void *vdef)
 #if U64
     freezer_unmute_sids(); // restore the mixer if crt is started from menu
 #endif
+    freezer_menu_palette(false);
     C64_MODE = C64_MODE_UNRESET;
 
     isFrozen = false;
