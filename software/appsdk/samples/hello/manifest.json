@@ -1,0 +1,8 @@
+{
+    "id": "hello",
+    "name": "Hello World",
+    "version": "1.0",
+    "tasks": [
+        { "category": "Apps", "label": "Hello World", "action": "hello" }
+    ]
+}
