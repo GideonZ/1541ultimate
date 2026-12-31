@@ -52,11 +52,11 @@ struct Chip {
             return;
         }
         if (reg == 0x1F) {
-            if (data == 0xFF) {
+            if (pico && config_mode) {
+                config_mode = false;    // any value, 0xFF too
+            } else if (data == 0xFF) {
                 stay();
-            } else if (pico) {
-                config_mode = false;
-            } else if (data == 0xFD) {
+            } else if (!pico && (data == 0xFD)) {
                 write_only = true;
             }
         } else if (config_mode && (reg == 0x1E)) {
