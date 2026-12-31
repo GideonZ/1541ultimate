@@ -1466,6 +1466,13 @@ default. The task menu's Turn On sets Enabled, and Turn Off sets UCI Only. Sourc
 proposed and agreed. Tests: `Suite11-SI107-SettingModes`, and `uci-targets`, which reads
 `$DF1B`, the drive list and the target's answer for each value.
 
+**SI-108.** The activity LED follows the drive as on a 1541: it is on while a file, listing or
+buffer is open and while a command runs, for at least 100 ms, and it blinks after an error
+until the error channel is read or something else succeeds. Reading the error channel is no
+activity, and 73 is not an error. It works for the bus and the UCI side alike. On the U2
+family it is the LED that also shows SD card and USB access. On the U64 it is a case LED whose
+"LED Select" is "Any Activity"; one set to "!(Any Act)" shows the inverse.
+
 ---
 
 ## 11. Device identification
@@ -2737,6 +2744,7 @@ which section 1.3 allows and names.
 | SI-105 | Suite11-SI105-MemoryCommands, Suite11-SI105-UnreadReply, iec-dos-commands, parse |
 | SI-106 | parse |
 | SI-107 | Suite11-SI107-SettingModes, uci-targets |
+| SI-108 | Suite11-SI108-ActivityLed |
 | SI-110 | Suite11-SI105-MemoryCommands, rel-copy |
 | SI-111 | Suite11-SI105-MemoryCommands |
 | SI-112 | Suite11-SI105-MemoryCommands, parse |

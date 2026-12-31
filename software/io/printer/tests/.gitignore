@@ -1,5 +1,9 @@
 spoolTest
 spoolTest.dSYM/
 cmdTest
+plotterTest
+plotterTest.dSYM/
 cmdTest.dSYM/
 build/
+drawingTest
+drawingTest.dSYM/

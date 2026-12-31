@@ -564,7 +564,8 @@ static void delete_directory_list(IndexedList<FileInfo *> *list)
     delete list;
 }
 
-FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern)
+// Hidden files, and those whose name starts with a dot, are only listed when asked for.
+FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, const char *matchPattern, bool hidden)
 {
     lock();
 
@@ -584,8 +585,10 @@ FRESULT FileManager::get_directory(Path *p, IndexedList<FileInfo *> &target, con
             res = dir->get_entry(info);
             if (res != FR_OK)
                 break;
-            if ((info.lfname[0] == '.') || (info.attrib & AM_HID))
+            if (!hidden && ((info.lfname[0] == '.') || (info.attrib & AM_HID)))
                 continue; // skip files to be hidden.
+            if (!strcmp(info.lfname, ".") || !strcmp(info.lfname, ".."))
+                continue; // the directory itself and its parent
             if (matchPattern && (strlen(matchPattern) > 0) && !pattern_match(matchPattern, info.lfname, false)) {
                 continue;
             }
@@ -1371,7 +1374,8 @@ FRESULT FileManager::delete_recursive(Path *path, const char *name)
         if (info->is_directory()) {
             path->cd(name);
             IndexedList<FileInfo *> *dirlist = new IndexedList<FileInfo *>(16, NULL);
-            FRESULT get_dir_result = get_directory(path, *dirlist, NULL);
+            // with the hidden files, or the directory would not be empty in the end
+            FRESULT get_dir_result = get_directory(path, *dirlist, NULL, true);
             if (get_dir_result == FR_OK) {
                 for (int i = 0; i < dirlist->get_elements(); i++) {
                     FileInfo *el = (*dirlist)[i];
@@ -1536,7 +1540,8 @@ FRESULT FileManager::create_dir(Path *path, const char *name)
     return fres;
 }
 
-FRESULT FileManager::fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite)
+// Hidden files in a directory are only copied when asked for, as in get_directory().
+FRESULT FileManager::fcopy(const char *path, const char *filename, const char *dest, const char *dest_filename, bool overwrite, bool hidden)
 {
     printf("Copying %s to %s\n", filename, dest);
     FileInfo *info = new FileInfo(INFO_SIZE); // I do not use the stack here for the whole structure, because
@@ -1560,12 +1565,12 @@ FRESULT FileManager::fcopy(const char *path, const char *filename, const char *d
             if ((dir_create_result == FR_OK) || (dir_create_result == FR_EXIST)) {
                 IndexedList<FileInfo *> *dirlist = new IndexedList<FileInfo *>(16, NULL);
                 sp->cd(filename);
-                FRESULT get_dir_result = get_directory(sp, *dirlist, NULL);
+                FRESULT get_dir_result = get_directory(sp, *dirlist, NULL, hidden);
                 if (get_dir_result == FR_OK) {
                     dp->cd(filename);
                     for (int i = 0; i < dirlist->get_elements(); i++) {
                         FileInfo *el = (*dirlist)[i];
-                        ret = fcopy(sp->get_path(), el->lfname, dp->get_path(), el->lfname, overwrite);
+                        ret = fcopy(sp->get_path(), el->lfname, dp->get_path(), el->lfname, overwrite, hidden);
                         if (ret != FR_OK) {
                             break;
                         }
@@ -1585,11 +1590,14 @@ FRESULT FileManager::fcopy(const char *path, const char *filename, const char *d
             ret = fopen(sp, filename, FA_READ, &fi);
             if (fi) {
                 File *fo = 0;
-                char dest_name[100];
-                strncpy(dest_name, dest_filename, 100);
-                // This may look odd, but files inside a D64 for instance, do not have the extension in the filename anymore
-                // so we add it here.
-                set_extension(dest_name, info->extension, 100);
+                char dest_name[INFO_SIZE + 4];
+                strncpy(dest_name, dest_filename, INFO_SIZE);
+                dest_name[INFO_SIZE - 1] = 0;
+                // The name of a file in a disk or tape image does not say its type, so that is added here. The name
+                // of any other file is complete; its extension may be longer than the three characters of the field.
+                if (info->name_format & (NAME_FORMAT_CBM | NAME_FORMAT_NOTYPE)) {
+                    ensure_extension(dest_name, info->extension, sizeof(dest_name));
+                }
                 uint8_t writeflags = (overwrite)? (FA_WRITE|FA_CREATE_ALWAYS) : (FA_WRITE|FA_CREATE_NEW);
                 ret = fopen(dp, dest_name, writeflags, &fo);
                 if (fo) {

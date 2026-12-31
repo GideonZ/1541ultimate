@@ -450,8 +450,11 @@ _wait1
             SET EOI=TIMEOUT  # If there was a timeout, set the EOI flag
             IF NOT EOI THEN _recv0
             IF NOT ATN THEN _recv0
+            # Acknowledge the EOI. The serial bus timing table asks for 80 us (Tei) from an external
+            # listener. The C64's KERNAL looks at DATA every 27 cycles, or up to 70 with a badline in
+            # between. 70 us are 69 cycles on PAL: it could miss the pulse and wait for it forever.
             SET DATA=0
-            WAIT FOR 70 us
+            WAIT FOR 80 us
             SET DATA=1
             WAIT UNTIL CLK=0 FOR 1000 us
             IF TIMEOUT THEN _error

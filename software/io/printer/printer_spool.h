@@ -381,8 +381,8 @@ public:
         return result;
     }
 
-    /* Consumer: sleep until something was posted since the last wait. */
-    void wait(void) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); }
+    /* Consumer: sleep until something was posted since the last wait. False: nothing came in time. */
+    bool wait(TickType_t ticks = portMAX_DELAY) { return ulTaskNotifyTake(pdTRUE, ticks) != 0; }
 
     uint32_t pending(void) { return head - tail; }
 

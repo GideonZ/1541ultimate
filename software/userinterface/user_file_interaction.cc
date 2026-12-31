@@ -460,11 +460,11 @@ SubsysResultCode_e UserFileInteraction::S_moveTo(SubsysCommand *cmd)
     FRESULT fres = fm->rename(src, cmd->filename.c_str(), dst, cmd->filename.c_str());
 
     if (fres == FR_INVALID_DRIVE) {
-        // Cross-filesystem: copy + delete
-        fres = fm->fcopy(cmd->path.c_str(), cmd->filename.c_str(), hmm.c_str(), cmd->filename.c_str(), false);
+        // Cross-filesystem: copy + delete. With the hidden files, as the delete takes those too.
+        fres = fm->fcopy(cmd->path.c_str(), cmd->filename.c_str(), hmm.c_str(), cmd->filename.c_str(), false, true);
         if (fres == FR_EXIST) {
             if (cmd->user_interface->popup("File exists. Overwrite?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
-                fres = fm->fcopy(cmd->path.c_str(), cmd->filename.c_str(), hmm.c_str(), cmd->filename.c_str(), true);
+                fres = fm->fcopy(cmd->path.c_str(), cmd->filename.c_str(), hmm.c_str(), cmd->filename.c_str(), true, true);
             }
         }
         if (fres == FR_OK) {
