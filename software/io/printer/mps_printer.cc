@@ -163,8 +163,17 @@ uint8_t MpsPrinter::rgb_palette[768] =
 *                                                                       *
 ************************************************************************/
 
+// There is only one printer (getMpsPrinter). Clear() clears the page before it is used,
+// so the start-up code does not have to.
+#if defined(NIOS) || defined(RISCV)
+static uint8_t page_bitmap[MPS_PRINTER_BITMAP_SIZE] __attribute__((section(".noinit"), aligned(4)));
+#else
+static uint8_t page_bitmap[MPS_PRINTER_BITMAP_SIZE];
+#endif
+
 MpsPrinter::MpsPrinter(char * filename)
 {
+    bitmap = page_bitmap;
     DBGMSG("creation");
 #ifndef NOT_ULTIMATE
     fm = FileManager :: getFileManager();

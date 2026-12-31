@@ -76,6 +76,7 @@
  * memory management pages of http://www.FreeRTOS.org for more information.
  */
 #include <stdlib.h>
+#include <string.h>
 
 /* Defining MPU_WRAPPERS_INCLUDED_FROM_API_FILE prevents task.h from redefining
 all the API functions to use the MPU wrappers.  That should only be done when
@@ -99,7 +100,16 @@ task.h is included from an application file. */
 	heap - probably so it can be placed in a special segment or address. */
 	extern uint8_t ucHeap[ configTOTAL_HEAP_SIZE ];
 #else
+	#if( defined( NIOS ) || defined( RISCV ) )
+	/* Not cleared by the start-up code: that takes over a second on a U2+.
+	Instead, pvPortMalloc clears the memory that it hands out for the first
+	time. The linker script has to have a .noinit section. */
+	#define heapCLEAR_ON_FIRST_USE 1
+	static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ] __attribute__(( section( ".noinit" ), aligned( 8 ) ));
+	static uint8_t *pucHeapClean = ucHeap; /* never handed out from here on */
+	#else
 	static uint8_t ucHeap[ configTOTAL_HEAP_SIZE ];
+	#endif
 #endif /* configAPPLICATION_ALLOCATED_HEAP */
 
 /* Define the linked list structure.  This is used to link free blocks in order
@@ -152,6 +162,9 @@ void *pvPortMalloc( size_t xWantedSize )
 {
 BlockLink_t *pxBlock, *pxPreviousBlock, *pxNewBlockLink;
 void *pvReturn = NULL;
+#ifdef heapCLEAR_ON_FIRST_USE
+uint8_t *pucClear = NULL, *pucClearEnd = NULL;
+#endif
 
 	vTaskSuspendAll();
 	{
@@ -257,6 +270,17 @@ void *pvReturn = NULL;
 
 					/* The block is being returned - it is allocated and owned
 					by the application and has no "next" block. */
+					#ifdef heapCLEAR_ON_FIRST_USE
+					{
+						uint8_t *pucEnd = ( ( uint8_t * ) pxBlock ) + pxBlock->xBlockSize;
+						if( pucEnd > pucHeapClean )
+						{
+							pucClear = ( pucHeapClean > ( uint8_t * ) pvReturn ) ? pucHeapClean : ( uint8_t * ) pvReturn;
+							pucClearEnd = pucEnd;
+							pucHeapClean = pucEnd;
+						}
+					}
+					#endif
 					pxBlock->xBlockSize |= xBlockAllocatedBit;
 					pxBlock->pxNextFreeBlock = NULL;
 				}
@@ -278,6 +302,14 @@ void *pvReturn = NULL;
 		traceMALLOC( pvReturn, xWantedSize );
 	}
 	( void ) xTaskResumeAll();
+
+	#ifdef heapCLEAR_ON_FIRST_USE
+	if( pucClear < pucClearEnd )
+	{
+		/* The block belongs to the caller already, so other tasks may run */
+		memset( pucClear, 0, pucClearEnd - pucClear );
+	}
+	#endif
 
 	#if( configUSE_MALLOC_FAILED_HOOK == 1 )
 	{

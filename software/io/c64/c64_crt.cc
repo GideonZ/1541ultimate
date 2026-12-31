@@ -145,6 +145,7 @@ void C64_CRT::initialize(uint8_t *mem, uint32_t max_size)
     total_read = 0;
     max_bank = 0xFF;
     highest_bank = 0;
+    cleared = 0;
     a000_seen = false;
     bank_multiplier = 16 * 1024;
 }
@@ -336,6 +337,7 @@ SubsysResultCode_e C64_CRT::read_chip_packet(File *f, t_crt_chip_chunk *chunk)
     printf("Reading chip data bank %d ($%4x) with size $%4x to 0x%8x.\n", bank, load, size, mem_addr);
 
     if (size && ((type == 0) || (type == 2))) {
+        clear_cart_mem(offset + ((size > 8192) ? size : 8192));
         chunk->ram_location = mem_addr;
         res = f->read(mem_addr, size, &bytes_read);
         total_read += bytes_read;
@@ -367,14 +369,22 @@ SubsysResultCode_e C64_CRT::read_chip_packet(File *f, t_crt_chip_chunk *chunk)
     return SSRET_OK;
 }
 
-void C64_CRT::clear_cart_mem(void)
+// Clears the cartridge region up to 'end', as far as that was not done for this image yet
+void C64_CRT::clear_cart_mem(uint32_t end)
 {
-    memset(cart_memory, 0xff, max_cart); // clear the whole cartridge region
+    if (end > max_cart) {
+        end = max_cart;
+    }
+    if (end > cleared) {
+        memset(cart_memory + cleared, 0xff, end - cleared);
+        cleared = end;
+    }
 }
 
 void C64_CRT::auto_mirror(void)
 {
     if (bank_multiplier == 32 * 1024) {
+        clear_cart_mem(max_cart);
         return; // C128 mode
     }    
     // bank size is 16k. highest_bank is the highest bank number seen in the file.
@@ -386,6 +396,7 @@ void C64_CRT::auto_mirror(void)
     }
     // mirror up to the end of the cart memory, which is what the FPGA can address
     int max_banks = max_cart / bank_multiplier;
+    clear_cart_mem(size * bank_multiplier); // banks that the image left out
     while(size < max_banks) {
         // mirror the data
         printf("Mirroring %6x bytes from %p to %p.\n", size * bank_multiplier, cart_memory, cart_memory + size * bank_multiplier);
@@ -442,7 +453,8 @@ void C64_CRT::patch_easyflash_eapi()
 
 SubsysResultCode_e C64_CRT::read_crt(File *file, cart_def *def)
 {
-    clear_cart_mem();
+    cleared = 0;
+    clear_cart_mem(64 * 1024);
 
     SubsysResultCode_e retval = check_header(file, def); // pointer is now at 0x20
     if (retval != SSRET_OK) { // something went wrong

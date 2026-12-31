@@ -269,6 +269,14 @@ SECTIONS
         __bss_end = ABSOLUTE(.);
     } > avalon2mem_0
 
+    /* Large buffers that the start-up code does not clear */
+    .noinit (NOLOAD) :
+    {
+        . = ALIGN(8);
+        *(.noinit .noinit.*)
+        . = ALIGN(4);
+    } > avalon2mem_0
+
     /*
      *
      * One output section mapped to the associated memory device for each of

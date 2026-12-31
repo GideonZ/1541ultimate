@@ -177,7 +177,7 @@ class MpsPrinter
         bool color_mode;
 
         /* Page bitmap */
-        uint8_t bitmap[MPS_PRINTER_BITMAP_SIZE];
+        uint8_t *bitmap;
 
         /* How many pages printed since start */
         int page_num;
