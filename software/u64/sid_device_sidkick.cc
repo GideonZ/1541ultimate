@@ -41,7 +41,7 @@ static struct t_cfg_definition sidkick_config[] = {
     { CFG_TYPE_END,     CFG_TYPE_END,  "",                           "",   NULL,       0,  0, 0 } };
 
 
-// Any value other than 0xFF ends config mode on the Pico. The Teensy version leaves it by itself after
+// On the Pico any write to $1F ends config mode once it is in it. The Teensy version leaves it by itself after
 // 25000 cycles; 0xFD would make it deaf to further configuration until the next reset.
 static void leave_config_mode(volatile uint8_t *base)
 {
