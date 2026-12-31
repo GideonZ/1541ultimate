@@ -1609,6 +1609,9 @@ def main() -> int:
 
     if not args.test:
         selected = tests_for_profile()
+        if len(selected) < len(TESTS):
+            print(f"the {profiles.current()} profile runs {', '.join(selected)}; "
+                  f"--profile {profiles.STANDARD} runs all {len(TESTS)} scenarios")
     else:
         selected = TESTS if "all" in args.test else [t for t in TESTS if t in args.test]
     session = RestSession(args.host, args.password, args.timeout)
@@ -1658,6 +1661,9 @@ def main() -> int:
         # not present.
         if all(session.peek(0xDF1B + offset) == 0xFF for offset in range(5)):
             check_start("this machine answers at the Command Interface registers")
+            if session.machine().kind != machine_lib.C64U:
+                raise Failure(f"$DF1B-$DF1F all read $FF; on {session.machine().described} "
+                              f"the command interface has to answer there")
             check_skip("$DF1B-$DF1F all read $FF, so no command interface is "
                        "present at those addresses on this machine")
             suite_ok("uci_targets_test")

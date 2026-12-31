@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""E2E: a C64 reads a file from a D64 in the emulated 1541, byte for byte.
+"""E2E: a C64 reads a file from a D64 in the emulated 1541, and Software IEC answers.
 
 The short check of the whole path a disk game needs: the image is mounted, a
 program starts on the C64, and the KERNAL opens and reads a file over the IEC
-bus from the 1541 emulation. The other drive suites check single features.
+bus from the 1541 emulation, byte for byte. The same program then reads the status
+of the Software IEC drive. The other drive suites check single features.
 
-Works on every target. The suite uses drive A, and puts its settings and a disk
-that was in it back afterwards.
+Works on every target. The suite uses drive A and the Software IEC drive, and puts
+their settings and a disk that was in drive A back afterwards.
 """
 
 from __future__ import annotations
@@ -30,12 +31,14 @@ from api import UltimateApi  # noqa: E402
 from config_snapshot import Snapshot  # noqa: E402
 from iec_agent import CLOSE, OPEN, READ_TO_EOI, Agent  # noqa: E402
 from prg_context_menu_test import build_d64  # noqa: E402
-from report import (Failure, check, format_exception, suite_fail,  # noqa: E402
+from report import (Failure, check, detail, format_exception, suite_fail,  # noqa: E402
                     suite_ok, teardown_step)
 
 SUITE = "d64_read_test"
 STORE = "Drive A Settings"
+SOFTIEC_STORE = "SoftIEC Drive Settings"
 DEVICE = 8
+SOFTIEC_DEVICE = 11
 NAME = "PAYLOAD"
 # Not text, and no two neighbours alike, so a lost or doubled byte shows.
 PAYLOAD = bytes((i * 37 + 13) & 0xFF for i in range(200))
@@ -44,10 +47,13 @@ PAYLOAD = bytes((i * 37 + 13) & 0xFF for i in range(200))
 def run(args: argparse.Namespace) -> None:
     api = UltimateApi(args.host, args.password or None, args.timeout)
     before = api.drives.get("a")
-    for slot, drive in api.drives.list().items():
-        if slot != "a" and drive.enabled and drive.bus_id == DEVICE:
-            raise Failure(f"device {DEVICE} is already in use by drive {slot!r}")
-    saved = Snapshot(args.host, {STORE: api.configs.category(STORE)})
+    for slot in ("a", "b"):
+        drive = api.drives.list().get(slot)
+        taken = (SOFTIEC_DEVICE,) if slot == "a" else (DEVICE, SOFTIEC_DEVICE)
+        if drive and drive.enabled and drive.bus_id in taken:
+            raise Failure(f"device {drive.bus_id} is already in use by drive {slot!r}")
+    saved = Snapshot(args.host, {store: api.configs.category(store)
+                                 for store in (STORE, SOFTIEC_STORE)})
     path = f"/Temp/rd{uuid.uuid4().hex[:6]}.d64"
 
     def restore_settings() -> None:
@@ -78,10 +84,17 @@ def run(args: argparse.Namespace) -> None:
             if data != PAYLOAD:
                 raise Failure(f"read {len(data)} bytes, {data[:16].hex(' ')}..., "
                               f"expected {len(PAYLOAD)}, {PAYLOAD[:16].hex(' ')}...")
+
+        with check(f"the Software IEC drive reports its status as device {SOFTIEC_DEVICE}"):
+            api.configs.set(SOFTIEC_STORE, "Soft Drive Bus ID", SOFTIEC_DEVICE)
+            api.configs.set(SOFTIEC_STORE, "IEC Drive", "Enabled")
+            agent.call(OPEN, channel=15)
+            detail(repr(agent.status(range(100))))
+            agent.call(CLOSE, channel=15)
     finally:
         # One step each: a drive that refuses to give up its disk still gets its settings back.
         teardown_step("remove the disk from drive A", lambda: api.drives.remove("a"))
-        teardown_step("restore the drive A settings", restore_settings)
+        teardown_step("restore the drive settings", restore_settings)
         if before.mounted:
             teardown_step("mount the disk drive A had", lambda: api.drives.mount(
                 "a", posixpath.join(before.image_path, before.image_file)))

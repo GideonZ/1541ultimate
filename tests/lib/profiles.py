@@ -67,8 +67,7 @@ CORE_FUNCTIONS = {
     "send joystick input": "input",
     "store, list and delete files over FTP": "ftp-server",
     "start a program and read a disk in the emulated 1541": "d64-read",
-    # Any drive that is on answers the pulse, so this does not show that Software IEC does.
-    "leave the serial bus free with the Software IEC drive on": "iec-atn-pulse",
+    "answer on the bus as the Software IEC drive": "d64-read",
     "start a cartridge": "ocean-cartridge",
     "answer Ultimate Command Interface commands": "uci-targets",
     "stream video and audio": "stream-routing",

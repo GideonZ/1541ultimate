@@ -330,7 +330,7 @@ e2e:
   gmod2-eeprom-dirty                .      .      x      x      x
   hangman-suite                     .      .      .      x      x
   ident-service-switch              .      .      x      x      x
-  iec-atn-pulse                     x      x      x      x      x
+  iec-atn-pulse                     .      .      x      x      x
   iec-directory-rename              .      .      x      x      x
   iec-dos-commands                  .      .      x      x      x
   iec-ide64-speeder                 .      .      x      x      x
@@ -439,8 +439,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           11     40    105    138    138
-  suite runs                       11     40    105    276    414
+  suites                           10     39    105    138    138
+  suite runs                       10     39    105    276    414
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
