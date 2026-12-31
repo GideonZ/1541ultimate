@@ -249,17 +249,17 @@ NUnit's categories, xUnit's traits, pytest's markers and CTest's labels are.
 Profiles are ordered and cumulative, so a suite names the shallowest profile
 that includes it and every deeper profile picks it up:
 
-| `--profile` | Measured | Transports | When you reach for it |
+| `--profile` | Duration | Transports | When you reach for it |
 | --- | ---: | --- | --- |
 | `smoke` | 1 min | overlay | After a deploy, a reflash, or a wedge recovery |
-| `quick` | 5 min | overlay | **The default.** Before pushing |
-| `standard` | 15 min | overlay | The merge gate, and CI on a pull request |
-| `deep` | 60 min | overlay, freeze | Nightly. Adds the manual suites |
-| `exhaustive` | 90 min | all three | Before a release, or chasing a ghost |
+| `quick` | 6 min | overlay | **The default.** Before pushing |
+| `standard` | 65 min | overlay | The merge gate, and CI on a pull request |
+| `deep` | about 3 h | overlay, freeze | Nightly. Adds the manual suites |
+| `exhaustive` | about 4 h | all three | Before a release, or chasing a ghost |
 
-The durations are measured rather than intended: every suite the profile
-selects, at the duration it recorded on a full Ultimate 64 run on 2026-09-02,
-multiplied by the transports swept.
+The first three durations are measured on an Ultimate 64 on 2026-12-31. `deep`
+and `exhaustive` are estimates: a `standard` run per transport, plus the suites
+that only they run.
 
 Two things always win over the profile, because they are more specific
 instructions: `-s/--suite` runs a suite whatever the profile says, and

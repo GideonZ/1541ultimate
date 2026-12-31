@@ -21,14 +21,14 @@ too. That is what lets a scenario name the shallowest profile it belongs to
 rather than list every profile it appears in.
 
     smoke        1 min    after a deploy, a reflash, or a recovery
-    quick        5 min    the default, before pushing
-    standard     15 min   the merge gate, and CI on a pull request
-    deep         60 min   nightly
-    exhaustive   90 min   before a release, or chasing a ghost
+    quick        6 min    the default, before pushing
+    standard     65 min   the merge gate, and CI on a pull request
+    deep         3 h      nightly
+    exhaustive   4 h      before a release, or chasing a ghost
 
-Those are measured rather than intended, from a full Ultimate 64 run on
-2026-09-02: every suite this file selects, at its own recorded duration,
-multiplied by the transports the profile sweeps. They move when the tree does,
+The first three are measured on an Ultimate 64 on 2026-12-31. The last two are
+estimates: a `standard` run per transport the profile sweeps, plus the suites
+that only the deeper profiles run. They move when the tree does,
 so treat them as the shape of the ladder rather than as a promise: what a run
 actually cost is in its own summary, and `run-tests --list-profiles --measured`
 reads it back out of recorded runs.
