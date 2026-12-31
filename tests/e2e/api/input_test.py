@@ -356,8 +356,8 @@ class RestInputSession:
             if connection is not None:
                 teardown_step("close the HTTP connection", connection.close)
 
-    def put(self, command: str) -> None:
-        self.request("PUT", f"/v1/machine:{command}")
+    def put(self, command: str, observe: bool = False) -> None:
+        self.request("PUT", f"/v1/machine:{command}", observe=observe)
 
     def start_video_stream(self, ip: str = MULTICAST_GROUP, port: int = VIDEO_PORT) -> None:
         self.request("PUT", "/v1/streams/video:start", params={"ip": f"{ip}:{port}"})
@@ -382,11 +382,13 @@ class RestInputSession:
     def close_menu_from_anywhere(self) -> None:
         self.api.machine.close_menu_from_anywhere()
 
+    # The machine that read_memory asks must also be the one that pauses: a C64 Ultimate
+    # stops answering when it reads memory while a cartridge holds the C64.
     def pause(self) -> None:
-        self.put("pause")
+        self.put("pause", observe=True)
 
     def resume(self) -> None:
-        self.put("resume")
+        self.put("resume", observe=True)
 
     def read_memory(self, address: int, length: int) -> bytes:
         # Through the machine the keys go to. A cartridge serves readmem by
