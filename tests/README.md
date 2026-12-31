@@ -295,6 +295,7 @@ Profiles, shallowest first. A suite runs from its own profile up.
   default                           -    yes      -      -      -
 
 e2e:
+  action-replay-cartridge           .      .      x      x      x
   assembly64                        .      x      x      x      x
   assembly64-jumpman-reload         .      .      .      x      x
   av-stream                         .      .      x      x      x
@@ -437,8 +438,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           16     39    101    134    134
-  suite runs                       16     39    101    268    402
+  suites                           16     40    104    137    137
+  suite runs                       16     40    104    274    411
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are
