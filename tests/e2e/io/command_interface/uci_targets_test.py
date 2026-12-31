@@ -147,6 +147,8 @@ PALETTE_BURST_STATUS = 0xC000
 PALETTE_BURST_READY = 0xA4
 PALETTE_BURST_RUNNING = 0xA5
 PALETTE_BURST_DONE = 0x5A
+# 60 frames take 1.0 s on NTSC and 1.2 s on PAL.
+PALETTE_BURST_SECONDS = 1.5
 PALETTE_BURST_GO = 0xC003
 SOFTIEC_CMD_IDENTIFY = 0x01
 SOFTIEC_CMD_LOAD_SU = 0x10
@@ -1062,6 +1064,9 @@ def run_palette_stream(session: RestSession, uci: Uci) -> bool:
             _, baseline, _ = listener.wait_palette(time.monotonic(), baseline_palette)
             started = time.monotonic()
             session.poke(PALETTE_BURST_GO, 1)
+            # No memory read until the burst is over: on a U64 a read of a running C64 can
+            # repeat a command byte that the C64 is writing (#1256), and that change is lost.
+            time.sleep(PALETTE_BURST_SECONDS)
             deadline = started + 15.0
             while True:
                 result = session.readmem(PALETTE_BURST_STATUS, 3, repeatable=True)

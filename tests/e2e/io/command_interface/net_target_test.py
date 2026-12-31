@@ -168,7 +168,7 @@ OVERRUN_LIMIT = REPLY_QUEUE_BYTES + 128
 # not wait for one in flight.
 DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
-# The most RECV_FROM on an empty socket may take from its push to its reply, about 0.13 s over
+# The most RECV_FROM on an empty socket may take from its push to its reply, about 0.15 s over
 # REST. Collecting the reply is left out: it is a REST call per byte, so it measures this host's
 # load. The limit is a third of WRITE_WAIT_SECONDS below: it catches a hang or a long block. It
 # cannot tell the socket's 40 ms receive wait from none, which a host cannot time over REST; the
