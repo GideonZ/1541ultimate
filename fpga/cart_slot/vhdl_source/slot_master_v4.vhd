@@ -181,10 +181,7 @@ begin
                 --             # A15  & A14  & !A13  & A12  & !_AEC  &          
                 --             !R__W  & _EXROM  & !_GAME );                   <-  NO BA: WRITES = IO SELECT
 
-                if do_sample_addr = '1' and phi2_recovered = '1' and
-                    -- for reads we'll only proceed if BA is active, for writes, we can proceed when it's not a vic cycle
-                    -- which is true for all CPU cycles *and* for the first three cycles after BA falls off.
-                    ((rwn_out_i = '1' and BA = '1') or (rwn_out_i = '0' and vic_cycle = '0')) then
+                if do_sample_addr = '1' and phi2_recovered = '1' and BA = '1' then
                     state <= do_dma;
                 end if;
 
