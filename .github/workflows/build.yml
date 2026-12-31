@@ -32,6 +32,12 @@ jobs:
           -v /opt/build-tools:/mnt/build-tools:ro \
           -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/io/c64/tests"
 
+      - name: Test App Loader
+        run: |
+          docker run --rm \
+          -v /opt/build-tools:/mnt/build-tools:ro \
+          -v $GITHUB_WORKSPACE:/mnt/project:rw my_docker_image /bin/bash -c "cd /mnt/project && make -C software/app_loader/tests"
+
       # The harness that watches an E2E gate run, checked on every push. It
       # needs no device and no network beyond loopback, and it runs before the
       # firmware builds because it costs seconds and a broken report generator

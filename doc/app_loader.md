@@ -29,7 +29,7 @@ All numbers are little-endian.
 
 | Part | Size | Content |
 |---|---|---|
-| Header | 64 bytes | Magic `U2AP`, format version, range of supported ABI versions, name |
+| Header | 64 bytes | Magic `UAPP`, format version, range of supported ABI versions, name |
 | Variant table | 24 bytes per variant | CPU type, load address, entry offset, file offset, size, bss size |
 | Manifest | up to 4096 bytes | JSON, terminated by a zero byte |
 | Payloads | | One binary image per variant |

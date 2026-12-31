@@ -1,0 +1,29 @@
+# Host tests of the app loader. No hardware needed.
+#
+#   make          build and run
+#
+CXX ?= g++
+SW := ../..
+BUILD := build
+HOST_TEST := $(SW)/io/usb/tests
+CXXFLAGS := -std=c++14 -g -Wall -Wno-format -I.. -I$(SW)/api -I$(SW)/components -I$(SW)/system \
+	-I$(SW)/io/stream -I$(HOST_TEST)
+JSON_SRC := $(SW)/api/json.cc $(SW)/components/mystring.cc $(SW)/components/pattern.cc $(SW)/system/small_printf.cc
+
+.PHONY: all format packer clean
+all: format packer
+
+$(BUILD)/format_test: app_format_test.cpp ../app_header.cc ../app_manifest.cc ../app_header.h ../app_manifest.h \
+		../app_format.h
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) app_format_test.cpp ../app_header.cc ../app_manifest.cc $(JSON_SRC) \
+		$(HOST_TEST)/host_test_main.cpp -lpthread -o $@
+
+format: $(BUILD)/format_test
+	./$(BUILD)/format_test
+
+packer:
+	python3 mk_u2a_test.py
+
+clean:
+	rm -rf $(BUILD)

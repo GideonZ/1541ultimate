@@ -299,6 +299,7 @@ software/io/command_interface/tests/irqSwitchTest
 software/io/command_interface/tests/riscvIrqDispatcher.inc
 software/io/command_interface/tests/niosIrqDispatcher.inc
 software/io/rtc/tests/timezonesTest
+software/app_loader/tests/build
 software/io/c64/tests/build
 *.d
 tools/dump_bus_trace
