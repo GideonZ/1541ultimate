@@ -116,11 +116,25 @@ DEFAULT_HEADER = {0x00: ord("P"), 0x01: ord("S"), 0x02: ord("I"), 0x03: ord("D")
                   0x0D: 0x10, 0x0E: 1, 0x7C: 0x16, 0x7D: 0x16, 0x7E: 0x00, 0x7F: 0x20}
 
 
+class C64(mcm6502.CPU6502):
+    """The 6502 with the cartridge ROM at $8000 over the RAM while $01 has LORAM and HIRAM set,
+    as in the 8K cartridge mode. Writes always go to the RAM, the cartridge reads the RAM under
+    its ROM with $01 = $34 (an advanced player at $7f00 is copied over $8000-$84ff)."""
+
+    def _read(self, addr):
+        addr &= 0xFFFF
+        if 0x8000 <= addr < 0x8000 + len(CART) and self.mem[0x01] & 0x03 == 0x03:
+            self._reads.append(mcm6502.MemEvent(addr, CART[addr - 0x8000], False))
+            return CART[addr - 0x8000]
+        return super()._read(addr)
+
+
 class Cartridge:
-    """The cartridge in a flat 64K memory, with the header at HEADER."""
+    """The cartridge in a 64K memory, with the header at HEADER."""
 
     def __init__(self, header=None):
         self.mem = bytearray(0x10000)
+        self.mem[0x01] = 0x37
         self.mem[0x8000:0x8000 + len(CART)] = CART
         # the start code copies readHeader, saveBank and friends to $0180
         start, end = LABELS["readMem"], LABELS["readMemEnd"]
@@ -142,7 +156,7 @@ class Cartridge:
 
     def call(self, name, until=None):
         """Runs the routine until it returns, or until it gets to the label until."""
-        cpu = mcm6502.CPU6502(self.mem)
+        cpu = C64(self.mem)
         cpu.set_state(0, 0, 0, 0xFD, LABELS[name], mcm6502.I)
         self.mem[0x01FE] = (RETURN - 1) & 0xFF
         self.mem[0x01FF] = (RETURN - 1) >> 8

@@ -13,6 +13,8 @@
 ;     <- for fast forward
 ;     1-0 for selecting sub tune 1 to 10
 ;     + and - for increasing/decreasing the song selection
+;     cursor right and cursor left (shift + cursor right) work like + and -
+;     home for restarting the tune
 ;     runstop for going back to Ultimate menu
 ;     space for pausing/resuming playback
 ;     S for toggling the screen on/off
@@ -20,7 +22,27 @@
 ; Use 64tass version 1.53.1515 or higher to assemble the code
 ;-----------------------------------------------------------------------
 
-handleKeyboard  ldx #7
+                ; The cursor key is checked before the row scan, since a shift key stops the scan
+                ; before it gets to row 1. Its state is kept in currentKey + 0, the row scan
+                ; doesn't use that entry.
+handleKeyboard  lda #$fe            ; row 1
+                sta $dc00
+                lda $dc01
+                and #$04            ; AC = 0: cursor right key pressed
+                cmp currentKey
+                sta currentKey
+                beq scanRows        ; key not changed
+                ora pauseTune
+                bne scanRows        ; key released or the tune is paused
+                lda #$bd            ; row 2 and 7, for the left and right shift key
+                sta $dc00
+                lda $dc01
+                and #$90
+                eor #$90
+                cmp #$01            ; C = 0: cursor right, C = 1: cursor left
+                jmp changeSong
+
+scanRows        ldx #7
                 ldy #$7f            ; row 8
 -               sty $dc00
                 lda $dc01
@@ -31,7 +53,7 @@ handleKeyboard  ldx #7
                 ror                 ; C = 1, select the previous row
                 tay
                 dex
-                bne -               ; ignore row 1 (x = 0) since those keys are not supported for now
+                bne -               ; row 1 (x = 0) is not scanned, its cursor key is checked above
 
 .if INCLUDE_UCI==1
                 lda runStopPressed  ; check if runstop key is pressed and released
@@ -47,9 +69,8 @@ keyPressed      cmp currentKey,x
                 beq skipKeyCheck    ; key not released
                 sta currentKey,x
 
-                cpx #$06
-                bcc checkS          ; row 2 - 6
-                beq skipKeyCheck    ; row 7 is not handled
+                cpx #$07
+                bcc checkS          ; row 2 - 7
 
                 ; row 8: runstop, <-, space, 1 and 2
 .if INCLUDE_UCI==1
@@ -115,7 +136,7 @@ checkS          and #$7f            ; ignore the key in bit 7
 keyDone         rts
 
                 ; keys 1 - 0 are in bit 0 and bit 3 of row 0 (1, 2) and row 2 - 5,
-                ; + and - are in bit 0 and bit 3 of row 6
+                ; + and - are in bit 0 and bit 3 of row 6, home is in bit 3 of row 7
 checkKeys       ldy pauseTune
                 bne keyDone
                 cmp #$77            ; check for key in bit 3
@@ -126,15 +147,18 @@ checkKeys       ldy pauseTune
 +               txa
                 rol                 ; AC = row * 2 + bit 3 key, C = 0
                 cmp #10
-                bcs plusMinus       ; row 6
+                bcs plusMinus       ; row 6 and 7
 
                 tay                 ; YR = tune
                 sbc maxSong         ; C = 0 when tune <= maxSong
                 bcc setCurrentSong
                 rts
 
-plusMinus       lsr                 ; C = 0: + key, C = 1: - key
-                ldy currentSong
+plusMinus       cmp #12             ; AC = 10: +, 11: -, 12: pound, 13: home
+                beq keyDone         ; the pound key is not handled
+                bcs restartSong     ; home key
+                lsr                 ; C = 0: + key, C = 1: - key
+changeSong      ldy currentSong
                 bcc plusKey
                 bne +               ; - key
                 ldy maxSong         ; select last song when at first song
@@ -147,7 +171,7 @@ plusKey         cpy maxSong
                 ldy #$ff            ; select first song when at last song
 +               iny
 setCurrentSong  sty currentSong
-                jmp selectSubTune
+restartSong     jmp selectSubTune
 
 .if INCLUDE_UCI==1
 gotoUltimateMenu
