@@ -108,11 +108,12 @@ def setUpModule():
 
 
 # The header as the firmware hands it over: the words at +04-+11 (version, data offset, load,
-# init and play address, songs, start song) are little endian, the load address is at +7C/+7D
-# and the end of the load range at +7E/+7F.
+# init and play address, songs, start song) are little endian, the load address is always at
+# +08/+09, title, author and released follow each other from +16 with the offsets of author
+# and released at +7C and +7D (empty here), and the end of the load range is at +7E/+7F.
 DEFAULT_HEADER = {0x00: ord("P"), 0x01: ord("S"), 0x02: ord("I"), 0x03: ord("D"), 0x04: 2,
-                  0x06: 0x7C, 0x0A: 0x00, 0x0B: 0x10, 0x0C: 0x03, 0x0D: 0x10, 0x0E: 1,
-                  0x7C: 0x00, 0x7D: 0x10, 0x7E: 0x00, 0x7F: 0x20}
+                  0x06: 0x7C, 0x08: 0x00, 0x09: 0x10, 0x0A: 0x00, 0x0B: 0x10, 0x0C: 0x03,
+                  0x0D: 0x10, 0x0E: 1, 0x7C: 0x16, 0x7D: 0x16, 0x7E: 0x00, 0x7F: 0x20}
 
 
 class Cartridge:
@@ -139,13 +140,15 @@ class Cartridge:
     def __setitem__(self, name, value):
         self.mem[LABELS[name]] = value
 
-    def call(self, name):
+    def call(self, name, until=None):
+        """Runs the routine until it returns, or until it gets to the label until."""
         cpu = mcm6502.CPU6502(self.mem)
         cpu.set_state(0, 0, 0, 0xFD, LABELS[name], mcm6502.I)
         self.mem[0x01FE] = (RETURN - 1) & 0xFF
         self.mem[0x01FF] = (RETURN - 1) >> 8
+        stop = LABELS[until] if until else RETURN
         steps = 0
-        while cpu.pc != RETURN:
+        while cpu.pc not in (RETURN, stop):
             cpu.step()
             steps += 1
             if steps > MAX_STEPS:
@@ -176,7 +179,7 @@ def layout(header):
 
 
 def tune_pages(header):
-    load = header[0x7D]
+    load = header[0x09]
     end = header[0x7F] + (1 if header[0x7E] else 0)
     tune = set(range(load, end))
     if header[0x00] == ord("R") and header[0x77] & 0x02:
@@ -245,7 +248,7 @@ def header_for(rng, kind, songs=None):
     load = rng.randrange(0x04, 0xFF)
     end = rng.randrange(load + 1, 0x101)            # first page after the tune
     end_lo = rng.choice((0x00, rng.randrange(1, 0x100)))
-    header[0x7D] = load
+    header[0x09] = load
     header[0x7E] = end_lo
     header[0x7F] = (end - 1 if end_lo else end) & 0xFF
     if end_lo == 0 and end == 0x100:                # the tune ends at $ffff
@@ -267,7 +270,7 @@ def header_for(rng, kind, songs=None):
     elif kind == "basic":
         header[0x00] = ord("R")
         header[0x77] |= 0x02
-        header[0x7D] = 0x08
+        header[0x09] = 0x08
         header[0x7E] = rng.randrange(256)
         header[0x7F] = rng.randrange(0x08, 0xA0)
     return header
@@ -315,7 +318,7 @@ class MemallocTest(unittest.TestCase):
         self.assertLessEqual(sizes[0], sizes[1])
 
     def test_a_tune_from_0400_to_9fff_keeps_its_memory(self):
-        header = {**DEFAULT_HEADER, 0x77: 0, 0x78: 0, 0x79: 0, 0x7D: 0x04, 0x7E: 0xFF, 0x7F: 0x9F}
+        header = {**DEFAULT_HEADER, 0x77: 0, 0x78: 0, 0x79: 0, 0x09: 0x04, 0x7E: 0xFF, 0x7F: 0x9F}
         result = layout(header)
         self.assertEqual([], layout_problems(header, result))
 
@@ -427,6 +430,115 @@ class PlayerRelocationTest(unittest.TestCase):
                 changed = {i for i in range(len(at_page_code)) if relocated[i] != at_zero[i]}
                 extra = changed - by_assembler - allowed
                 self.assertFalse(extra, "changed, but no address and no header field at " + where(extra))
+
+
+# --------------------------------------------------------------------------------------------
+# the title, author and released lines of the screen
+
+SCREEN = 0x0400
+COLUMN = 8          # after the labels
+FIRST_LINE = 3      # title
+
+
+def metadata_header(title, author, released, after=b""):
+    """Title, author and released one after another from +16 as the firmware writes them, with
+    the offsets of author and released, and the bytes from +76 (flags, free pages and SIDs)."""
+    area = (title + author + released).encode("latin-1")
+    assert len(area) <= 96
+    area += bytes(96 - len(area))
+    header = {0x16 + i: v for i, v in enumerate(area)}
+    header[0x7C] = 0x16 + len(title)
+    header[0x7D] = 0x16 + len(title) + len(author)
+    for i, v in enumerate(after):
+        header[0x76 + i] = v
+    return header
+
+
+def screen_code(c):
+    """What printData writes for the characters of these tests: digits, space, '-' and letters."""
+    return ord(c) & 0x1F if ord(c) >= 0x40 else ord(c)
+
+
+def print_metadata(header):
+    """Runs the printing of title, author and released up to the SID information: the four
+    lines from the title, each as the screen codes after the labels, and the next line."""
+    cart = Cartridge(header)
+    start, end = LABELS["screenWriteBegin"], LABELS["screenWriteEnd"]
+    cart.mem[0x0100:0x0100 + end - start] = cart.mem[start:end]
+    cart.mem[LABELS["screenWriteAddress"] + 1] = 0xFE
+    cart.mem[0xFF] = SCREEN >> 8
+    cart.mem[SCREEN:SCREEN + 1000] = bytes([0x20]) * 1000
+    cart.call("printMetadata", until="printSidInfo")
+    lines = []
+    for line in range(FIRST_LINE, FIRST_LINE + 4):
+        at = SCREEN + line * 40 + COLUMN
+        lines.append(bytes(cart.mem[at:at + 32]))
+    return lines, cart["CURRENT_LINE"]
+
+
+def on_screen(text):
+    return bytes(screen_code(c) for c in text) + bytes([0x20]) * (32 - len(text))
+
+
+class MetadataTest(unittest.TestCase):
+
+    def check(self, header, title, author, released, year, next_line):
+        lines, line = print_metadata(header)
+        self.assertEqual([on_screen(title), on_screen(author), on_screen(released), on_screen(year)], lines)
+        self.assertEqual(next_line, line)
+
+    def test_the_year_is_split_off_the_released_field(self):
+        self.check(metadata_header("TITLE", "AUTHOR", "1987 PUBLISHER"),
+                   "TITLE", "AUTHOR", "PUBLISHER", "1987", 8)
+
+    def test_a_year_range_is_split_off_the_released_field(self):
+        self.check(metadata_header("TITLE", "AUTHOR", "1995-97 GROUP"), "TITLE", "AUTHOR", "GROUP", "1995-97", 8)
+
+    def test_a_released_field_without_year_is_one_line(self):
+        self.check(metadata_header("TITLE", "AUTHOR", "SOME GROUP"), "TITLE", "AUTHOR", "SOME GROUP", "", 7)
+
+    def test_long_fields_show_32_characters_and_the_publisher_gets_the_whole_line(self):
+        title, author, publisher = "T" * 18 + "1234567890" * 2, "A" * 20, "P" * 30 + "XYZ"  # 96 bytes
+        self.check(metadata_header(title, author, "2026 " + publisher),
+                   title[:32], author, publisher[:32], "2026", 8)
+
+    def test_full_fields_without_terminators_stop_at_the_flags(self):
+        title, author, released = "T" * 32, "A" * 32, "R" * 32
+        self.check(metadata_header(title, author, released, bytes([0x41, 0x42])),
+                   title, author, released, "", 7)
+
+    def test_a_publisher_up_to_the_flags(self):
+        title, author, publisher = "T" * 32, "A" * 32, "P" * 27
+        self.check(metadata_header(title, author, "1987 " + publisher, bytes([0x41, 0x42])),
+                   title, author, publisher, "1987", 8)
+
+    def test_an_empty_author_prints_nothing(self):
+        self.check(metadata_header("TITLE", "", "1987 PUBLISHER"), "TITLE", "", "PUBLISHER", "1987", 8)
+
+    def test_a_space_after_the_field_does_not_split_the_year(self):
+        # the released field "1987" ends at +76, the byte 7 after its start is the free page
+        # length at +79, here $20 like a space
+        title, author = "T" * 46, "A" * 46
+        header = metadata_header(title, author, "1987", bytes([0x00, 0x00, 0x10, 0x20]))
+        self.assertEqual(0x72, header[0x7D])
+        self.check(header, title[:32], author[:32], "1987", "", 7)
+
+
+# --------------------------------------------------------------------------------------------
+# prepareSidHeader
+
+class PrepareSidHeaderTest(unittest.TestCase):
+
+    def test_a_zero_init_address_becomes_the_load_address(self):
+        cart = Cartridge({0x08: 0x00, 0x09: 0x30, 0x0A: 0x00, 0x0B: 0x00})
+        cart.call("prepareSidHeader")
+        self.assertEqual([0x00, 0x30], list(cart.mem[HEADER + 0x0A:HEADER + 0x0C]))
+        self.assertEqual([0x00, 0x30], list(cart.mem[HEADER + 0x08:HEADER + 0x0A]))
+
+    def test_an_init_address_stays(self):
+        cart = Cartridge({0x08: 0x00, 0x09: 0x30, 0x0A: 0x03, 0x0B: 0x30})
+        cart.call("prepareSidHeader")
+        self.assertEqual([0x03, 0x30], list(cart.mem[HEADER + 0x0A:HEADER + 0x0C]))
 
 
 if __name__ == "__main__":

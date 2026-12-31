@@ -176,19 +176,18 @@ std::string field(const uint8_t *header, int offset)
     return std::string((const char *)&header[offset], strnlen((const char *)&header[offset], 32));
 }
 
-// the fixed 32 byte fields hold the first 32 characters of each string, padded with nulls
-void expect_fixed_fields(const uint8_t *header, const std::string &name, const std::string &author,
-                         const std::string &released)
+// name, author and released one after another from +16 without terminators, nulls up to +76,
+// and the offsets of author and released at +7C and +7D, as the player reads them
+void expect_player_fields(const uint8_t *header, const std::string &name, const std::string &author,
+                          const std::string &released)
 {
-    EXPECT_EQ(field(header, 0x16), name.substr(0, 32));
-    EXPECT_EQ(field(header, 0x36), author.substr(0, 32));
-    EXPECT_EQ(field(header, 0x56), released.substr(0, 32));
-    const std::string *s[3] = { &name, &author, &released };
-    for (int f = 0; f < 3; f++) {
-        for (int i = std::min((int)s[f]->size(), 32); i < 32; i++) {
-            EXPECT_EQ((int)header[0x16 + f * 32 + i], 0);
-        }
+    std::string area = name + author + released;
+    EXPECT_EQ(std::string((const char *)&header[0x16], area.size()), area);
+    for (int i = 0x16 + area.size(); i < 0x76; i++) {
+        EXPECT_EQ((int)header[i], 0);
     }
+    EXPECT_EQ((int)header[0x7C], 0x16 + (int)name.size());
+    EXPECT_EQ((int)header[0x7D], 0x16 + (int)(name.size() + author.size()));
 }
 
 void check_v5_layout(const std::string &name, const std::string &author, const std::string &released)
@@ -199,16 +198,17 @@ void check_v5_layout(const std::string &name, const std::string &author, const s
     memset(header, 0, sizeof(header));
     memcpy(header, &file.b[0], 0x7C);
     char full[3][METADATA_SIZE + 1];
-    EXPECT_TRUE(convertV5Metadata(header, full));
+    EXPECT_TRUE(readV5Metadata(header, full));
     EXPECT_EQ(std::string(full[0]), name);
     EXPECT_EQ(std::string(full[1]), author);
     EXPECT_EQ(std::string(full[2]), released);
-    expect_fixed_fields(header, name, author, released);
+    writePlayerMetadata(header, full);
+    expect_player_fields(header, name, author, released);
 }
 
 } // namespace
 
-TEST(SidV5Metadata, fields_of_at_most_32_characters_stay_where_they_are)
+TEST(SidV5Metadata, fields_of_at_most_32_characters)
 {
     check_v5_layout("Short", "Author", "2026 Group");
 }
@@ -242,8 +242,11 @@ TEST(SidV5Metadata, the_fallback_example_of_the_spec_keeps_the_fixed_fields)
     uint8_t header[0x80];
     memcpy(header, &file.b[0], 0x7C);
     char full[3][METADATA_SIZE + 1];
-    EXPECT_FALSE(convertV5Metadata(header, full));
-    EXPECT_TRUE(memcmp(header, &file.b[0], 0x7C) == 0);
+    EXPECT_FALSE(readV5Metadata(header, full));
+    readMetadata(header, 5, full);
+    EXPECT_EQ(std::string(full[0]), std::string("TitleThatIsExactly32OfCharacters"));
+    EXPECT_EQ(std::string(full[1]), std::string("Author"));
+    EXPECT_EQ(std::string(full[2]), std::string("Released"));
 }
 
 TEST(SidV5Metadata, a_missing_field_falls_back_to_the_fixed_fields)
@@ -255,8 +258,11 @@ TEST(SidV5Metadata, a_missing_field_falls_back_to_the_fixed_fields)
     uint8_t header[0x80];
     memcpy(header, &file.b[0], 0x7C);
     char full[3][METADATA_SIZE + 1];
-    EXPECT_FALSE(convertV5Metadata(header, full));
-    EXPECT_TRUE(memcmp(header, &file.b[0], 0x7C) == 0);
+    EXPECT_FALSE(readV5Metadata(header, full));
+    readMetadata(header, 5, full);
+    EXPECT_EQ(std::string(full[0]), std::string("Name"));
+    EXPECT_EQ(std::string(full[1]), std::string("Author"));
+    EXPECT_EQ(std::string(full[2]), std::string(""));
 }
 
 TEST(SidV5Metadata, a_name_without_terminator_falls_back_to_the_fixed_fields)
@@ -266,7 +272,11 @@ TEST(SidV5Metadata, a_name_without_terminator_falls_back_to_the_fixed_fields)
     uint8_t header[0x80];
     memcpy(header, &file.b[0], 0x7C);
     char full[3][METADATA_SIZE + 1];
-    EXPECT_FALSE(convertV5Metadata(header, full));
+    EXPECT_FALSE(readV5Metadata(header, full));
+    readMetadata(header, 5, full);
+    for (int f = 0; f < 3; f++) {
+        EXPECT_EQ(std::string(full[f]), std::string(32, 'X'));
+    }
 }
 
 TEST(SidV5Metadata, is_only_read_from_a_v5_header)
@@ -275,10 +285,54 @@ TEST(SidV5Metadata, is_only_read_from_a_v5_header)
     ASSERT_TRUE(write_v5_metadata(v4, std::string(40, 'N'), "Author", "2026"));
     ASSERT_TRUE(write_v5_metadata(v5, std::string(40, 'N'), "Author", "2026"));
     Header h4(v4), h5(v5);
-    EXPECT_FALSE(h4.sid.full_metadata_valid);
-    EXPECT_TRUE(h5.sid.full_metadata_valid);
-    EXPECT_EQ(std::string(h5.sid.full_metadata[0]), std::string(40, 'N'));
-    EXPECT_EQ(field(h5.sid.sid_header, 0x36), std::string("Author"));
+    EXPECT_EQ(std::string(h4.sid.metadata[0]), std::string(32, 'N')); // the fixed field
+    EXPECT_EQ(std::string(h5.sid.metadata[0]), std::string(40, 'N'));
+    EXPECT_EQ(std::string(h5.sid.metadata[1]), std::string("Author"));
+}
+
+TEST(SidMetadata, the_fixed_fields_of_32_characters_fill_the_area_for_the_player)
+{
+    Sid file(2);
+    std::string n(32, 'N'), a(32, 'A'), r = "1987 " + std::string(27, 'R');
+    memcpy(&file.b[0x16], n.data(), 32);
+    memcpy(&file.b[0x36], a.data(), 32);
+    memcpy(&file.b[0x56], r.data(), 32);
+    Header h(file);
+    EXPECT_EQ(std::string(h.sid.metadata[0]), n);
+    EXPECT_EQ(std::string(h.sid.metadata[1]), a);
+    EXPECT_EQ(std::string(h.sid.metadata[2]), r);
+    writePlayerMetadata(h.sid.sid_header, h.sid.metadata);
+    expect_player_fields(h.sid.sid_header, n, a, r);
+}
+
+TEST(SidMetadata, the_player_gets_the_fields_one_after_another)
+{
+    setup();
+    Sid file(2);
+    file.data(0x1000, 16);
+    EXPECT_EQ(play(file), SSRET_OK);
+    expect_player_fields(player_header(), "NAME", "AUTHOR", "2026 RELEASED");
+}
+
+TEST(SidMetadata, the_player_gets_the_complete_v5_fields)
+{
+    setup();
+    Sid file(5);
+    std::string name = "A Name Of Forty Characters For The Info!", released = "2026 " + std::string(35, 'P');
+    ASSERT_TRUE(write_v5_metadata(file, name, "Author", released));
+    file.data(0x1000, 16);
+    EXPECT_EQ(play(file), SSRET_OK);
+    expect_player_fields(player_header(), name, "Author", released);
+}
+
+TEST(SidMetadata, an_empty_author_has_no_length)
+{
+    setup();
+    Sid file(2);
+    file.text(0x36, "");
+    file.data(0x1000, 16);
+    EXPECT_EQ(play(file), SSRET_OK);
+    expect_player_fields(player_header(), "NAME", "", "2026 RELEASED");
 }
 
 TEST(SidV5Metadata, show_info_shows_the_full_strings)
@@ -695,14 +749,16 @@ TEST(SidPlayer, the_load_address_in_front_of_the_data_is_not_loaded)
     }
     EXPECT_EQ((int)world.c64[0x1020], 0);
     const uint8_t *h = player_header();
-    EXPECT_EQ(hex(h + 0x7C, 4), std::string("00 10 20 10")); // load address and end, little endian
-    EXPECT_EQ(hex(h + 0x06, 2), std::string("7C 00"));       // data offset
+    EXPECT_EQ(hex(h + 0x08, 2), std::string("00 10")); // load address, little endian
+    EXPECT_EQ(hex(h + 0x7E, 2), std::string("20 10")); // load end
+    EXPECT_EQ(hex(h + 0x06, 2), std::string("7C 00")); // data offset
 }
 
 TEST(SidPlayer, gets_a_load_address_from_the_header_where_it_reads_it)
 {
-    // The player takes the high byte of the load address from +7D. With the load address in
-    // the header, the bytes there are the start of the C64 data, which is loaded as it is.
+    // With the load address in the header, the bytes at +7C are the start of the C64 data,
+    // which is loaded as it is. The header of the player has the offsets of author and
+    // released there.
     setup();
     Sid file(2);
     file.data(0x1000, 32, false);
@@ -716,7 +772,7 @@ TEST(SidPlayer, gets_a_load_address_from_the_header_where_it_reads_it)
     }
     const uint8_t *h = player_header();
     EXPECT_EQ(hex(h + 0x08, 2), std::string("00 10"));
-    EXPECT_EQ(hex(h + 0x7C, 4), std::string("00 10 20 10"));
+    EXPECT_EQ(hex(h + 0x7C, 4), std::string("1A 20 20 10"));
 }
 
 TEST(SidPlayer, gets_data_offset_7c_for_a_longer_header)
@@ -731,7 +787,8 @@ TEST(SidPlayer, gets_data_offset_7c_for_a_longer_header)
     EXPECT_EQ(hex(&world.c64[0x2000], 2), std::string("A0 A1"));
     const uint8_t *h = player_header();
     EXPECT_EQ(hex(h + 0x06, 2), std::string("7C 00"));
-    EXPECT_EQ(hex(h + 0x7C, 4), std::string("00 20 10 20"));
+    EXPECT_EQ(hex(h + 0x08, 2), std::string("00 20"));
+    EXPECT_EQ(hex(h + 0x7E, 2), std::string("10 20"));
 }
 
 TEST(SidPlayer, plays_a_v1_file_with_junk_after_the_strings_on_the_sid_player)
@@ -753,7 +810,8 @@ TEST(SidPlayer, plays_a_v1_file_with_junk_after_the_strings_on_the_sid_player)
 TEST(SidPlayer, gets_the_load_and_end_address_for_a_v1_file_whose_data_covers_7c_7f)
 {
     // with data offset $76, +7C-+7F of a v1 file are C64 data; the player gets the effective
-    // load address and the end address there, with or without the load address in the header
+    // load address at +08 and the end address at +7E, with or without the load address in the
+    // header
     for (int prefix = 0; prefix < 2; prefix++) {
         setup();
         Sid file(1);
@@ -762,7 +820,8 @@ TEST(SidPlayer, gets_the_load_and_end_address_for_a_v1_file_whose_data_covers_7c
         EXPECT_TRUE(started(&sid_cart));
         const uint8_t *h = player_header();
         EXPECT_EQ(hex(h + 0x06, 2), std::string("7C 00"));
-        EXPECT_EQ(hex(h + 0x7C, 4), std::string("00 10 10 10"));
+        EXPECT_EQ(hex(h + 0x08, 2), std::string("00 10"));
+        EXPECT_EQ(hex(h + 0x7E, 2), std::string("10 10"));
         EXPECT_EQ(hex(&world.c64[0x1000], 2), std::string("A0 A1"));
     }
 }
@@ -1057,7 +1116,23 @@ TEST(SidPlayer, plays_mus_data_in_a_sid_file_on_the_mus_player)
     EXPECT_EQ(play(file), SSRET_OK);
     EXPECT_TRUE(started(&mus_cart));
     EXPECT_EQ(hex(&world.c64[0x1000], 2), std::string("A0 A1"));
-    EXPECT_EQ(hex(player_header() + 0x7C, 2), std::string("00 10"));
+    EXPECT_EQ(hex(player_header() + 0x08, 2), std::string("00 10"));
+    expect_player_fields(player_header(), "NAME", "", ""); // the MUS player shows the title
+}
+
+TEST(SidPlayer, a_mus_file_gets_its_file_name_as_title)
+{
+    setup();
+    std::vector<uint8_t> mus = { 0x00, 0x10 }; // the load address, ignored
+    for (int i = 0; i < 16; i++) {
+        mus.push_back(uint8_t(0xA0 + i));
+    }
+    world.files["My_Long_Mus_File_Name_Of_More_Than_32.mus"] = mus;
+    FileTypeSID sid("My_Long_Mus_File_Name_Of_More_Than_32.mus", "t.ssl", true);
+    SubsysCommand cmd(NULL, -1, SIDFILE_PLAY_MAIN, 0);
+    EXPECT_EQ(sid.execute(&cmd), SSRET_OK);
+    EXPECT_TRUE(started(&mus_cart));
+    expect_player_fields(player_header(), "My Long Mus File Name Of More Than 32", "", "");
 }
 
 // ==== song lengths =========================================================================

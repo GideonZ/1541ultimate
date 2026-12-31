@@ -30,9 +30,8 @@ class FileTypeSID : public FileType
 	int song_length_entries;               // v5: number of song length entries at the end of the file, 0 = none
 	bool has_embedded_song_lengths;        // v5: song lengths read from the end of the SID file
 	uint8_t embedded_song_lengths[0x200];  // in SSL format: minutes and seconds in BCD per song
-	bool full_metadata_valid;              // v5: full_metadata holds the untruncated name, author and released
 	bool force_ulti_sids;                  // use the UltiSIDs for this tune, chosen by the user
-	char full_metadata[3][0x61];           // v5: untruncated name, author and released, null-terminated
+	char metadata[3][0x61];                // name, author and released, complete and null-terminated
 
 	SubsysResultCode_e prepare(bool);
 	void load(void);

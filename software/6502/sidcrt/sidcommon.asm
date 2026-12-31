@@ -309,29 +309,8 @@ copyExtraPlayer lda #>extraPlayer
                 jmp copyPlayerLoop
 
 prepareSidHeader
-                ; Get real load address
-                ldy #$08            ; get load address
-                jsr readHeader
-                bne +
-                iny
-                jsr readHeader
-                bne +               ; is load address zero?
-
-                ; if load address is zero then overwrite with other load address
-                ldy #$06            ; get header length
-                jsr readHeader
-                tax
-                tay
-                jsr readHeader      ; get load address low at offset $7c
-                ldy #$08            ; set load address low
-                sta (SID_HEADER_LO),y
-                inx
-                txa
-                tay
-                jsr readHeader      ; get load address high at offset $7d
-                ldy #$09            ; set load address high
-                sta (SID_HEADER_LO),y
-+
+                ; the firmware sets the load address at $08, also when the file has it in
+                ; front of the C64 data
                 jsr getInitLo
                 bne +
                 jsr getInitHi

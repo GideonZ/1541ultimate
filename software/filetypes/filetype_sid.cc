@@ -36,11 +36,13 @@ const uint8_t DEFAULT_SONG_LENGTH_SID = 5; // in minutes
 const uint32_t magic_psid = 0x44495350; // little endian
 const uint32_t magic_rsid = 0x44495352; // little endian
 
-const int string_offsets[4] = {0x16, 0x36, 0x56, 0x76};
-
 const int METADATA_OFFSET = 0x16;     // start of name, author and released area
 const int METADATA_SIZE = 0x60;       // 96 bytes shared by name, author and released
-const int METADATA_FIELD_SIZE = 0x20; // fixed field size of the v1-v4 layout and the visible size in the player
+const int METADATA_FIELD_SIZE = 0x20; // fixed field size of the v1-v4 layout
+
+// the header for the player: the offsets of author and released, see writePlayerMetadata
+const int PLAYER_AUTHOR_OFFSET = 0x7C;
+const int PLAYER_RELEASED_OFFSET = 0x7D;
 
 const uint8_t FLAGS_HI_EMBEDDED_SONG_LENGTHS = 0x04; // v5: flags bit 10, in the high byte of the flags at +76
 const int V5_SONG_LENGTH_ENTRY_SIZE = 4;              // BCD MM SS, BCD 0H TU (milliseconds)
@@ -86,20 +88,14 @@ cart_def mus_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RA
 
 /*
  * SID file format v5 stores name, author and released as variable length,
- * null-terminated strings in the shared 96-byte area at +16. This function
- * converts that layout back to the fixed 32-byte fields at +16, +36 and +56,
- * truncating fields longer than 32 characters, because that is what the
- * SID player cartridge displays.
+ * null-terminated strings in the shared 96-byte area at +16. When the v5 parse
+ * does not yield three non-empty fields, the area uses the fixed 32-byte layout
+ * of v1-v4 (as required by the spec fallback).
  *
- * When the v5 parse does not yield three non-empty fields, the area already
- * uses the fixed 32-byte layout (as required by the spec fallback) and is
- * left untouched.
- *
- * output: full_metadata - the complete, untruncated fields (null-terminated)
- *                         when the v5 layout was found
- *         returns true when the v5 layout was found and converted
+ * output: metadata - the complete fields (null-terminated) when the v5 layout was found
+ *         returns true when the v5 layout was found
  */
-static bool convertV5Metadata(uint8_t *header, char full_metadata[3][METADATA_SIZE + 1])
+static bool readV5Metadata(const uint8_t *header, char metadata[3][METADATA_SIZE + 1])
 {
     const uint8_t *area = &header[METADATA_OFFSET];
     int field_start[3];
@@ -127,20 +123,59 @@ static bool convertV5Metadata(uint8_t *header, char full_metadata[3][METADATA_SI
         }
     }
 
-    uint8_t converted[METADATA_SIZE];
-    memset(converted, 0, METADATA_SIZE);
     for (int f = 0; f < 3; f++) {
-        memcpy(full_metadata[f], &area[field_start[f]], field_length[f]);
-        full_metadata[f][field_length[f]] = 0;
-
-        int len = field_length[f];
-        if (len > METADATA_FIELD_SIZE) {
-            len = METADATA_FIELD_SIZE;
-        }
-        memcpy(&converted[f * METADATA_FIELD_SIZE], &area[field_start[f]], len);
+        memcpy(metadata[f], &area[field_start[f]], field_length[f]);
+        metadata[f][field_length[f]] = 0;
     }
-    memcpy(&header[METADATA_OFFSET], converted, METADATA_SIZE);
     return true;
+}
+
+/*
+ * Reads name, author and released of the header as null-terminated strings: the variable
+ * length strings of v5, otherwise the fixed 32-byte fields at +16, +36 and +56, which have no
+ * terminator when they hold 32 characters.
+ */
+static void readMetadata(const uint8_t *header, int version, char metadata[3][METADATA_SIZE + 1])
+{
+    if ((version >= 5) && readV5Metadata(header, metadata)) {
+        return;
+    }
+    for (int f = 0; f < 3; f++) {
+        const uint8_t *s = &header[METADATA_OFFSET + f * METADATA_FIELD_SIZE];
+        int len = 0;
+        while ((len < METADATA_FIELD_SIZE) && s[len]) {
+            len++;
+        }
+        memcpy(metadata[f], s, len);
+        metadata[f][len] = 0;
+    }
+}
+
+/*
+ * Writes name, author and released into the header for the player: one after another from +16
+ * without terminators, followed by nulls up to +76, with the offset of author at +7C and of
+ * released at +7D. Every version fits: the v5 strings take at most 94 bytes with their
+ * terminators, the fixed fields 96. The player shows up to 32 characters of name and author,
+ * and of released, or of the publisher when it splits the year off the released field.
+ */
+static void writePlayerMetadata(uint8_t *header, const char metadata[3][METADATA_SIZE + 1])
+{
+    uint8_t *area = &header[METADATA_OFFSET];
+    memset(area, 0, METADATA_SIZE);
+    int pos = 0;
+    for (int f = 0; f < 3; f++) {
+        if (f == 1) {
+            header[PLAYER_AUTHOR_OFFSET] = uint8_t(METADATA_OFFSET + pos);
+        } else if (f == 2) {
+            header[PLAYER_RELEASED_OFFSET] = uint8_t(METADATA_OFFSET + pos);
+        }
+        int len = strlen(metadata[f]);
+        if (len > METADATA_SIZE - pos) {
+            len = METADATA_SIZE - pos;
+        }
+        memcpy(&area[pos], metadata[f], len);
+        pos += len;
+    }
 }
 
 // checks a SID address in $Dxx0 notation (xx): even values in $D420-$D7E0 or $DE00-$DFE0
@@ -638,7 +673,7 @@ FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
     load_length = 0;
     song_length_entries = 0;
     has_embedded_song_lengths = false;
-    full_metadata_valid = false;
+    memset(metadata, 0, sizeof(metadata));
     force_ulti_sids = false;
 
     path_string = node->getPath()->get_path();
@@ -667,7 +702,7 @@ FileTypeSID ::FileTypeSID(const char *filename, const char *sslfile, bool mus)
     load_length = 0;
     song_length_entries = 0;
     has_embedded_song_lengths = false;
-    full_metadata_valid = false;
+    memset(metadata, 0, sizeof(metadata));
     force_ulti_sids = false;
 
     file_string = filename;
@@ -770,11 +805,8 @@ SubsysResultCode_e FileTypeSID ::processHeader(void)
         sid_header[0x79] = 0;
     }
 
-    full_metadata_valid = false;
-    if (header_version >= 5) {
-        // must happen before createMusHeader, which keeps the title at +16
-        full_metadata_valid = convertV5Metadata(sid_header, full_metadata);
-    }
+    // must happen before createMusHeader, which keeps the title
+    readMetadata(sid_header, header_version, metadata);
 
     t_sid_definition sids[MAX_SID_CHIPS];
     if (getSidConfig(sid_header, header_version, sids) < 0) {
@@ -825,19 +857,13 @@ int FileTypeSID ::createMusHeader(void)
     number_of_songs = 1;
     song = 1;
 
-    if (mus_file && !sid_file) {
-        for (int b = 0; b < 0x80; b++) {
-            sid_header[b] = 0;
-        }
-    } else {
-        for (int b = 0; b < 0x16; b++) {
-            sid_header[b] = 0;
-        }
-
-        for (int b = 0x36; b < 0x80; b++) {
-            sid_header[b] = 0;
-        }
+    // the MUS player shows only the title: of the SID file, or else the file name
+    if (!sid_file) {
+        metadata[0][0] = 0;
     }
+    metadata[1][0] = 0;
+    metadata[2][0] = 0;
+    memset(sid_header, 0, sizeof(sid_header));
 
     sid_header[0x00] = 'P';
     sid_header[0x01] = 'S';
@@ -857,24 +883,9 @@ int FileTypeSID ::createMusHeader(void)
 
     sid_header[0x15] = 0x01; // play at CIA speed
 
-    sid_header[0x36] = 0x3C; // default author unknown
-    sid_header[0x37] = 0x3F;
-    sid_header[0x38] = 0x3E;
-
-    sid_header[0x56] = 0x31; // default release year unknown
-    sid_header[0x57] = 0x39;
-    sid_header[0x58] = 0x3F;
-    sid_header[0x59] = 0x3F;
-
-    sid_header[0x5A] = 0x20;
-
-    sid_header[0x5B] = 0x3C; // default publisher unknown
-    sid_header[0x5C] = 0x3F;
-    sid_header[0x5D] = 0x3E;
-
     sid_header[0x77] = 0x29; // default flags set for 8580, NTSC and MUS data only
 
-    if (sid_header[0x16] == 0) {
+    if (metadata[0][0] == 0) {
         // set filename as title, without the path runners:sidplay passes in
         const char *filename = file_string.c_str();
         const char *slash = strrchr(filename, '/');
@@ -886,25 +897,22 @@ int FileTypeSID ::createMusHeader(void)
         // truncate filename where extension begins
         for (int i = size - 1; i > 0; i--) {
             if (filename[i] == '.') {
-                if (i > 0x20) {
-                    size = 0x20;
-                } else {
-                    size = i;
-                }
+                size = i;
                 break;
             }
+        }
+        if (size > METADATA_SIZE) {
+            size = METADATA_SIZE;
         }
 
         for (int b = 0; b < size; b++) {
             char c = filename[b];
-            if (c == 0) {
-                break;
-            }
             if (c == 0x5f) {
                 c = 0x20; // convert underscore to space
             }
-            sid_header[0x16 + b] = c;
+            metadata[0][b] = c;
         }
+        metadata[0][size] = 0;
     }
 
     header_valid = true;
@@ -917,16 +925,9 @@ void FileTypeSID ::showInfo()
 
     char new_name[METADATA_SIZE + 1];
     for (int b = 0; b < 3; b++) {
-        int len;
-        if (full_metadata_valid) {
-            // v5: show the complete field, not limited to the 32 characters of the player screen
-            len = strlen(full_metadata[b]);
-            memcpy(new_name, full_metadata[b], len + 1);
-        } else {
-            len = string_offsets[b + 1] - string_offsets[b];
-            memcpy(new_name, &sid_header[string_offsets[b]], len);
-            new_name[len] = 0;
-        }
+        // the complete field, not limited to the 32 characters of the player screen
+        int len = strlen(metadata[b]);
+        memcpy(new_name, metadata[b], len + 1);
 
         // convert special characters not in petscii to their equivalent
         for (int j = 0; j < len; j++) {
@@ -1287,14 +1288,15 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         }
     }
 
-    // the player takes the load address from the two bytes at the data offset when the load
-    // address in the header is zero, and places its code and screen using the byte at +7D.
-    // Store the effective load address there with a data offset of $7C, since these bytes are
-    // C64 data for a load address in the header or another data offset.
+    // the player reads the load address at +08, also for the load address that was in front
+    // of the C64 data, and places its code and screen using it. Big endian like the file: the
+    // header is converted to little endian below. The data offset is $7C for the player, whose
+    // header ends with the offsets of author and released and the load end address.
     sid_header[0x06] = 0;
     sid_header[0x07] = 0x7C;
-    sid_header[0x7C] = uint8_t(start & 0xFF);
-    sid_header[0x7D] = uint8_t(start >> 8);
+    sid_header[0x08] = uint8_t(start >> 8);
+    sid_header[0x09] = uint8_t(start & 0xFF);
+    writePlayerMetadata(sid_header, metadata);
 
     length = (file_size - data_offset - bytesToSkip);
     load_length = length;

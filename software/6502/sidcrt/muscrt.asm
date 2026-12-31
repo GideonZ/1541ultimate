@@ -19,10 +19,8 @@
 ;  play address ($0C), songs ($0e) and startSong ($10) in the SID header should
 ;  be set in little endian format. The original SID header is in big endian
 ;  format.
-;  The SID header should include the load address at offset $7c (if present).
-;  Therefore just copy the original SID header till offset $7e in front of the
-;  player. Set the load end address of the SID tune after the SID header at $7e
-;  in little endian format.
+;  The load address at $08 must be set. The title at $16 is followed by zeros.
+;  Set the load end address of the SID tune at $7e in little endian format.
 ;
 ;-----------------------------------------------------------------------
 

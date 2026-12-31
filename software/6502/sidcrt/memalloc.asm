@@ -25,7 +25,7 @@ CHARROM_DEFAULT = $10                   ; CHARROM_LOCATION value for the charact
 ; offsets in the SID header (see sidcrt.asm)
 HEADER_FREE_PAGE_BASE = $78             ; start page of the free memory area (PSID startPage)
 HEADER_FREE_PAGE_SIZE = $79             ; number of pages of the free memory area (PSID pageLength)
-HEADER_LOAD_ADDRESS_HI = $7d            ; hi-byte of the load address
+HEADER_LOAD_ADDRESS_HI = $09            ; hi-byte of the load address
 HEADER_LOAD_END_LO = $7e                ; lo-byte of the load end address
 HEADER_LOAD_END_HI = $7f                ; hi-byte of the load end address
 
