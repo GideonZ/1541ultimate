@@ -292,13 +292,8 @@ public:
     {
         binary_blob = NULL;
         root_object = current = j;
-        if (j) {
-            if (j->type() == eObject) {
-                format = HTTP_TYPE_JSON_OBJ;
-            } else if (j->type() == eList) {
-                format = HTTP_TYPE_JSON_ARRAY;
-            }
-        }
+        // A reply may also be a plain value, which is a JSON body like an object.
+        format = (j && j->type() == eList) ? HTTP_TYPE_JSON_ARRAY : HTTP_TYPE_JSON_OBJ;
     }
 
     ~HttpBodySlot()
