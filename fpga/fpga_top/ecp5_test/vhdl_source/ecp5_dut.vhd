@@ -15,8 +15,6 @@ library ECP5U;
 use ECP5U.components.all;
 
 entity ecp5_dut is
-generic (
-    g_jtag_debug     : boolean := true );
 port (
     -- (Optional) Oscillator
     CLOCK_50         : in    std_logic := '0';
@@ -371,25 +369,18 @@ begin
         clock_24      => clock_24
     );
 
-    cpu_reset <= write_vector(7) when rising_edge(sys_clock);
+    cpu_reset <= sys_reset or write_vector(7) when rising_edge(sys_clock);
 
-    i_riscv: entity work.neorv32_wrapper
+    i_riscv: entity work.rvlite_wrapper
     generic map (
-        g_jtag_debug=> g_jtag_debug,
-        g_frequency => 50_000_000,
-        g_tag       => X"20"
+        g_mult        => false,
+        -- The program is at 0x100: icache confuses that with the boot ROM at 0x80000100
+        g_line_icache => true
     )
     port map (
         clock       => sys_clock,
-        reset       => sys_reset,
-        cpu_reset   => cpu_reset,
-        jtag_trst_i => '1', -- DEBUG_TRSTn,
-        jtag_tck_i  => DEBUG_TCK,
-        jtag_tdi_i  => DEBUG_TDI,
-        jtag_tdo_o  => DEBUG_TDO,
-        jtag_tms_i  => DEBUG_TMS,
+        reset       => cpu_reset,
         irq_i       => io_irq,
-        irq_o       => open,
         io_req      => io_req_riscv,
         io_resp     => io_resp_riscv,
         io_busy     => open,
@@ -737,6 +728,7 @@ begin
     SLOT_ADDR_OEn    <= '1';
     SLOT_ADDR_DIR    <= FLASH_MISO and DEBUG_TRSTn and RMII_RX_ER when rising_edge(CLOCK_50);
     DEBUG_SPARE      <= '0';
+    DEBUG_TDO        <= '0';
 
     process(ctrl_clock)
         variable cnt : unsigned(23 downto 0) := (others => '0');

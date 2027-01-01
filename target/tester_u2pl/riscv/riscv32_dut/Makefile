@@ -51,9 +51,6 @@ SRCS_CC	 =  memory.cc \
 VPATH +=	$(PATH_SW)/FreeRTOS/Source/portable/risc-v
 VPATH +=	$(PATH_SW)/FreeRTOS/Source/portable/risc-v/chip_specific_extensions/RV32I_CLINT_no_extensions
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
-VPATH +=	$(PATH_SW)/../neorv32/sw/lib/include
-VPATH +=	$(PATH_SW)/../neorv32/sw/lib/source
 VPATH +=    $(PATH_SW)/application/u2pl_tester
 
 SRCS_ASM =

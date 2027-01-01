@@ -297,17 +297,11 @@ begin
         input       => sys_reset,
         input_c     => eth_reset  );
 
-    i_riscv: entity work.neorv32_wrapper
-    generic map (
-        g_frequency => 62_500_000,
-        g_tag       => X"20"
-    )
+    i_riscv: entity work.rvlite_wrapper
     port map (
         clock       => sys_clock,
         reset       => sys_reset,
-        cpu_reset   => '0',
         irq_i       => io_irq,
-        irq_o       => open,
         io_req      => io_req_riscv,
         io_resp     => io_resp_riscv,
         io_busy     => open,

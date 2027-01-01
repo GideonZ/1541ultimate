@@ -43,9 +43,6 @@ SRCS_BIN =
 VPATH     := $(PATH_SW)/chan_fat/tiny_ro  $(VPATH) 
 VPATH     += $(PATH_SW)/portable/riscv
 VPATH     += $(PATH_SW)/application/2nd_boot
-VPATH     += $(PATH_SW)/../neorv32/sw/common
-VPATH     += $(PATH_SW)/../neorv32/sw/lib/include
-VPATH     += $(PATH_SW)/../neorv32/sw/lib/source
 VPATH     += $(PATH_SW)/FreeRTOS/Source/portable/risc-v
 
 #OPTIONS += -g -Os -DOS 

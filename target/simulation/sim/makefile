@@ -35,7 +35,7 @@ LIBS			= # is automatically generated from the source include files
 
 VSIM_SOURCES 	= # is automatically generated from the source include files or autodep search
 
-SOURCE_INCLUDES = neorv32.sinc brams.sinc
+SOURCE_INCLUDES = brams.sinc
 
 WORK_DIR		= work
 
@@ -53,8 +53,6 @@ AUTO_DEP_PATHS  = $(wildcard ../vhdl_bfm/)
 AUTO_DEP_PATHS += $(wildcard ../vhdl_sim/)
 AUTO_DEP_PATHS += $(wildcard ../usb_stuff/)
 AUTO_DEP_PATHS += $(wildcard ../packages/vhdl_source/)
-AUTO_DEP_PATHS += $(wildcard ../../../neorv32/rtl/core)
-AUTO_DEP_PATHS += $(wildcard ../../../neorv32/rtl/core/mem)
 AUTO_DEP_PATHS += $(wildcard ../../../fpga/altera/)
 AUTO_DEP_PATHS += $(wildcard ../../../fpga/io/audio/)
 AUTO_DEP_PATHS += $(wildcard ../../../fpga/*/vhdl_source/)

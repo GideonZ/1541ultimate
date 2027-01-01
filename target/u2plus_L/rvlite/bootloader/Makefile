@@ -18,7 +18,6 @@ SRCS_C   =	bootloader.c ddr2_calibrator_lattice.c small_printf.c itu.c
 SRCS_CC	 =  
 
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
 
 SRCS_ASM =
 

@@ -16,7 +16,6 @@ SRCS_C   =	small_printf.c itu.c
 SRCS_CC	 =      tester.cc i2c_drv.cc
 
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
 VPATH +=        $(PATH_SW)/application/u2pl_tester
 
 SRCS_ASM =
