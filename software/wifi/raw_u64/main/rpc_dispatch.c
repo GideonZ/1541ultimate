@@ -12,6 +12,7 @@
 #include "esp_wifi.h"
 #include "esp_log.h"
 #include "driver/uart.h"
+#include "esp_random.h"
 #include "rpc_calls.h"
 #include <stddef.h>
 #include "rpc_dispatch.h"
@@ -262,6 +263,15 @@ void cmd_clear_aps(command_buf_t *buf)
     my_uart_transmit_packet(UART_CHAN, buf);
 }
 
+_Static_assert(RPC_ERR_ENTROPY_BUSY == ESP_ERR_TIMEOUT, "RPC_ERR_ENTROPY_BUSY is an esp_err_t");
+
+void cmd_get_random(command_buf_t *buf)
+{
+    buf->size = radio_entropy_serve_get_random(buf->data, buf->size, (void (*)(void *, size_t))esp_fill_random);
+    // The gate is released: the answer is sent without it
+    my_uart_transmit_packet(UART_CHAN, buf);
+}
+
 void cmd_not_implemented(command_buf_t *buf)
 {
     rpc_espcmd_resp *resp = (rpc_espcmd_resp *)buf->data;
@@ -309,6 +319,8 @@ static bool rpc_request_too_short(const command_buf_t *buf)
     }
     case CMD_GET_TIME:
         return size < (int)sizeof(rpc_get_time_req);
+    case CMD_GET_RANDOM:
+        return size < (int)sizeof(rpc_get_random_req);
 #ifdef CMD_SET_SERIAL
     case CMD_SET_SERIAL:
         return size < (int)sizeof(rpc_set_serial_req);
@@ -409,6 +421,9 @@ void dispatch(void *ct)
         case CMD_CLEAR_APS:
             cmd_clear_aps(pbuffer);
             break;
+        case CMD_GET_RANDOM:
+            cmd_get_random(pbuffer);
+            break;
         default:
             cmd_not_implemented(pbuffer);
             break;
@@ -418,7 +433,8 @@ void dispatch(void *ct)
 
 void start_dispatch(QueueHandle_t queue)
 {
-    xTaskCreate( dispatch, "Dispatch Task", DISPATCHER_STACK, queue, tskIDLE_PRIORITY + 1, NULL );
+    // Core 1, above the system tasks: the UART ISR that feeds this queue runs on core 1 too
+    xTaskCreatePinnedToCore( dispatch, "Dispatch Task", DISPATCHER_STACK, queue, 19, NULL, 1 );
 }
 
 #if MULTITHREADED

@@ -47,6 +47,7 @@
 #define NET_CMD_SEND_TO             0x17
 #define NET_CMD_RECV_FROM           0x18
 #define NET_CMD_SET_PEER            0x19
+#define NET_CMD_GET_RANDOM          0x20
 
 #define NET_CMD_BUFSIZE 2048
 
@@ -78,8 +79,17 @@
 // command_if_pkg.vhd), so the longest command it reports is one byte less.
 #define NET_SEND_TO_MAX    (CMD_MAX_COMMAND_LEN - 1 - NET_SEND_TO_HEADER)
 
+// The most random bytes GET_RANDOM returns at once, which is what the WiFi
+// module hands out per request (RANDOM_MAX_BYTES in software/wifi/common/rpc_shared.h;
+// network_target.cc and wifi_random.cc assert the three agree).
+#define NET_MAX_RANDOM 512
+
 #if NET_MAX_SOCKET_READ > NET_CMD_BUFSIZE
 #error "the socket read buffer cannot hold the largest accepted read"
+#endif
+
+#if NET_MAX_RANDOM > NET_MAX_REPLY_BLOCK
+#error "random bytes must fit a single reply block"
 #endif
 
 // Commands the worker may hold: the one the C64 waits for, and ones that were aborted
@@ -147,6 +157,7 @@ class NetworkTarget : public CommandTarget {
     void read_socket(Message *command, Message **reply, Message **status);
     void write_socket(Message *command, Message **reply, Message **status);
     void close_socket(Message *command, Message **reply, Message **status);
+    void get_random(Message *command, Message **reply, Message **status);
     void send_to(Message *command, Message **reply, Message **status);
     void recv_from(Message *command, Message **reply, Message **status);
     void set_peer(Message *command, Message **reply, Message **status);

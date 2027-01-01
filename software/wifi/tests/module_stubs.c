@@ -320,8 +320,12 @@ int radio_start(void)
         note('t');
         return ESP_FAIL;
     }
+#ifdef MODULE_HAS_SWITCH
     note('T');
     return ESP_OK;
+#else
+    return esp_wifi_start(); // u64ctrl's boot start goes through radio_start() too
+#endif
 }
 int radio_stop(void)
 {
