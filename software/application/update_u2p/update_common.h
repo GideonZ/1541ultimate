@@ -76,6 +76,22 @@ static void turn_off()
         ;
 }
 
+// The end of an update that ran through. The Ultimate 64-II restarts, which
+// also leaves "on" behind as the last power state in its control module. The
+// other products have no way to restart themselves and end as they did.
+static void finish()
+{
+#if U64 == 2
+    console_print(screen, "\n\033\022Restarting machine in 5 seconds....\n");
+    wait_ms(5000);
+    if (wifi_machine_reboot() == 0) {
+        wait_ms(8000); // off after one second, on again two seconds later
+    }
+    console_print(screen, "The machine did not restart.\n");
+#endif
+    turn_off();
+}
+
 static void reset_config(Flash *fl)
 {
 #if SILENT

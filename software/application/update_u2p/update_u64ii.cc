@@ -130,6 +130,8 @@ void do_update(void)
 #endif
     setup("\033\025** Ultimate 64 Elite-II Updater **\n\033\037");
     usb2.initHardware();
+    bool updated = false;
+    bool flashed = false;
 
     Flash *flash2 = get_flash();
     console_print(screen, "\033\024Detected Flash: %s\n", flash2->get_type_string());
@@ -208,15 +210,15 @@ void do_update(void)
         switch(fpgatype_id) {
 #if UPDATE_FPGA_TYPE != 3
         case 2:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            flashed = flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA")
+                   && flash_buffer_at(flash2, screen, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096);
             break;
 #endif
 #if UPDATE_FPGA_TYPE != 2
         case 3:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            flashed = flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA")
+                   && flash_buffer_at(flash2, screen, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096); // cannot protect just 5.5 MB... :-(
             break;
 #endif
@@ -224,9 +226,15 @@ void do_update(void)
             user_interface->popup("FPGA Type not supported.", BUTTON_OK);
             goto off;
         }
+        if (!flashed) {
+            // No restart into what is now in the flash.
+            user_interface->popup("Flashing failed: the firmware in the flash is incomplete.", BUTTON_OK);
+            turn_off();
+        }
 #ifndef NO_ESP
         update_esp32();
 #endif
+        updated = true;
     }
 
     reset_config(flash2);
@@ -235,6 +243,9 @@ off:
     esp32.EnableRunMode();
     vTaskDelay(200);
     wifi_command_init();
+    if (updated) {
+        finish();
+    }
     turn_off();
 }
 
