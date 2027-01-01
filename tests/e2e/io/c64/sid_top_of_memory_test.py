@@ -248,6 +248,10 @@ def run(args) -> None:
                 code, _, _ = device.runners.upload("sidplay", header_only())
                 if code == 200:
                     raise Failure("the device accepted a PSID that has no data")
+                # 422 Unprocessable Content: the SID file can't be played
+                if code != 422:
+                    raise Failure(f"the device refused the PSID with HTTP {code}, "
+                                  f"expected 422")
         except Failure as exc:
             failures.append(exc)
         if failures:

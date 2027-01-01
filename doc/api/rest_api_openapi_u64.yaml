@@ -3285,6 +3285,25 @@ paths:
                   value:
                     errors:
                       - Expected Body, but got none.
+        '422':
+          description: Unprocessable content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Error detected in file format:
+                  value:
+                    errors:
+                      - Error detected in file format
+                SID File Memory Rollover:
+                  value:
+                    errors:
+                      - SID File Memory Rollover
+                SID tune leaves no room for player:
+                  value:
+                    errors:
+                      - SID tune leaves no room for player
     put:
       tags:
         - Runners
@@ -3354,6 +3373,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
               examples:
+                Error detected in file format:
+                  value:
+                    errors:
+                      - Error detected in file format
                 SID File Memory Rollover:
                   value:
                     errors:

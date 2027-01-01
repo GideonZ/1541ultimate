@@ -10,6 +10,15 @@
 /*
  * SID PLAYER
  */
+// The SID player answers 422 Unprocessable Content for every tune it can't play, also for a file
+// format error, which the shared mapping of the result codes answers differently.
+static void sid_error(ResponseWrapper *resp, SubsysResultCode_e result)
+{
+    resp->error(SubsysCommand :: error_string(result));
+    resp->json_response((result == SSRET_ERROR_IN_FILE_FORMAT) ? HTTP_UNPROCESSABLE_ENTITY :
+                        SubsysCommand :: http_response_map(result));
+}
+
 API_DOC(PUT, runners, sidplay,
     TAG("Runners")
     SUMMARY("Play a SID tune")
@@ -25,6 +34,7 @@ API_DOC(PUT, runners, sidplay,
     RESPONSE("200", "application/json", "ErrorResponse", "The tune is playing.", "")
     RESPONSE_ERROR("400", "Invalid Song Number Requested", "")
     RESPONSE_ERROR("404", "Cannot open file", "")
+    RESPONSE_ERROR("422", "Error detected in file format", "")
     RESPONSE_ERROR("422", "SID File Memory Rollover", "")
     RESPONSE_ERROR("422", "SID tune leaves no room for player", "")
 )
@@ -32,8 +42,7 @@ API_CALL(PUT, runners, sidplay, NULL, ARRAY( { { "file", P_REQUIRED }, { "songnr
 {
     SubsysResultCode_e result = FileTypeSID :: play_file(args["file"], NULL, args.get_int("songnr", 0));
     if (result != SSRET_OK) {
-        resp->error(SubsysCommand :: error_string(result));
-        resp->json_response(SubsysCommand :: http_response_map(result));
+        sid_error(resp, result);
         return;
     }
     resp->json_response(HTTP_OK);
@@ -53,6 +62,9 @@ API_DOC(POST, runners, sidplay,
     RESPONSE("200", "application/json", "ErrorResponse", "The tune is playing.", "")
     RESPONSE_ERROR("400", "Upload of file failed.", "")
     RESPONSE_ERROR("400", "Invalid Song Number Requested", "")
+    RESPONSE_ERROR("422", "Error detected in file format", "")
+    RESPONSE_ERROR("422", "SID File Memory Rollover", "")
+    RESPONSE_ERROR("422", "SID tune leaves no room for player", "")
 )
 API_CALL(POST, runners, sidplay, &attachment_writer, ARRAY( { { "songnr", P_OPTIONAL } }))
 {
@@ -66,8 +78,7 @@ API_CALL(POST, runners, sidplay, &attachment_writer, ARRAY( { { "songnr", P_OPTI
     }
     SubsysResultCode_e result = FileTypeSID :: play_file(fn1, fn2, args.get_int("songnr", 0));
     if (result != SSRET_OK) {
-        resp->error(SubsysCommand :: error_string(result));
-        resp->json_response(SubsysCommand :: http_response_map(result));
+        sid_error(resp, result);
         return;
     }
     resp->json_response(HTTP_OK);
