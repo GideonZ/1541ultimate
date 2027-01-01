@@ -8,7 +8,7 @@ songs whose init (sid_player_keys.asm) records the song it was called with and h
 and whose play counts its calls:
 
 - a number key selects that song: init is called again with it, and the info screen shows
-  it on the SONG line ("2/3");
+  it on the SONG line ("2 / 3");
 - + and - step through the songs, and wrap around at the first and the last;
 - a number beyond the last song does nothing;
 - space pauses the tune: play is no longer called, until space resumes it. On an Ultimate 64
@@ -123,7 +123,7 @@ class Player:
                       f"the {key!r} key to start song {song}")
         if self.song() != song:
             raise Failure(f"the {key!r} key started song {self.song()}, not {song}")
-        shown = f"{song}/{SONGS}"
+        shown = f"{song} / {SONGS}"
         self.wait_for(lambda: shown in self.song_line(), KEY_TIMEOUT_SECONDS,
                       f"the SONG line to show {shown}; it shows {self.song_line()!r}")
         detail(f"{key!r}: song {song}, {self.song_line()!r}")

@@ -179,7 +179,9 @@ def play(device: UltimateApi, tune: bytes, load: int, data: bytes,
 
 
 def check_load_address_in_header(device: UltimateApi) -> None:
-    load, last = 0x0800, 0xC7FF
+    # ends below $8000, which puts the screen at $8C00: a tune from $0800 that ends higher has
+    # its screen at $FC00, in the RAM under the KERNAL ROM that readmem can't see
+    load, last = 0x0800, 0x7FFF
     data = body(load, last, 1)
     data[1] = 0xC0  # what the player would take as the high byte of the load address
     title = "LOAD ADDRESS IN THE HEADER"
