@@ -775,6 +775,18 @@ TEST(SidPlayer, gets_a_load_address_from_the_header_where_it_reads_it)
     EXPECT_EQ(hex(h + 0x7C, 4), std::string("1A 20 20 10"));
 }
 
+TEST(SidPlayer, refuses_a_file_without_c64_data)
+{
+    // the file ends at the data offset, or right after the load address in front of the data
+    setup();
+    Sid header_only(2), address_only(2);
+    header_only.data(0x1000, 0, false);
+    address_only.data(0x1000, 0);
+    EXPECT_EQ(play(header_only), SSRET_ERROR_IN_FILE_FORMAT);
+    EXPECT_EQ(play(address_only), SSRET_ERROR_IN_FILE_FORMAT);
+    EXPECT_FALSE(started(&sid_cart));
+}
+
 TEST(SidPlayer, gets_data_offset_7c_for_a_longer_header)
 {
     setup();

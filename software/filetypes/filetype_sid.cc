@@ -1432,7 +1432,11 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     sid_header[0x09] = uint8_t(start & 0xFF);
     writePlayerMetadata(sid_header, metadata);
 
-    length = (file_size - data_offset - bytesToSkip);
+    length = int(file_size) - int(data_offset) - bytesToSkip;
+    if (length <= 0) {
+        printf("No C64 data after the header.\n");
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
     load_length = length;
     end = start + length;
 
