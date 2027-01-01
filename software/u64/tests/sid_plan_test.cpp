@@ -653,8 +653,8 @@ uint8_t *const mask_baks[SID_UNITS] = { &C64_SID1_MASK_BAK, &C64_SID2_MASK_BAK, 
 
 // The machine as the SID player finds it: the SID chips in the sockets as their drivers report
 // them, "Allow Autoconfig uses UltiSid", every unit at $D400 as the user set it, no tune, the
-// SID channels of the mixer at 0 dB in the center, and another channel (4) and the drives
-// (6 and 7) at 0 dB.
+// SID channels of the mixer at 0 dB in the center, and another channel (4), the drives (6 and 7)
+// and the tape (8 and 9) at 0 dB in the center.
 void machine(uint8_t socket1, uint8_t socket2, bool ultiSids, bool autoConfig = true)
 {
     no_chips();
@@ -680,8 +680,8 @@ void machine(uint8_t socket1, uint8_t socket2, bool ultiSids, bool autoConfig = 
     u64_tune_state = SID_TUNE_STOPPED;
     mixer_settings.clear();
     mixer_settings.set(CFG_MIXER_MASTER_VOL, VOLUME_0DB);
-    for (int i = 0; i < 8; i++) {
-        if (i != 5) { // the SID channels, channel 4 and the drives (6 and 7)
+    for (int i = 0; i < 10; i++) {
+        if (i != 5) { // the SID channels, channel 4, the drives (6 and 7) and the tape (8 and 9)
             mixer_settings.set(CFG_MIXER0_VOL + i, VOLUME_0DB);
             mixer_settings.set(CFG_MIXER0_PAN + i, 5);
         }
@@ -1006,22 +1006,28 @@ TEST(SidPause, the_mixer_settings_do_not_open_a_paused_tune)
     EXPECT_EQ(other_channel(), OTHER);
 }
 
-// ==== the drives while the SID player starts and plays a tune (SidTuneState) ===============
+// ==== the drives and the tape while the SID player starts and plays a tune (SidTuneState) ==
 
 namespace {
 
 ConfigStore speaker_settings;
 
-// the left and right level of drive 1 or 2 (channel 6 or 7) in the mixer
-std::string drive(int d)
+// the left and right levels of Drive 1, Drive 2, Tape Read and Tape Write (channels 6 to 9)
+std::string devices(const uint8_t *regs)
 {
-    char b[16];
-    snprintf(b, sizeof(b), "%d/%d", mixer_regs[12 + 2 * d], mixer_regs[13 + 2 * d]);
-    return b;
+    std::string s;
+    for (int channel = 6; channel <= 9; channel++) {
+        char b[16];
+        snprintf(b, sizeof(b), "%s%d/%d", s.empty() ? "" : " ", regs[2 * channel], regs[2 * channel + 1]);
+        s += b;
+    }
+    return s;
 }
 
+std::string devices() { return devices(mixer_regs); }
+
 // the same in the speaker mixer, programmed from its settings: every channel at 0 dB
-std::string speaker_drive(int d)
+std::string speaker_devices()
 {
     speaker_settings.clear();
     speaker_settings.set(CFG_SPEAKER_EN, 1);
@@ -1032,13 +1038,12 @@ std::string speaker_drive(int d)
     ConfigItem item;
     item.store = &speaker_settings;
     U64Config::setSpeakerMixer(&item);
-    char b[16];
-    snprintf(b, sizeof(b), "%d/%d", speaker_regs[12 + 2 * d], speaker_regs[13 + 2 * d]);
-    return b;
+    return devices(speaker_regs);
 }
 
-const std::string DRIVE = pan(5);       // a drive at 0 dB in the center, as the settings say
-const std::string SPEAKER_DRIVE = "128/128";
+const std::string DEVICES_CLOSED = "0/0 0/0 0/0 0/0";
+const std::string DEVICES = pan(5) + " " + pan(5) + " " + pan(5) + " " + pan(5); // as the settings say
+const std::string SPEAKER_DEVICES = "128/128 128/128 128/128 128/128";
 
 // the reset task: the reset ends the tune, then the mixer is programmed from the settings
 void reset()
@@ -1049,12 +1054,13 @@ void reset()
 
 } // namespace
 
-TEST(SidDrives, starting_a_tune_closes_the_drives_and_keeps_the_other_channels)
+TEST(SidDrives, starting_a_tune_closes_the_drives_and_the_tape_and_keeps_the_other_channels)
 {
     machine(1, 0, false);
+    config().restoreMixer();
+    EXPECT_EQ(devices(), DEVICES);
     config().SidTuneState(SID_TUNE_STARTING);
-    EXPECT_EQ(drive(0), CLOSED);
-    EXPECT_EQ(drive(1), CLOSED);
+    EXPECT_EQ(devices(), DEVICES_CLOSED);
     EXPECT_EQ(levels(0), pan(5));
     EXPECT_EQ(other_channel(), OTHER);
 }
@@ -1067,8 +1073,7 @@ TEST(SidDrives, stay_closed_through_the_reset_that_starts_the_player_and_while_t
     int updates = config().units.mixerUpdates;
     config().SidTuneState(SID_TUNE_PLAYING);
     EXPECT_EQ(config().units.mixerUpdates, updates); // they are closed already
-    EXPECT_EQ(drive(0), CLOSED);
-    EXPECT_EQ(drive(1), CLOSED);
+    EXPECT_EQ(devices(), DEVICES_CLOSED);
 }
 
 TEST(SidDrives, open_at_the_reset_that_ends_the_tune)
@@ -1078,8 +1083,7 @@ TEST(SidDrives, open_at_the_reset_that_ends_the_tune)
     reset();
     config().SidTuneState(SID_TUNE_PLAYING);
     reset();
-    EXPECT_EQ(drive(0), DRIVE);
-    EXPECT_EQ(drive(1), DRIVE);
+    EXPECT_EQ(devices(), DEVICES);
 }
 
 TEST(SidDrives, open_when_the_tune_does_not_start)
@@ -1087,8 +1091,7 @@ TEST(SidDrives, open_when_the_tune_does_not_start)
     machine(1, 0, false);
     config().SidTuneState(SID_TUNE_STARTING);
     config().SidTuneState(SID_TUNE_STOPPED);
-    EXPECT_EQ(drive(0), DRIVE);
-    EXPECT_EQ(drive(1), DRIVE);
+    EXPECT_EQ(devices(), DEVICES);
 }
 
 TEST(SidDrives, the_mixer_settings_the_freezer_and_a_pause_keep_them_closed)
@@ -1096,25 +1099,24 @@ TEST(SidDrives, the_mixer_settings_the_freezer_and_a_pause_keep_them_closed)
     tune();
     config().SidTuneState(SID_TUNE_PLAYING);
     config().restoreMixer(); // a mixer setting changed in the menu
-    EXPECT_EQ(drive(0), CLOSED);
+    EXPECT_EQ(devices(), DEVICES_CLOSED);
     u64_mute_sids();
     u64_unmute_sids();
-    EXPECT_EQ(drive(0), CLOSED);
+    EXPECT_EQ(devices(), DEVICES_CLOSED);
     config().PauseTune(true);
     config().PauseTune(false);
-    EXPECT_EQ(drive(0), CLOSED);
+    EXPECT_EQ(devices(), DEVICES_CLOSED);
     EXPECT_EQ(levels(0), pan(5));
 }
 
 TEST(SidDrives, are_closed_in_the_speaker_mixer_as_well)
 {
     machine(1, 0, false);
-    EXPECT_EQ(speaker_drive(0), SPEAKER_DRIVE);
+    EXPECT_EQ(speaker_devices(), SPEAKER_DEVICES);
     config().SidTuneState(SID_TUNE_STARTING);
-    EXPECT_EQ(speaker_drive(0), CLOSED);
-    EXPECT_EQ(speaker_drive(1), CLOSED);
+    EXPECT_EQ(speaker_devices(), DEVICES_CLOSED);
     EXPECT_EQ((int)speaker_regs[8], 0x80); // channel 4 plays as the settings say
     config().SidTuneState(SID_TUNE_PLAYING);
     reset();
-    EXPECT_EQ(speaker_drive(0), SPEAKER_DRIVE);
+    EXPECT_EQ(speaker_devices(), SPEAKER_DEVICES);
 }

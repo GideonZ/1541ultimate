@@ -490,7 +490,7 @@ uint8_t SidPauseMode(bool fmOpl) __attribute__((weak));
 
 uint8_t SidPauseMode(bool fmOpl) { return 0; }
 
-// without a mixer, the drives are heard as they are
+// without a mixer, the drives and the tape are heard as they are
 void SidTuneState(int state) __attribute__((weak));
 
 void SidTuneState(int state) { }
@@ -1508,7 +1508,7 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     // warn while the menu is still shown, before the C64 is taken over
     checkSidConfig();
 
-    // before the reset that starts the player, which the drives react to
+    // before the reset that starts the player, which the drives and the tape react to
     SidTuneState(SID_TUNE_STARTING);
 
     // Now, start to access the C64..

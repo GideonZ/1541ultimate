@@ -7,9 +7,9 @@
 # the plan does (U64Config :: SidAutoConfig and SidAutoConfigCheck): the address registers, the
 # models of the smart chips and UltiSIDs, the range split and the mixer, and pausing the tune
 # (U64Config :: PauseTune) next to the mute of the freezer (u64_mute_sids, u64_unmute_sids)
-# through the mixer settings (U64Config :: setMixer), and the drive channels of both mixers that
-# stay closed while the SID player starts and plays a tune (U64Config :: SidTuneState, tuneReset
-# and setSpeakerMixer).
+# through the mixer settings (U64Config :: setMixer), and the drive and tape channels of both
+# mixers that stay closed while the SID player starts and plays a tune (U64Config :: SidTuneState,
+# tuneReset and setSpeakerMixer).
 # sid_device_test.cpp: what the SID chip drivers tell about a dual-SID chip and how they set the
 # model of its second SID (HasSecondSid, SetSecondSidType of sid_device_sidkick.cc and
 # sid_device_fpgasid.cc), and the version check of the SIDKick Pico firmware (isU64Build).
@@ -72,7 +72,7 @@ $(OUT)/sid_plan_code.inc: Makefile $(SRC) $(EXTRACT)
 	   $(call cut,^const char \*sid_split,$(SRC),^const char \*sid_split); \
 	   $(call cut,^U64Config \*u64_configurator,$(SRC),^U64Config \*u64_configurator); \
 	   $(call cut,^static bool u64_tune_paused,$(SRC),^static bool u64_tune_paused); \
-	   $(call cut,^static int u64_tune_state,$(SRC),^#define MIXER_DRIVE_CHANNEL); \
+	   $(call cut,^static int u64_tune_state,$(SRC),^#define MIXER_TAPE_WRITE_CHANNEL); \
 	   $(call extract,tune_closes_channel); \
 	   $(call cut,^static bool u64_sids_muted,$(SRC),^#define MIXER_SID_CHANNELS); \
 	   $(call extract,u64_mute_sids); \

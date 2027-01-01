@@ -35,8 +35,9 @@ uint8_t SidPauseMode(bool fmOpl);
 // The SID player tells where it is with a tune: starting it (SID_TUNE_STARTING, before the
 // reset that starts the player), playing it (SID_TUNE_PLAYING, after the handshake with the
 // player, so that the next reset ends it) or not (SID_TUNE_STOPPED, when it doesn't start). On
-// an Ultimate 64 the drive channels of the mixers are closed from the start until the reset
-// that ends the tune: the emulated drives react to the reset and are heard spinning into it.
+// an Ultimate 64 the drive and tape channels of the mixers are closed from the start until the
+// reset that ends the tune: the emulated drives and the tape react to the reset and are heard
+// into the tune.
 #define SID_TUNE_STOPPED  0
 #define SID_TUNE_STARTING 1
 #define SID_TUNE_PLAYING  2

@@ -82,15 +82,16 @@ U64Config *u64_configurator = NULL;
 static bool u64_tune_paused = false;
 
 // Where the SID player is with a tune (SidTuneState, SID_TUNE_xxx). From the start until the
-// reset that ends the tune, the drive channels of both mixers are closed: the emulated drives
-// react to the reset that starts the player and are heard spinning into the tune.
+// reset that ends the tune, the drive and tape channels of both mixers are closed: the emulated
+// drives and the tape react to the reset that starts the player and are heard into the tune.
 static int u64_tune_state = SID_TUNE_STOPPED;
 
-#define MIXER_DRIVE_CHANNEL 6 // Drive 1 and Drive 2 are the channels 6 and 7
+#define MIXER_DRIVE_CHANNEL 6 // Drive 1, Drive 2, Tape Read and Tape Write are the channels 6 to 9
+#define MIXER_TAPE_WRITE_CHANNEL 9
 
 static bool tune_closes_channel(int channel)
 {
-    return (u64_tune_state != SID_TUNE_STOPPED) && ((channel == MIXER_DRIVE_CHANNEL) || (channel == MIXER_DRIVE_CHANNEL + 1));
+    return (u64_tune_state != SID_TUNE_STOPPED) && (channel >= MIXER_DRIVE_CHANNEL) && (channel <= MIXER_TAPE_WRITE_CHANNEL);
 }
 
 static volatile uint32_t u64_usb_hid_status_generation = 0;
@@ -1405,7 +1406,7 @@ int U64Config :: setMixer(ConfigItem *it)
         }
         uint8_t vol = combine_mixer_gain(volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)], master);
         if (tune_closes_channel(i)) {
-            vol = 0; // the drives, while the SID player starts or plays a tune
+            vol = 0; // the drives and the tape, while the SID player starts or plays a tune
         }
         uint8_t pan = cfg->get_value(CFG_MIXER0_PAN + i);
         uint16_t panL = pan_ctrl[pan];
@@ -1472,7 +1473,7 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
             vol = 0; // the SID player pauses the tune
         }
         if (tune_closes_channel(i)) {
-            vol = 0; // the drives, while the SID player starts or plays a tune
+            vol = 0; // the drives and the tape, while the SID player starts or plays a tune
         }
         *(mixer++) = vol;
         *(mixer++) = vol;
@@ -2707,8 +2708,8 @@ void U64Config :: tuneReset(void)
     }
 }
 
-// SidTuneState in sid_config.h: the drive channels of both mixers are closed while the SID
-// player starts and plays a tune
+// SidTuneState in sid_config.h: the drive and tape channels of both mixers are closed while the
+// SID player starts and plays a tune
 void U64Config :: SidTuneState(int state)
 {
     bool closed = (u64_tune_state != SID_TUNE_STOPPED);
