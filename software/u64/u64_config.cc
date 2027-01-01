@@ -94,9 +94,18 @@ static int u64_tune_state = SID_TUNE_STOPPED;
 #define MIXER_DRIVE_CHANNEL 6 // Drive 1, Drive 2, Tape Read and Tape Write are the channels 6 to 9
 #define MIXER_TAPE_WRITE_CHANNEL 9
 
-static bool tune_closes_channel(int channel)
+static bool tune_closes_drive_or_tape_channel(int channel)
 {
     return (u64_tune_state != SID_TUNE_STOPPED) && (channel >= MIXER_DRIVE_CHANNEL) && (channel <= MIXER_TAPE_WRITE_CHANNEL);
+}
+
+// The SID channels of both mixers are closed while the SID player pauses the tune, and while a
+// tune starts until the handshake with the player: the reset that starts the player drops the
+// volume of the SIDs, which steps the DC offset of their output and clicks. The mixer comes
+// after the point where that offset is removed, so closing and opening it is silent.
+static bool tune_closes_sid_channels(void)
+{
+    return u64_tune_paused || (u64_tune_state == SID_TUNE_STARTING);
 }
 
 static volatile uint32_t u64_usb_hid_status_generation = 0;
@@ -1400,17 +1409,18 @@ int U64Config :: setMixer(ConfigItem *it)
     uint8_t master = volume_ctrl[cfg->get_value(CFG_MIXER_MASTER_VOL)];
 
     // the SID channels stay closed while the freezer holds the machine or the SID player
-    // pauses the tune, and follow the tune of the SID player while it plays
+    // starts or pauses a tune, and follow the tune of the SID player while it plays
     bool tune = u64_configurator && (u64_configurator->mixercfg.cfg == cfg) && u64_configurator->tuneMixer.active;
-    bool skipSids = u64_sids_muted || u64_tune_paused || tune;
+    bool closeSidChannels = tune_closes_sid_channels();
+    bool skipSidChannels = u64_sids_muted || closeSidChannels || tune;
 
     for(int i=0; i<10; i++) {
-        if (skipSids && (i < MIXER_SID_CHANNELS)) {
+        if (skipSidChannels && (i < MIXER_SID_CHANNELS)) {
             mixer += 2;
             continue;
         }
         uint8_t vol = combine_mixer_gain(volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)], master);
-        if (tune_closes_channel(i)) {
+        if (tune_closes_drive_or_tape_channel(i)) {
             vol = 0; // the drives and the tape, while the SID player starts or plays a tune
         }
         uint8_t pan = cfg->get_value(CFG_MIXER0_PAN + i);
@@ -1422,7 +1432,7 @@ int U64Config :: setMixer(ConfigItem *it)
         *(mixer++) = vol_left;
     }
     if (!u64_sids_muted) {
-        if (u64_tune_paused) {
+        if (closeSidChannels) {
             mixer = (volatile uint8_t *)U64_AUDIO_MIXER;
             for (int i = 0; i < 2 * MIXER_SID_CHANNELS; i++) {
                 mixer[i] = 0;
@@ -1474,10 +1484,10 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
             continue;
         }
         uint8_t vol = volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)];
-        if (u64_tune_paused && (i < MIXER_SID_CHANNELS)) {
-            vol = 0; // the SID player pauses the tune
+        if (tune_closes_sid_channels() && (i < MIXER_SID_CHANNELS)) {
+            vol = 0; // the SID player starts or pauses a tune
         }
-        if (tune_closes_channel(i)) {
+        if (tune_closes_drive_or_tape_channel(i)) {
             vol = 0; // the drives and the tape, while the SID player starts or plays a tune
         }
         *(mixer++) = vol;
@@ -2608,7 +2618,7 @@ void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_si
     tuneMixer.fmSockets = fmSockets;
     tuneMixer.active = true;
 
-    if (!u64_sids_muted && !u64_tune_paused) {
+    if (!u64_sids_muted && !tune_closes_sid_channels()) {
         applyTuneMixer(); // otherwise when the freezer opens the SID channels again
     }
 }
@@ -2727,12 +2737,12 @@ void U64Config :: tuneReset(void)
 }
 
 // SidTuneState in sid_config.h: the drive and tape channels of both mixers are closed while the
-// SID player starts and plays a tune
+// SID player starts and plays a tune, the SID channels while it starts one
+// (tune_closes_drive_or_tape_channel and tune_closes_sid_channels)
 void U64Config :: SidTuneState(int state)
 {
-    bool closed = (u64_tune_state != SID_TUNE_STOPPED);
-    u64_tune_state = state;
-    if (closed != (state != SID_TUNE_STOPPED)) {
+    if (state != u64_tune_state) {
+        u64_tune_state = state;
         restoreMixer();
     }
 }

@@ -73,7 +73,8 @@ $(OUT)/sid_plan_code.inc: Makefile $(SRC) $(EXTRACT)
 	   $(call cut,^U64Config \*u64_configurator,$(SRC),^U64Config \*u64_configurator); \
 	   $(call cut,^static bool u64_tune_paused,$(SRC),^static bool u64_tune_paused); \
 	   $(call cut,^static int u64_tune_state,$(SRC),^#define MIXER_TAPE_WRITE_CHANNEL); \
-	   $(call extract,tune_closes_channel); \
+	   $(call extract,tune_closes_drive_or_tape_channel); \
+	   $(call extract,tune_closes_sid_channels); \
 	   $(call cut,^static bool u64_sids_muted,$(SRC),^#define MIXER_SID_CHANNELS); \
 	   $(call extract,u64_mute_sids); \
 	   $(call extract,u64_unmute_sids); \

@@ -1061,7 +1061,6 @@ TEST(SidDrives, starting_a_tune_closes_the_drives_and_the_tape_and_keeps_the_oth
     EXPECT_EQ(devices(), DEVICES);
     config().SidTuneState(SID_TUNE_STARTING);
     EXPECT_EQ(devices(), DEVICES_CLOSED);
-    EXPECT_EQ(levels(0), pan(5));
     EXPECT_EQ(other_channel(), OTHER);
 }
 
@@ -1070,9 +1069,7 @@ TEST(SidDrives, stay_closed_through_the_reset_that_starts_the_player_and_while_t
     tune();
     config().SidTuneState(SID_TUNE_STARTING);
     reset();
-    int updates = config().units.mixerUpdates;
-    config().SidTuneState(SID_TUNE_PLAYING);
-    EXPECT_EQ(config().units.mixerUpdates, updates); // they are closed already
+    config().SidTuneState(SID_TUNE_PLAYING); // opens the SID channels
     EXPECT_EQ(devices(), DEVICES_CLOSED);
 }
 
@@ -1119,4 +1116,79 @@ TEST(SidDrives, are_closed_in_the_speaker_mixer_as_well)
     config().SidTuneState(SID_TUNE_PLAYING);
     reset();
     EXPECT_EQ(speaker_devices(), SPEAKER_DEVICES);
+}
+
+// ==== the SID channels while the SID player starts a tune ==================================
+
+TEST(SidStart, closes_the_sid_channels_until_the_handshake)
+{
+    // the reset that starts the player drops the volume of the SIDs, which clicks
+    machine(1, 0, false);
+    config().restoreMixer();
+    config().SidTuneState(SID_TUNE_STARTING);
+    for (int u = 0; u < SID_UNITS; u++) {
+        EXPECT_EQ(levels(u), CLOSED);
+    }
+    EXPECT_EQ(other_channel(), OTHER);
+    reset(); // the reset that starts the player
+    EXPECT_EQ(levels(0), CLOSED);
+    config().SidTuneState(SID_TUNE_PLAYING);
+    for (int u = 0; u < SID_UNITS; u++) {
+        EXPECT_EQ(levels(u), pan(5)); // as the settings say, until the configuration of the tune
+    }
+    play({ sid(0x40, 1) });
+    EXPECT_EQ(levels(0), pan(5));
+    EXPECT_EQ(levels(1), CLOSED); // the tune doesn't play on socket 2
+}
+
+TEST(SidStart, closes_the_sid_channels_of_the_tune_that_plays_before)
+{
+    tune();
+    EXPECT_EQ(levels(0), pan(5));
+    config().SidTuneState(SID_TUNE_STARTING);
+    EXPECT_EQ(levels(0), CLOSED);
+}
+
+TEST(SidStart, the_configuration_of_a_tune_does_not_open_them_before_the_handshake)
+{
+    machine(1, 0, false);
+    config().SidTuneState(SID_TUNE_STARTING);
+    play({ sid(0x40, 1) });
+    EXPECT_EQ(levels(0), CLOSED);
+    config().SidTuneState(SID_TUNE_PLAYING);
+    EXPECT_EQ(levels(0), pan(5));
+}
+
+TEST(SidStart, the_freezer_and_the_mixer_settings_keep_them_closed)
+{
+    machine(1, 0, false);
+    config().SidTuneState(SID_TUNE_STARTING);
+    u64_mute_sids();
+    u64_unmute_sids();
+    EXPECT_EQ(levels(0), CLOSED);
+    config().restoreMixer(); // a mixer setting changed in the menu
+    EXPECT_EQ(levels(0), CLOSED);
+}
+
+TEST(SidStart, open_the_sid_channels_when_the_tune_does_not_start)
+{
+    machine(1, 0, false);
+    config().SidTuneState(SID_TUNE_STARTING);
+    config().SidTuneState(SID_TUNE_STOPPED);
+    for (int u = 0; u < SID_UNITS; u++) {
+        EXPECT_EQ(levels(u), pan(5));
+    }
+}
+
+TEST(SidStart, closes_the_sid_channels_of_the_speaker_mixer_as_well)
+{
+    machine(1, 0, false);
+    config().SidTuneState(SID_TUNE_STARTING);
+    speaker_devices(); // programs the speaker mixer from its settings, every channel at 0 dB
+    EXPECT_EQ((int)speaker_regs[0], 0);
+    EXPECT_EQ((int)speaker_regs[7], 0);
+    EXPECT_EQ((int)speaker_regs[8], 0x80); // channel 4 plays as the settings say
+    config().SidTuneState(SID_TUNE_PLAYING);
+    speaker_devices();
+    EXPECT_EQ((int)speaker_regs[0], 0x80);
 }
