@@ -18,6 +18,7 @@ static Message c_status_not_found     = { 19, true, (uint8_t *)"404 ENTRY NOT FO
 static Message c_status_no_more       = { 16, true, (uint8_t *)"500 NO MORE DATA" };
 static Message c_status_not_available = { 23, true, (uint8_t *)"503 SERVICE UNAVAILABLE" };
 static Message c_status_no_valid_json = { 17, true, (uint8_t *)"400 NO VALID JSON"};
+static Message c_status_too_deep      = { 32, true, (uint8_t *)"400 BAD FORMAT: NESTING TOO DEEP" };
 
 HttpTarget::HttpTarget(int id)
 {
@@ -89,7 +90,7 @@ bool HttpBodySlot::read_encoded_key(const uint8_t *data, int length, int *pos, m
     return true;
 }
 
-JSON *HttpBodySlot::read_encoded_value(const uint8_t *data, int length, int *pos, char *error)
+JSON *HttpBodySlot::read_encoded_value(const uint8_t *data, int length, int *pos, int depth, char *error)
 {
     if (*pos >= length) {
         sprintf(error, "400 BAD FORMAT: VALUE EXPECTED");
@@ -97,6 +98,10 @@ JSON *HttpBodySlot::read_encoded_value(const uint8_t *data, int length, int *pos
     }
 
     uint8_t type = data[(*pos)++];
+    if ((type == HTTP_DATA_OBJECT || type == HTTP_DATA_ARRAY) && (depth >= JSON_MAX_DEPTH)) {
+        sprintf(error, "400 BAD FORMAT: NESTING TOO DEEP");
+        return NULL;
+    }
     switch(type) {
         case HTTP_DATA_INTEGER:
             {
@@ -149,7 +154,7 @@ JSON *HttpBodySlot::read_encoded_value(const uint8_t *data, int length, int *pos
                         delete obj;
                         return NULL;
                     }
-                    JSON *value = read_encoded_value(data, length, pos, error);
+                    JSON *value = read_encoded_value(data, length, pos, depth + 1, error);
                     if (!value) {
                         delete obj;
                         return NULL;
@@ -173,7 +178,7 @@ JSON *HttpBodySlot::read_encoded_value(const uint8_t *data, int length, int *pos
                 int entries = data[(*pos)++];
                 JSON_List *list = JSON::List();
                 for(int i=0; i<entries; i++) {
-                    JSON *value = read_encoded_value(data, length, pos, error);
+                    JSON *value = read_encoded_value(data, length, pos, depth + 1, error);
                     if (!value) {
                         delete list;
                         return NULL;
@@ -249,6 +254,7 @@ bool HttpBodySlot::add_encoded(const uint8_t *data, int length, char *error)
     }
 
     int pos = 0;
+    int depth = get_depth();
     if (current->type() == eObject) {
         JSON_Object *staging = new JSON_Object(true);
         while(pos < length) {
@@ -257,7 +263,7 @@ bool HttpBodySlot::add_encoded(const uint8_t *data, int length, char *error)
                 delete staging;
                 return false;
             }
-            JSON *value = read_encoded_value(data, length, &pos, error);
+            JSON *value = read_encoded_value(data, length, &pos, depth, error);
             if (!value) {
                 delete staging;
                 return false;
@@ -288,7 +294,7 @@ bool HttpBodySlot::add_encoded(const uint8_t *data, int length, char *error)
     if (current->type() == eList) {
         JSON_List *staging = JSON::List();
         while(pos < length) {
-            JSON *value = read_encoded_value(data, length, &pos, error);
+            JSON *value = read_encoded_value(data, length, &pos, depth, error);
             if (!value) {
                 delete staging;
                 return false;
@@ -669,6 +675,10 @@ void HttpTarget::cmd_body_add_primitive(Message *command, Message **reply, Messa
     HttpBodySlot *body = bodies[handle];
     if (body->get_format() == HTTP_TYPE_BINARY) {
         *status = &c_status_bad_format;
+        return;
+    }
+    if ((type == HTTP_CMD_BODY_ADD_OBJECT || type == HTTP_CMD_BODY_ADD_ARRAY) && (body->get_depth() >= JSON_MAX_DEPTH)) {
+        *status = &c_status_too_deep;
         return;
     }
 

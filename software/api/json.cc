@@ -209,10 +209,6 @@ static JSON *read_scalar(const char *p, const char *end, int flags)
     return new JSON_Integer(value);
 }
 
-// Lists and objects may be nested this deep. Task stacks are small, and deleting them
-// recurses.
-#define JSON_MAX_DEPTH 31
-
 // Parses the text into `root`. What is in there when it fails is for the caller to delete.
 // A text may be wrong in two ways. What makes no sense at all is an error right away. For
 // the rest, `valid` is cleared, and reading goes on without making objects: the error is
@@ -332,7 +328,7 @@ static int parse(char *p, char *end, char *frames, int max_values, JSON *&root, 
             continue;
         }
         valid = valid && ((frame == '"') || (frame == '[') || (!frame && !root));
-        if (bracket && (++depth > JSON_MAX_DEPTH) && strict) {
+        if (bracket && (++depth > JSON_MAX_DEPTH)) {
             valid = false;
         }
         if (valid) {
