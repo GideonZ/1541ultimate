@@ -290,3 +290,6 @@ screenData7     .byte $ff, $62, 40  ; time bar
                 .byte $00 ;end
 
 zpAddressesUsed .null ZERO_PAGE_ADDRESSES_MAIN, relocator.ZERO_PAGE_ADDRESSES_RELOC, memalloc.ZERO_PAGE_ADDRESSES_MEMALLOC
+
+; the BASIC ROM is copied to $A000-$BFFF of the cartridge by the firmware
+                .cerror * > $a000, "cartridge code must not exceed $A000"
