@@ -154,7 +154,7 @@ typedef struct {
     uint16_t require;
 } cart_def;
 
-#define CART_TYPE_16K 0x02
+#define CART_TYPE_8K  0x02
 #define CART_RAM      0x80
 #define CART_UCI_DFFC 0x01
 

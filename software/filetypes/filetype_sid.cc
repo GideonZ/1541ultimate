@@ -18,7 +18,6 @@ extern uint8_t _muscrt_bin_start[8192];
 extern uint8_t _muscrt_bin_end;
 extern uint8_t _musplayer_bin_start[8192];
 extern uint8_t _musplayer_bin_end;
-extern uint8_t _basic_bin_start[8192];
 
 // tester instance
 FactoryRegistrator<BrowsableDirEntry *, FileType *> tester_sid(FileType ::getFileTypeFactory(),
@@ -30,6 +29,9 @@ FactoryRegistrator<BrowsableDirEntry *, FileType *> tester_sid(FileType ::getFil
 #define SIDFILE_PLAY_LAST 0x5402
 #define SIDFILE_SHOW_INFO 0x5403
 
+// The players are 8K cartridges: the KERNAL needs the BASIC ROM at $A000 when it starts BASIC.
+const int CART_SIZE = 0x2000;
+const int SONG_LENGTHS_OFFSET = 0x1E00; // LOCATION_SSL of songlengths.asm
 const uint8_t DEFAULT_SONG_LENGTH_MUS = 3; // in minutes
 const uint8_t DEFAULT_SONG_LENGTH_SID = 5; // in minutes
 
@@ -81,8 +83,8 @@ const uint8_t ascii[59] = {
     0XC7, 0XE7, 0XD1, 0XF1, 0XDD, 0X9F, 0XFD, 0XFF, 0xDF // other chars
 };
 
-cart_def sid_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RAM };
-cart_def mus_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RAM };
+cart_def sid_cart;
+cart_def mus_cart;
 
 #define swap(p) (((p) >> 8) | ((p) << 8))
 
@@ -454,28 +456,26 @@ static void convertV5SongLength(const uint8_t *entry, uint8_t *ssl)
 static void initSidCart(void *object, void *param)
 {
     int size = (int)&_sidcrt_bin_end - (int)_sidcrt_bin_start;
-    uint8_t *sid_rom_area = new uint8_t[16384];
+    uint8_t *sid_rom_area = new uint8_t[CART_SIZE];
     sid_cart.name = "SID Player Cartridge";
     sid_cart.custom_addr = sid_rom_area;
-    sid_cart.length = 0x4000;
-    sid_cart.type = CART_TYPE_16K;
+    sid_cart.length = CART_SIZE;
+    sid_cart.type = CART_TYPE_8K;
     sid_cart.require = CART_UCI_DFFC;
 
     memcpy(sid_rom_area, _sidcrt_bin_start, size);
     printf("%d bytes copied into sid_cart.\n", size);
-    memcpy(sid_rom_area + 0x2000, _basic_bin_start, 8192);
 
     int mus_crt_size = (int)&_muscrt_bin_end - (int)_muscrt_bin_start;
-    uint8_t *mus_rom_area = new uint8_t[16384];
+    uint8_t *mus_rom_area = new uint8_t[CART_SIZE];
     mus_cart.name = "MUS Player Cartridge";
     mus_cart.custom_addr = mus_rom_area;
-    mus_cart.length = 0x4000;
-    mus_cart.type = CART_TYPE_16K;
+    mus_cart.length = CART_SIZE;
+    mus_cart.type = CART_TYPE_8K;
     mus_cart.require = CART_UCI_DFFC;
 
     memcpy(mus_rom_area, _muscrt_bin_start, mus_crt_size);
     printf("%d bytes copied into mus_cart.\n", mus_crt_size);
-    memcpy(mus_rom_area + 0x2000, _basic_bin_start, 8192);
 }
 InitFunction sidCart_initializer("SID Cart", initSidCart, NULL, NULL);
 
@@ -1182,15 +1182,15 @@ void FileTypeSID ::readSongLengths(void)
     }
     // just clear the first few bytes for the player to know there
     // are no song lengths loaded
-    memset(sid_rom + 0x3000, 0, 512);
+    memset(sid_rom + SONG_LENGTHS_OFFSET, 0, 512);
 
     uint32_t songLengthsArrayLength = 0;
     if (has_embedded_song_lengths) {
         // song lengths embedded in the SID file take precedence over an external SSL file
-        memcpy(sid_rom + 0x3000, embedded_song_lengths, number_of_songs * 2);
+        memcpy(sid_rom + SONG_LENGTHS_OFFSET, embedded_song_lengths, number_of_songs * 2);
         printf("Embedded song lengths used for %d songs.\n", number_of_songs);
     } else if (fm->fopen(path_string.c_str(), ssl_filename.c_str(), FA_READ, &sslFile) == FR_OK) {
-        sslFile->read(sid_rom + 0x3000, 512, &songLengthsArrayLength);
+        sslFile->read(sid_rom + SONG_LENGTHS_OFFSET, 512, &songLengthsArrayLength);
         printf("Song length array loaded. %d bytes\n", songLengthsArrayLength);
         fm->fclose(sslFile);
     } else {
@@ -1204,8 +1204,8 @@ void FileTypeSID ::readSongLengths(void)
                 ((sid_header[0x7A] & 0x0F) < 0x0A)) {
 
                 int song_index = (default_song - 1) * 2;
-                sid_rom[0x3000 + song_index] = sid_header[0x7B];
-                sid_rom[0x3001 + song_index] = sid_header[0x7A];
+                sid_rom[SONG_LENGTHS_OFFSET + song_index] = sid_header[0x7B];
+                sid_rom[SONG_LENGTHS_OFFSET + 1 + song_index] = sid_header[0x7A];
             }
 
             // clean-up SID header
@@ -1216,19 +1216,19 @@ void FileTypeSID ::readSongLengths(void)
 
     // if not all song lengths are set or if value is invalid, set the default value
     for (int i = 0; i < number_of_songs * 2; i = i + 2) {
-        uint8_t minutes = sid_rom[0x3000 + i];
-        uint8_t seconds = sid_rom[0x3001 + i];
+        uint8_t minutes = sid_rom[SONG_LENGTHS_OFFSET + i];
+        uint8_t seconds = sid_rom[SONG_LENGTHS_OFFSET + 1 + i];
 
         // check if values are real BCD values
         if ((minutes > 0x99) || ((minutes & 0x0F) > 0x09) || (seconds > 0x59) || ((seconds & 0x0F) > 0x09)) {
-            sid_rom[0x3000 + i] = 0;
-            sid_rom[0x3001 + i] = 0;
+            sid_rom[SONG_LENGTHS_OFFSET + i] = 0;
+            sid_rom[SONG_LENGTHS_OFFSET + 1 + i] = 0;
             minutes = 0;
             seconds = 0;
         }
 
         if ((minutes == 0) && (seconds == 0)) {
-            sid_rom[0x3000 + i] = mus_file ? DEFAULT_SONG_LENGTH_MUS : DEFAULT_SONG_LENGTH_SID;
+            sid_rom[SONG_LENGTHS_OFFSET + i] = mus_file ? DEFAULT_SONG_LENGTH_MUS : DEFAULT_SONG_LENGTH_SID;
         }
     }
 }

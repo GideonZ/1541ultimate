@@ -6,7 +6,6 @@
 
 #include <string.h>
 
-extern uint8_t _basic_bin_start[8192];
 extern uint8_t _default_kernal_65_start[8192];
 extern uint8_t _default_chars_bin_start[4096];
 
@@ -54,6 +53,17 @@ void U64MemoryBackend :: load_monitor_char_rom_cache(C64 *machine)
     }
 }
 
+static void load_monitor_basic_rom_cache(C64 *machine)
+{
+    if (machine) {
+        FileManager :: getFileManager()->load_file(ROMS_DIRECTORY,
+                                                   machine->get_cfg_string(CFG_C64_BASIFILE),
+                                                   monitor_basic_rom,
+                                                   sizeof(monitor_basic_rom),
+                                                   NULL);
+    }
+}
+
 static void load_monitor_kernal_rom_cache(C64 *machine)
 {
     FRESULT fres = FR_NOT_READY;
@@ -75,7 +85,7 @@ void U64MemoryBackend :: load_monitor_rom_cache(C64 *machine)
     snapshot_u64_rom((volatile uint8_t *)U64_KERNAL_BASE, monitor_kernal_rom, sizeof(monitor_kernal_rom));
 
     if (rom_is_all_zero(monitor_basic_rom, sizeof(monitor_basic_rom))) {
-        memcpy(monitor_basic_rom, _basic_bin_start, sizeof(monitor_basic_rom));
+        load_monitor_basic_rom_cache(machine);
     }
     if (rom_is_all_zero(monitor_kernal_rom, sizeof(monitor_kernal_rom))) {
         load_monitor_kernal_rom_cache(machine);

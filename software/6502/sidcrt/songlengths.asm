@@ -12,15 +12,15 @@
 ;-----------------------------------------------------------------------
 
 ; CONSTANTS
-LOCATION_SSL = $b000
+LOCATION_SSL = $9e00                    ; the last 512 bytes of the 8K cartridge
 DEFAULT_SONG_LENGTH = $ac
 
                 .cerror (LOCATION_SSL & $ff) != 0, "LOCATION_SSL must be page aligned"
 
 ; loadSongLengths: Loads the song lengths to specified address.
-;                  The song lengths will be placed at $B000 of the cartridge ROM when
+;                  The song lengths will be placed at $9E00 of the cartridge ROM when
 ;                  an associated SSL file is found during the load of the SID/MUS file.
-;                  When there is an invalid value located at $B000 or the value
+;                  When there is an invalid value located at $9E00 or the value
 ;                  is interpreted as 00:00 seconds then the default time is set.
 ; input:
 ;   - XR: number of songs where value $00 means 1 song and value $ff means 256 songs.

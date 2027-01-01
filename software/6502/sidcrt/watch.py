@@ -43,7 +43,7 @@ CART = os.path.join(HERE, "target", "sidcrt.bin")
 DMA_PORT = 64                   # Ultimate DMA Service, software/network/socket_dma.cc
 SOCKET_CMD_AUTHENTICATE = 0xFF1F
 SOCKET_CMD_LOADSIDCRT = 0xFF71
-MAX_CART_SIZE = 0x2000          # the firmware copies at most $8000-$9FFF, BASIC follows at $A000
+MAX_CART_SIZE = 0x1E00          # $8000-$9DFF, the song lengths follow at $9E00
 
 WATCHED_EXTENSIONS = (".asm",)
 WATCHED_NAMES = ("Makefile",)
