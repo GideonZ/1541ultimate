@@ -842,7 +842,8 @@ void HttpTarget::cmd_body_query(Message *command, Message **reply, Message **sta
         return;
     }
     reset_responses();
-    response_data = new StreamRamFile(CMD_MAX_REPLY_LEN);
+    // A block for each part: get_more_data takes a short read as the end.
+    response_data = new StreamRamFile(HTTP_MAX_REPLY_BYTES);
     express(j);
     get_more_data(reply, status);
 }
