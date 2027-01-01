@@ -2114,6 +2114,163 @@ static void test_bodyless_responses(HttpTarget *target)
     }
 }
 
+// A command that ends before the bytes its format requires. The C64 writes the command into
+// a buffer that is not cleared, so what follows it there is left over from earlier commands.
+struct ShortCommand {
+    const char *name;
+    const char *bytes;        // the command at its shortest valid length
+    int length;               // that length
+    const char *status;       // status at that length
+};
+
+static const ShortCommand short_commands[] = {
+    { "identify",      "\x06\x01",                   2, status_ok },
+    { "free all",      "\x06\x10",                   2, status_ok },
+    { "header create", "\x06\x11\x01""host",         7, status_ok },
+    { "header free",   "\x06\x12\x00",               3, status_ok },
+    { "header add",    "\x06\x13\x00""b: c",         7, status_ok },
+    { "header query",  "\x06\x14\x00""a",            4, status_ok },
+    { "header list",   "\x06\x15\x00\x00",           4, status_ok },
+    { "body create",   "\x06\x21\x02",               3, status_ok },
+    { "body free",     "\x06\x22\x00",               3, status_ok },
+    { "add int",       "\x06\x23\x00\x01""k\x05",    6, status_ok },
+    { "add bool",      "\x06\x24\x00\x01""k\x01",    6, status_ok },
+    { "add string",    "\x06\x25\x00\x01""k\x02""vw", 8, status_ok },
+    { "add object",    "\x06\x26\x00\x01""k",        5, status_ok },
+    { "add array",     "\x06\x27\x00\x01""k",        5, status_ok },
+    { "body up",       "\x06\x28\x00",               3, status_ok },
+    { "body remove",   "\x06\x29\x00",               3, status_ok },
+    { "body query",    "\x06\x2A\x00",               3, status_ok },
+    { "body move",     "\x06\x2B\x00",               3, status_ok },
+    { "add binary",    "\x06\x2C\x01",               3, status_ok },
+    // Four bytes reach the decoder, but no value is that short.
+    { "body add",      "\x06\x2D\x02\x02\x01",       5, status_ok },
+    { "body clear",    "\x06\x2E\x00",               3, status_ok },
+    // Nothing listens on port 1, so an exchange that is accepted ends in 503.
+    { "exchange",      "\x06\x31\x00\xFF",           4, "503 SERVICE UNAVAILABLE" },
+    { "exchange raw",  "\x06\x32\x00\xFF",           4, "503 SERVICE UNAVAILABLE" },
+};
+
+static void send_bytes(HttpTarget *target, const char *bytes, int length, Message **reply, Message **status)
+{
+    static uint8_t buffer[CMD_MAX_COMMAND_LEN];
+    memcpy(buffer, bytes, length);
+    Message command = make_msg(buffer, length);
+    quiet_begin();
+    run_command(target, &command, reply, status);
+    quiet_end();
+}
+
+// Header 0; body 0 an object with the editing position one level down; body 1 binary;
+// body 2 an array.
+static void short_command_fixture(HttpTarget *target)
+{
+    static const struct { const char *bytes; int length; } setup[] = {
+        { "\x06\x11\x01""127.0.0.1:1", 14 },
+        { "\x06\x13\x00""a: b", 7 },
+        { "\x06\x21\x02", 3 },
+        { "\x06\x26\x00\x01""o", 5 },
+        { "\x06\x23\x00\x01""x\x01", 6 },
+        { "\x06\x21\x01", 3 },
+        { "\x06\x21\x03", 3 },
+    };
+    Message *reply;
+    Message *status;
+
+    for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
+        send_bytes(target, setup[i].bytes, setup[i].length, &reply, &status);
+    }
+}
+
+// Everything a command could have changed that the target can report: header 0, and body 0
+// after one more value is added at the editing position.
+static int short_command_state(HttpTarget *target, uint8_t *state)
+{
+    static const struct { const char *bytes; int length; } probes[] = {
+        { "\x06\x15\x00\x00", 4 },
+        { "\x06\x23\x00\x01""m\x07", 6 },
+        { "\x06\x2A\x00", 3 },
+    };
+    Message *reply;
+    Message *status;
+    int used = 0;
+
+    for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+        send_bytes(target, probes[i].bytes, probes[i].length, &reply, &status);
+        memcpy(state + used, status->message, status->length);
+        used += status->length;
+        memcpy(state + used, reply->message, reply->length);
+        used += reply->length;
+    }
+    return used;
+}
+
+// Runs one case in a child, so that a memory error fails that case only.
+// stale: the rest of the shortest valid command follows in the buffer, as left over bytes
+// would. Otherwise the buffer ends with the command, so that a read behind it is caught.
+static void run_short_command(HttpTarget *target, const ShortCommand& c, int length, bool stale,
+                              const char *expected_status, bool unchanged)
+{
+    checks++;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(10);
+        failures = 0;
+        uint8_t before[2 * CMD_MAX_REPLY_LEN];
+        uint8_t after[2 * CMD_MAX_REPLY_LEN];
+        short_command_fixture(target);
+        int before_len = unchanged ? short_command_state(target, before) : 0;
+        if (unchanged) {
+            // The probe added a value, so start again from the fixture.
+            Message *reply;
+            Message *status;
+            send_bytes(target, "\x06\x10", 2, &reply, &status);
+            short_command_fixture(target);
+        }
+
+        uint8_t *buffer = new uint8_t[stale ? c.length : length];
+        memcpy(buffer, c.bytes, stale ? c.length : length);
+        Message command = make_msg(buffer, length);
+        Message *reply;
+        Message *status;
+        quiet_begin();
+        run_command(target, &command, &reply, &status);
+        quiet_end();
+        expect_text(c.name, "status", status, expected_status);
+        if (unchanged) {
+            expect_empty(c.name, "reply", reply);
+            int after_len = short_command_state(target, after);
+            checks++;
+            if (!same_bytes(before, before_len, after, after_len)) {
+                failures++;
+                printf("FAIL %s changed the headers or a body\n", c.name);
+            }
+        }
+        fflush(stdout);
+        _exit(failures ? 1 : 0);
+    }
+    int result = 0;
+    if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL %s, length %d, %s buffer\n", c.name, length, stale ? "stale" : "exact");
+    }
+}
+
+static void test_short_commands(HttpTarget *target)
+{
+    for (unsigned i = 0; i < sizeof(short_commands) / sizeof(short_commands[0]); i++) {
+        const ShortCommand& c = short_commands[i];
+        // "body add" at four bytes is refused by its decoder, with a text of its own.
+        int refused_below = (c.bytes[1] == HTTP_CMD_BODY_ADD) ? c.length - 1 : c.length;
+        for (int length = 1; length < refused_below; length++) {
+            run_short_command(target, c, length, true, status_bad_cmd, true);
+            run_short_command(target, c, length, false, status_bad_cmd, true);
+        }
+        run_short_command(target, c, c.length, false, c.status, false);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2161,6 +2318,12 @@ int main(int argc, char **argv)
             printf("FAIL %d sockets were closed by the UCI Server task\n", uci_socket_closes);
         }
         printf("Worker: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--short-commands") == 0)) {
+        test_short_commands(target);
+        printf("Short commands: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 
