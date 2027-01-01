@@ -89,6 +89,14 @@ test-path-limits:
 	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
 	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/path-limits/$(PRJ) --path-limits
 
+# Bodies and replies nested deeper than the task stack allows.
+.PHONY: test-nesting-depth
+test-nesting-depth:
+	@$(MAKE) OUTPUT=output/nesting-depth RESULT=result/nesting-depth \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/nesting-depth/$(PRJ) --nesting-depth
+
 # Exercise real refused connections on loopback without an external service.
 .PHONY: test-connect-cleanup
 test-connect-cleanup:
