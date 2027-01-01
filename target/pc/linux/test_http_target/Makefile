@@ -97,6 +97,14 @@ test-nesting-depth:
 	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
 	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/nesting-depth/$(PRJ) --nesting-depth
 
+# BODY_QUERY replies that take more than one part.
+.PHONY: test-query-continuation
+test-query-continuation:
+	@$(MAKE) OUTPUT=output/query-continuation RESULT=result/query-continuation \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/query-continuation/$(PRJ) --query-continuation
+
 # Exercise real refused connections on loopback without an external service.
 .PHONY: test-connect-cleanup
 test-connect-cleanup:

@@ -2667,6 +2667,82 @@ static void test_nesting_reply(HttpTarget *target)
     }
 }
 
+// A list of strings whose BODY_QUERY reply is `total` bytes long. Writes that reply.
+static void long_list(HttpTarget *target, int total, uint8_t *expected)
+{
+    int used = 0;
+    int items = 0;
+
+    new_body(target, HTTP_TYPE_JSON_ARRAY);
+    expected[used++] = HTTP_DATA_ARRAY;
+    used++; // the number of items
+    while (used < total) {
+        int rest = total - used;
+        int length = (rest > 204) ? 200 : (rest > 202) ? 100 : rest - 2;
+        uint8_t command[5 + 200] = { 0x06, HTTP_CMD_BODY_ADD_STRING, 0x00, 0x00, (uint8_t)length };
+        expected[used++] = HTTP_DATA_STRING;
+        expected[used++] = (uint8_t)length;
+        for (int i = 0; i < length; i++) {
+            command[5 + i] = expected[used++] = 'a' + (items + i) % 26;
+        }
+        Message *reply;
+        Message *status;
+        send_bytes(target, (const char *)command, 5 + length, &reply, &status);
+        items++;
+    }
+    expected[1] = (uint8_t)items;
+}
+
+// A reply that does not fit in one part: every part but the last one is full, and together
+// they are the whole reply.
+static void test_query_continuation(HttpTarget *target)
+{
+    static const int totals[] = { 100, 894, 895, 896, 897, 1000, 1789, 1790, 1791, 2000, 5000 };
+    static uint8_t expected[8192];
+    static uint8_t received[8192];
+
+    for (unsigned i = 0; i < sizeof(totals) / sizeof(totals[0]); i++) {
+        long_list(target, totals[i], expected);
+
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        int used = 0;
+        bool full_parts = true;
+        bool statuses = true;
+        for (;;) {
+            statuses = statuses && same_bytes(status->message, status->length,
+                                              (const uint8_t *)status_ok, strlen(status_ok));
+            if (used + reply->length > (int)sizeof(received)) {
+                break;
+            }
+            memcpy(received + used, reply->message, reply->length);
+            used += reply->length;
+            if (reply->last_part) {
+                break;
+            }
+            full_parts = full_parts && (reply->length == HTTP_MAX_REPLY_BYTES);
+            quiet_begin();
+            target->get_more_data(&reply, &status);
+            quiet_end();
+        }
+        checks += 3;
+        if (!same_bytes(received, used, expected, totals[i])) {
+            failures++;
+            printf("FAIL query of %d bytes returned %d\n", totals[i], used);
+        }
+        if (!full_parts) {
+            failures++;
+            printf("FAIL query of %d bytes: a part before the last one was not full\n", totals[i]);
+        }
+        if (!statuses) {
+            failures++;
+            printf("FAIL query of %d bytes: status\n", totals[i]);
+        }
+        run_more_expect(target, "after the last part", (const uint8_t *)"", 0, status_no_more);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2735,6 +2811,12 @@ int main(int argc, char **argv)
         test_nesting_parser(target);
         test_nesting_reply(target);
         printf("Nesting depth: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--query-continuation") == 0)) {
+        test_query_continuation(target);
+        printf("Query continuation: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 
