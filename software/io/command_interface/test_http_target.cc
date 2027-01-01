@@ -2744,6 +2744,7 @@ static void test_query_continuation(HttpTarget *target)
 }
 
 // Answers one request with its body, so that a raw exchange returns what was sent.
+// The request has to say that the body is JSON.
 static void echo_request_body(LoopbackEndpoint& endpoint)
 {
     int client = endpoint.accept_connection();
@@ -2754,6 +2755,9 @@ static void echo_request_body(LoopbackEndpoint& endpoint)
         const char *body = strstr(request, "\r\n\r\n");
         const char *length = strstr(request, "Content-Length: ");
         if (body && (!length || (int)strlen(body + 4) >= atoi(length + 16))) {
+            if (!strstr(request, "\r\nContent-Type: application/json\r\n")) {
+                _exit(5);
+            }
             char response[1200];
             int size = snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s",
                                 (int)strlen(body + 4), body + 4);
@@ -2872,6 +2876,36 @@ static void test_scalar_root(HttpTarget *target)
     }
 }
 
+// Clearing the body of a reply leaves an empty object or list, as the reply was.
+static void test_reply_clear(HttpTarget *target)
+{
+    static const struct {
+        const char *text;
+        uint8_t empty[2];
+    } replies[] = {
+        { "{\"a\":1}", { HTTP_DATA_OBJECT, 0 } },
+        { "[1]",       { HTTP_DATA_ARRAY, 0 } },
+    };
+
+    for (unsigned i = 0; i < sizeof(replies) / sizeof(replies[0]); i++) {
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x10", 2, &reply, &status);
+
+        char text[16];
+        strcpy(text, replies[i].text);
+        uint8_t handle = 0xFF;
+        quiet_begin();
+        target->create_body_from_json(text, strlen(text), &handle);
+        quiet_end();
+
+        expect_command(target, "clear a reply body", "\x06\x2E\x00", 3, status_ok);
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        expect_bytes("query a cleared reply body", "reply", reply, replies[i].empty, 2);
+        expect_text("query a cleared reply body", "status", status, status_ok);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2951,6 +2985,7 @@ int main(int argc, char **argv)
 
     if ((argc > 1) && (strcmp(argv[1], "--scalar-root") == 0)) {
         test_scalar_root(target);
+        test_reply_clear(target);
         printf("Scalar root: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }

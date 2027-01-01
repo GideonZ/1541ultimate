@@ -105,8 +105,9 @@ test-query-continuation:
 	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
 	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/query-continuation/$(PRJ) --query-continuation
 
-# Replies whose JSON is a plain value. New memory is filled with the byte that stands for
-# a binary body, so that a format that is not set is seen.
+# The body made from a reply, above all from one whose JSON is a plain value. New memory
+# is filled with the byte that stands for a binary body, so that a format that is not set
+# is seen.
 .PHONY: test-scalar-root
 test-scalar-root:
 	@$(MAKE) OUTPUT=output/scalar-root RESULT=result/scalar-root \
