@@ -388,29 +388,22 @@ void C64::set_emulation_flags(void)
 {
     cart_def *def = &current_cart_def;
 
-    C64_REU_ENABLE = 0;
-    C64_SAMPLER_ENABLE = 0;
-    if (getFpgaCapabilities() & CAPAB_COMMAND_INTF) {
-        CMD_IF_SLOT_ENABLE = 0;
-    }
-
+    // Each of these is written once, with the value it is to have. After a program is started,
+    // C64_Subsys::restoreCart() comes here while that program runs, and it must not see the REU
+    // or the command interface go away for a moment.
     C64_REU_SIZE = cfg->get_value(CFG_C64_REU_SIZE);
-    if (cfg->get_value(CFG_C64_REU_EN) == 1) {
-        C64_REU_ENABLE = 1;
-    }
+    C64_REU_ENABLE = (cfg->get_value(CFG_C64_REU_EN) == 1) ? 1 : 0;
+
+    bool sampler = false;
     if (getFpgaCapabilities() & CAPAB_SAMPLER) {
-        printf("Sampler found in FPGA... IO map: ");
-        if (cfg->get_value(CFG_C64_MAP_SAMP)) {
-            printf("Enabled!\n");
-            C64_SAMPLER_ENABLE = 1;
-        } else {
-            printf("disabled.\n");
-        }
+        sampler = cfg->get_value(CFG_C64_MAP_SAMP) != 0;
+        printf("Sampler found in FPGA... IO map: %s\n", sampler ? "Enabled!" : "disabled.");
     }
+    C64_SAMPLER_ENABLE = sampler ? 1 : 0;
+
     if (getFpgaCapabilities() & CAPAB_COMMAND_INTF) {
-        int choice = cfg->get_value(CFG_CMD_ENABLE);
-        CMD_IF_SLOT_ENABLE = !!choice;
         CMD_IF_SLOT_BASE = 0x47; // $$DF1C
+        CMD_IF_SLOT_ENABLE = cfg->get_value(CFG_CMD_ENABLE) ? 1 : 0;
     }
 
 #if U64
@@ -1009,6 +1002,7 @@ void C64::dma_transfer_frozen(uint16_t offset, uint8_t *buffer, int length, int 
 // without that one; there the SID writes below stand on their own.
 extern void u64_mute_sids(void) __attribute__((weak));
 extern void u64_unmute_sids(void) __attribute__((weak));
+extern void u64_show_menu_palette(bool menu) __attribute__((weak));
 #endif
 
 // Silence the SIDs while the freezer owns the machine. Where an FPGA mixer is
@@ -1038,6 +1032,17 @@ static void freezer_unmute_sids(void)
     SID_VOLUME = 15;
     SID2_VOLUME = 15;
     SID3_VOLUME = 15;
+}
+
+// The freezer draws its menu with the VIC, so a palette that a program has set would color it
+// too. On the U64 the menu gets the user's own palette, and the program its own one back.
+static void freezer_menu_palette(bool menu)
+{
+#if U64
+    if (u64_show_menu_palette) {
+        u64_show_menu_palette(menu);
+    }
+#endif
 }
 
 /*
@@ -1181,6 +1186,7 @@ void C64::freeze_locked(void)
     stop(true);
     backup_io();
     init_io();
+    freezer_menu_palette(true);
 
     isFrozen = true;
     keyboardScanAllowed = true;
@@ -1330,6 +1336,7 @@ void C64::unfreeze_locked()
         // interrupts off, so the device stops answering and needs a
         // power cycle. Clear the flag and let the caller carry on.
         printf("C64::unfreeze: no backup held, nothing to restore\n");
+        freezer_menu_palette(false);
         isFrozen = false;
         return;
     }
@@ -1344,6 +1351,7 @@ void C64::unfreeze_locked()
     // just resume and resync the flag.
     if (backupIsValid)
         restore_io();
+    freezer_menu_palette(false);
     // resume C64
     resume();
 
@@ -1428,6 +1436,7 @@ void C64 :: start_cartridge(void *vdef)
 #if U64
     freezer_unmute_sids(); // restore the mixer if crt is started from menu
 #endif
+    freezer_menu_palette(false);
     C64_MODE = C64_MODE_UNRESET;
 
     isFrozen = false;

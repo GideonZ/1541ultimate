@@ -142,6 +142,10 @@ Beyond that:
   runs the same set of suites a merge is checked against. Run it red and
   green, and `python3 tools/e2e_report.py runs/` writes a report you can
   attach.
+- **Pick the profile of a new test on purpose.** The short profiles are for
+  the functions nobody can do without, and near-identical scenarios wait for
+  `deep`. Rules 12 and 13 in [tests/e2e/README.md](tests/e2e/README.md) say how
+  to decide.
 - **Test on both device types.** We expect a test on at least an Ultimate 64
   or C64 Ultimate and on an Ultimate-II cartridge, since they differ in many
   ways. If you could not test one of them, say so.

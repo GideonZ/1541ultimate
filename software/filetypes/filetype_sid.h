@@ -35,7 +35,7 @@ class FileTypeSID : public FileType
 	char metadata[3][0x61];                // name, author and released, complete and null-terminated
 
 	SubsysResultCode_e prepare(bool);
-	void getDataFileName(char *filename);
+	void getDataFileName(mstring &filename);
 	SubsysResultCode_e seekC64Data(File *f, uint32_t dataOffset, uint16_t *loadAddress, int *bytesToSkip);
 	SubsysResultCode_e readLoadRange(uint16_t *loadAddress, int *length);
 	void load(void);

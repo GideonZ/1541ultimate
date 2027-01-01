@@ -44,6 +44,7 @@ sys.path.insert(0, bootstrap.directory("e2e", "api"))
 # holds the shared UI backend.
 
 import ftp as ftp_lib
+import profiles
 import rest as rest_lib
 import targets
 from report import teardown_step, detail, suite_fail, suite_ok
@@ -1039,6 +1040,22 @@ def row_short_write(ctx: Context, name: str) -> None:
     drop_names(ctx, names)
 
 
+# The Menu and Telnet browsers share the code behind these operations, so below
+# the deep profile each of them runs from the Menu alone. The other Telnet rows
+# still rename, delete and create, and every row checks what Telnet shows after it.
+# "Enter a TAP index" is not here: its action pushes a key into the session's own
+# keyboard, which is Keyboard_VT100 over Telnet and Keyboard_C64 in the Menu.
+DEEP_ROWS = (
+    "rename under observer-queue pressure from Telnet",
+    "rename a directory from Telnet",
+    "delete a non-empty directory from Telnet",
+    "write from Telnet",
+    "copy over an existing file from Telnet",
+    "move an entry out of the watched directory from Telnet",
+    "paste into the watched directory from Telnet",
+)
+
+
 # --------------------------------------------------------------------------
 # Setup and teardown
 # --------------------------------------------------------------------------
@@ -1306,6 +1323,9 @@ def main() -> int:
             if not rows:
                 raise Failure(f"no row label matches {args.row}; use --list-rows to see them")
             print(f"running {len(rows)} selected row(s)")
+        else:
+            rows = [row for row in rows
+                    if row[0] not in DEEP_ROWS or not profiles.skip_below(profiles.DEEP, row[0])]
 
         problems = [problem for problem in
                     (run_row(ctx, label, action, fixtures) for label, action, fixtures in rows)

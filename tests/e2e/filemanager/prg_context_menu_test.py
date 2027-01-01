@@ -20,6 +20,8 @@ the loaders, FTP and the raw D64 directory for the file operations:
   DMA          the program is in RAM afterwards and RUN starts it
   Mount & Run  D64 on drive A, program executed
   Real Run     D64 on drive A, real 1541 LOAD (no FILE NOT FOUND), executed
+               Both, and Run Disk on the image, are also driven with a mount
+               that fails while another disk is in drive A: nothing may start
   View         a viewer opens over the browser and closes again
   Hex View     the hex dump shows the fixture's own bytes
   Copy to...   the copy lands in the picked directory, original untouched
@@ -46,7 +48,7 @@ sys.path.insert(0, bootstrap.directory("e2e", "api"))
 # holds the shared UI backend.
 
 from menu_screen_test import Failure, MenuScreenInfo, RestSession, check
-from api import ConfigsApi, DRIVE_ENABLE_ITEM, DRIVE_ENABLED, DRIVE_STORES
+from api import ConfigsApi, DrivesApi, DRIVE_ENABLE_ITEM, DRIVE_ENABLED, DRIVE_STORES
 import ftp as ftp_lib
 import pacing
 from report import (check_skip, detail, section, suite_fail, suite_ok,
@@ -101,6 +103,8 @@ REAL_RUN_TIMEOUT_SECONDS = 40.0
 BOOT_TIMEOUT_SECONDS = 15.0
 SCREEN_TIMEOUT_SECONDS = 6.0
 EDIT_FIELD_CLEAR_TAPS = 64
+# Long enough for a wrongly started program to have run, or to have typed its LOAD.
+MOUNT_FAILED_WATCH_SECONDS = 4.0
 
 HEX_VIEW_FIRST_LINE = "0000 01 08 0B 08"
 
@@ -159,6 +163,7 @@ SEEK_SECONDS = 5.0
 
 SECTORS_PER_TRACK = [21] * 17 + [19] * 7 + [18] * 6 + [17] * 5
 D64_SIZE = 174848
+D81_SIZE = 819200
 D64_DIR_TRACK = 18
 D64_FILE_TRACK = 17
 D64_FILE_SECTOR = 0
@@ -662,6 +667,10 @@ class Fixtures:
         self.token = token
         self.prg = f"{FIXTURE_PREFIX}{token}.prg"
         self.d64 = f"{FIXTURE_PREFIX}{token}.d64"
+        # Blank. It only has to occupy drive A when the mount of the D64 fails.
+        self.other_disk = f"{FIXTURE_PREFIX}{token}other.d81"
+        # Never read: its mount fails at the question about the drive type.
+        self.g64 = f"{FIXTURE_PREFIX}{token}g.g64"
         # The same program behind a P00 header, under a host name that says nothing
         # about what it holds.
         self.p00 = f"{FIXTURE_PREFIX}{token}w.p00"
@@ -685,6 +694,8 @@ class Fixtures:
             self.long_prg: PRG_BYTES,
             self.p00: P00_BYTES,
             self.d64: build_d64(DISK_NAME, CBM_FILE_NAME, PRG_BYTES),
+            self.other_disk: bytes(D81_SIZE),
+            self.g64: b"GCR-1541" + bytes(D64_SIZE),
         }
         with ftp_lib.session(host, password, timeout=30) as ftp:
             ftp_lib.make_dir(ftp, f"{TEMP_PATH}{self.target_dir}")
@@ -886,6 +897,60 @@ def run_action_real_run(machine: Machine, fixtures: Fixtures) -> None:
             return
         time.sleep(0.5)
     raise Failure(f"real 1541 load/run never completed:\n{machine.c64_screen()}")
+
+
+def open_disk_image(machine: Machine, fixtures: Fixtures) -> None:
+    machine.open_temp()
+    machine.select_entry(fixtures.d64)
+
+
+def open_g64_image(machine: Machine, fixtures: Fixtures) -> None:
+    machine.open_temp()
+    machine.select_entry(fixtures.g64)
+
+
+def run_action_failed_mount(machine: Machine, fixtures: Fixtures, open_entry, action: str) -> None:
+    """The mount fails while another disk is in drive A, so nothing may be started.
+
+    A D64 or G64 needs a 1541, and drive A is a 1581 with a disk in it here. The browser asks
+    before it changes the drive type, and Cancel is a mount that fails every time.
+    """
+    prepare(machine)
+    drives = DrivesApi(machine.session)
+    try:
+        drives.mount("a", f"{TEMP_PATH}{fixtures.other_disk}", type="d81")
+    except Failure as exc:
+        check_skip(f"drive A does not take a D81: {exc}")
+        return
+    try:
+        before = machine.drive_a()
+        open_entry(machine, fixtures)
+        # Again: straight after a reset with a cartridge in the port, the write at $C000 can be
+        # lost, and the signature of the action before this one would then count against this one.
+        machine.clear_signature()
+        assert_signature_absent(machine)
+        machine.invoke_context_action(action)
+        machine.wait_for_text("Change drive type")
+        try:
+            machine.press_popup_button("c")
+            machine.wait_for_text("Disk not mounted")
+        except Failure as exc:
+            time.sleep(MOUNT_FAILED_WATCH_SECONDS)
+            started = "the program ran" if machine.signature() == SIGNATURE else "no message"
+            raise Failure(f"{action} went on after the mount failed ({started}): {exc}") from exc
+        machine.press_popup_button("o")
+        machine.close_menu()
+        time.sleep(MOUNT_FAILED_WATCH_SECONDS)
+        assert_signature_absent(machine)
+        screen = machine.c64_screen()
+        if "LOAD" in screen:
+            raise Failure(f"{action} started a load after the mount failed:\n{screen}")
+        after = machine.drive_a()
+        if after != before:
+            raise Failure(f"the failed mount changed drive A from {before!r} to {after!r}")
+    finally:
+        drives.remove("a")
+        drives.set_mode("a", "1541")
 
 
 def assert_disk_mounted(machine: Machine, fixtures: Fixtures, action: str) -> None:
@@ -1447,6 +1512,17 @@ def main() -> int:
                         f"{label} on {location.label}",
                         lambda h=handler, loc=location: h(
                             machine, fixtures, loc, rest_host, args.password))
+
+        section("a mount that fails, with another disk in drive A")
+        with check("seed a new D64, as Delete has emptied the last one"):
+            fixtures.new_disk(rest_host, args.password)
+        for action, kind, open_entry in (("Mount & Run", "D64", open_disk_prg),
+                                         ("Real Run", "D64", open_disk_prg),
+                                         ("Run Disk", "D64", open_disk_image),
+                                         ("Run Disk", "G64", open_g64_image)):
+            run_case(f"{action} ({kind}) reports the failed mount and starts nothing",
+                     lambda a=action, o=open_entry: run_action_failed_mount(
+                         machine, fixtures, o, a))
 
         # Last on purpose: firmware that mishandles a name longer than the
         # boot-cart display field leaks the machine subsystem lock, which would

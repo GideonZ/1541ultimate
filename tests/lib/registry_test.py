@@ -44,6 +44,7 @@ sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents
                             if (p / "tests" / "lib").is_dir()) / "tests" / "lib"))
 import bootstrap  # noqa: E402,F401
 import cli  # noqa: E402
+import profiles  # noqa: E402
 from report import Failure, check, detail, suite_fail, suite_ok  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -411,8 +412,24 @@ def main():
     except Failure:
         failed += 1
 
+    try:
+        with check("the smoke profile holds the core functions, and only device checks"):
+            suites = {suite.name: suite for suite in runner.SUITES}
+            smoke = {name for name, suite in suites.items()
+                     if suite.profile == profiles.SMOKE and not suite.manual}
+            wrong = [f"no smoke suite covers '{function}': {name} is not in that profile"
+                     for function, name in profiles.CORE_FUNCTIONS.items() if name not in smoke]
+            # lint stays: a syntax fault would otherwise read as a device failure.
+            wrong += [f"{name} needs no device, so it belongs in quick"
+                      for name in sorted(smoke - {"lint"}) if "@HOST@" not in suites[name].args]
+            if wrong:
+                report_all([*wrong, "See rule 12 in tests/e2e/README.md."])
+            detail(f"{len(profiles.CORE_FUNCTIONS)} core functions, {len(smoke)} suites")
+    except Failure:
+        failed += 1
+
     if failed:
-        suite_fail(NAME, f"{failed} of 6 checks failed")
+        suite_fail(NAME, f"{failed} of 7 checks failed")
         return 1
     suite_ok(NAME, f"{len(registered)} suites")
     return 0

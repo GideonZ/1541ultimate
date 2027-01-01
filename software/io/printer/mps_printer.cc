@@ -728,75 +728,9 @@ MpsPrinter::Init(void)
 void
 MpsPrinter::calcPageNum(void)
 {
-    char dirname[40];
-    char *last_slash = NULL;
-    char *basename = NULL;
-
-    /* CHANGE THIS, it's ugly but it's fast */
-
     DBGMSGV("calculate page_num. I think it's %d", page_num);
-    strcpy(dirname, outfile);
-    for (int i=0; dirname[i]; i++)
-        if (dirname[i] == '/') last_slash = &dirname[i];
-
-    if (last_slash)
-    {
-        *last_slash = '\0';
-        basename = last_slash + 1;
-    }
-    else
-    {
-        /* No '/', set dirname to current '.' dir (legal in ultimate ?) */
-        dirname[0] = '.';
-        dirname[1] = '\0';
-        basename = outfile;
-    }
-
-    path->cd(dirname);
-    IndexedList<FileInfo *> *infos = new IndexedList<FileInfo *>(8, NULL);
-    if (fm->get_directory(path, *infos, NULL) != FR_OK)
-    {
-        delete infos;
-    }
-    else
-    {
-        int baselength = strlen(basename);
-
-        for(int i=0;i<infos->get_elements();i++)
-        {
-            FileInfo *inf = (*infos)[i];
-            const char *suffix = inf->lfname + baselength;
-
-            if (!(inf->attrib & AM_DIR) && !strncmp(basename, inf->lfname, baselength))
-            {
-                /* Basename matches, then look if rest of filename is -XXX.png */
-                if (suffix[0] != '-') goto next_file;
-                if (suffix[1] < '0') goto next_file;
-                if (suffix[1] > '9') goto next_file;
-                if (suffix[2] < '0') goto next_file;
-                if (suffix[2] > '9') goto next_file;
-                if (suffix[3] < '0') goto next_file;
-                if (suffix[3] > '9') goto next_file;
-                if (suffix[4] != '.') goto next_file;
-                if (suffix[5] != 'p') goto next_file;
-                if (suffix[6] != 'n') goto next_file;
-                if (suffix[7] != 'g') goto next_file;
-                if (suffix[8] != '\0') goto next_file;
-
-                /* If we are here, it maches, get the number */
-                int number = (suffix[1] - '0') * 100 +
-                             (suffix[2] - '0') * 10 +
-                             (suffix[3] - '0');
-
-                if (number >= page_num) page_num = number+1;
-            }
-
-next_file:
-            delete inf; // FileInfo not needed anymore
-        }
-
-        delete infos;   // deletes the indexed list, FileInfos already deleted
-    }
+    int highest = highest_page_number(fm, path, outfile, "png");
+    if (highest >= page_num) page_num = highest + 1;
     DBGMSGV("calculate page_num. Finally it's %d", page_num);
 }
 

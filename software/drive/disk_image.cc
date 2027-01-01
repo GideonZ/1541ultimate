@@ -21,6 +21,7 @@ extern "C" {
 #include "blockdev_file.h"
 #include "endianness.h"
 #include "gcr_track_bounds.h"
+#include "gcr_sync_walk.h"
 
 #define HARDWARE_ENCODING 1
 
@@ -482,7 +483,8 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
     uint8_t *st = status;
 
     bool expect_data = false;
-    bool wrapped = false;
+    uint8_t *last_sync = gcr;
+    int searched = 0;
 
     current = gcr;
     begin = gcr;
@@ -498,12 +500,12 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
         if (!new_gcr) {
             break; // no sync found
         }
-        if (new_gcr < current) {
-            if (wrapped) {
-                break;
-            }
-            wrapped = true;
+        // Twice round the track, and every block has been seen behind its
+        // header. `current` is no measure of that, see gcr_sync_walk.h.
+        if (!gcr_sync_walk_goes_on(searched, int(last_sync - begin), int(new_gcr - begin), trackLen)) {
+            break;
         }
+        last_sync = new_gcr;
         pntr = current = new_gcr;
 
         uint8_t shift = 0;
@@ -540,17 +542,19 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
             }
             expect_data = true;
 
+            // A rejected header must not take the data block behind it, whether
+            // or not there is room to report why.
             if (t != trackNumber) {
+                expect_data = false;
                 if (st && (statlen > 0)) {
                     *(st++) = 0xE1;
                     statlen--;
-                    expect_data = false;
                 }
             } else if (s >= maxSector) {
+                expect_data = false;
                 if (st && (statlen > 0)) {
                     *(st++) = 0xE2;
                     statlen--;
-                    expect_data = false;
                 }
             }
             if (expect_data) {
@@ -576,17 +580,15 @@ int GcrImage::convert_gcr_track_to_bin(uint8_t *gcr, int trackNumber, int trackL
                 conv_5bytes_gcr2bin(&gcr_data, &header[4]);
                 *(dest++) = header[4];
 
+                uint8_t chk = 0;
+                for (int i = 0; i < 256; i++) {
+                    chk ^= *(binarySector++);
+                }
+                if (chk == header[5]) {
+                    current = pntr;
+                }
                 if (st && (statlen > 0)) {
-                    uint8_t chk = 0;
-                    for (int i = 0; i < 256; i++) {
-                        chk ^= *(binarySector++);
-                    }
-                    if (chk != header[5]) {
-                        *(st++) = 0xE3;
-                    } else {
-                        *(st++) = 0x00;
-                        current = pntr;
-                    }
+                    *(st++) = (chk == header[5]) ? 0x00 : 0xE3;
                     statlen--;
                 }
             }

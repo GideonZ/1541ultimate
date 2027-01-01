@@ -286,7 +286,7 @@ void ControlTarget :: parse_command(Message *command, Message **reply, Message *
             if (!decode_palette_set(command->message, command->length, rgb)) {
                 *status = &c_status_invalid_params;
             } else {
-                U64Config::set_palette_rgb(rgb);
+                U64Config::set_program_palette_rgb(rgb);
                 *status = &c_status_ok;
             }
             break;
