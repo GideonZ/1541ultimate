@@ -36,8 +36,8 @@ class FileTypeSID : public FileType
 
 	SubsysResultCode_e prepare(bool);
 	void getDataFileName(char *filename);
-	SubsysResultCode_e seekC64Data(File *f, int *bytesToSkip);
-	SubsysResultCode_e readLoadRange(int *length);
+	SubsysResultCode_e seekC64Data(File *f, uint32_t dataOffset, uint16_t *loadAddress, int *bytesToSkip);
+	SubsysResultCode_e readLoadRange(uint16_t *loadAddress, int *length);
 	void load(void);
 	int loadFile(File *file, int offset, int max_length);
 	SubsysResultCode_e readEmbeddedSongLengths(uint32_t table_offset);

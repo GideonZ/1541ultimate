@@ -998,13 +998,14 @@ void FileTypeSID ::showInfo()
         }
     }
 
+    uint16_t loadAddress = 0;
     int length;
-    bool loaded = (readLoadRange(&length) == SSRET_OK);
+    bool loaded = (readLoadRange(&loadAddress, &length) == SSRET_OK);
     stream.format("\n");
     if (loaded && length) {
-        stream.format("Load: $%04X-$%04X (%d bytes)\n", start, start + length - 1, length);
+        stream.format("Load: $%04X-$%04X (%d bytes)\n", loadAddress, loadAddress + length - 1, length);
     } else if (loaded) {
-        stream.format("Load: $%04X (no data)\n", start);
+        stream.format("Load: $%04X (no data)\n", loadAddress);
     }
 
     if (!mus_file) {
@@ -1013,7 +1014,7 @@ void FileTypeSID ::showInfo()
         if (rsid && (flags & 2)) {
             stream.format("Init: BASIC\n"); // the tune is started with RUN
         } else if (init || loaded) {
-            stream.format("Init: $%04X\n", init ? init : start); // 0 is the load address
+            stream.format("Init: $%04X\n", init ? init : loadAddress); // 0 is the load address
         }
         if (play) {
             stream.format("Play: $%04X\n", play);
@@ -1285,46 +1286,50 @@ void FileTypeSID ::getDataFileName(char *filename)
 }
 
 /*
- * Positions the file at the first byte of the C64 data, after the processed header (and data
- * offset 0 for a MUS file).
- * output: start - the load address: $1000 for MUS data, which follows its own load address,
- *                 otherwise the load address of the header, or when that is 0 the one in front
- *                 of the data, stored little-endian and not loaded
+ * Positions the file at the first byte of the C64 data, after the processed header.
+ * input:  dataOffset - where the data starts in the file: the data offset of the processed
+ *                      header, 0 for a MUS file
+ * output: loadAddress - $1000 for MUS data, which follows its own load address, otherwise
+ *                       the load address of the header, or when that is 0 the one in front of
+ *                       the data, stored little-endian and not loaded
  *         bytesToSkip - the number of bytes in front of the C64 data
  */
-SubsysResultCode_e FileTypeSID ::seekC64Data(File *f, int *bytesToSkip)
+SubsysResultCode_e FileTypeSID ::seekC64Data(File *f, uint32_t dataOffset, uint16_t *loadAddress, int *bytesToSkip)
 {
+    uint16_t address;
     *bytesToSkip = 0;
     if (sid_header[0x77] & 1) {
-        start = 0x1000; // sidplayer music data at $1000
+        address = 0x1000; // sidplayer music data at $1000
         *bytesToSkip = 2;
     } else {
-        start = uint16_t(sid_header[0x08]) << 8;
-        start |= sid_header[0x09];
+        address = uint16_t(sid_header[0x08]) << 8;
+        address |= sid_header[0x09];
     }
 
-    if (f->seek(data_offset + *bytesToSkip) != FR_OK) {
+    if (f->seek(dataOffset + *bytesToSkip) != FR_OK) {
         return SSRET_FILE_SEEK_FAILED;
     }
 
-    if (start == 0) {
+    if (address == 0) {
         uint32_t bytes_read;
-        if (f->read(&start, 2, &bytes_read) != FR_OK) {
+        if (f->read(&address, 2, &bytes_read) != FR_OK) {
             return SSRET_FILE_READ_FAILED;
         }
-        start = le2cpu(start);
+        address = le2cpu(address);
         *bytesToSkip = 2;
     }
+    *loadAddress = address;
     return SSRET_OK;
 }
 
 /*
  * Reads where the C64 data loads, as prepare loads it, for the processed header: without the
- * load address in front of the data and the v5 song length table at the end of the file.
- * output: start - the load address
+ * load address in front of the data and the v5 song length table at the end of the file. Leaves
+ * the members that prepare sets (start, data_offset) as they are.
+ * output: loadAddress - the load address
  *         length - the number of bytes to load
  */
-SubsysResultCode_e FileTypeSID ::readLoadRange(int *length)
+SubsysResultCode_e FileTypeSID ::readLoadRange(uint16_t *loadAddress, int *length)
 {
     char filename[80];
     getDataFileName(filename);
@@ -1333,15 +1338,13 @@ SubsysResultCode_e FileTypeSID ::readLoadRange(int *length)
     if (fm->fopen(path_string.c_str(), filename, FA_READ, &f) != FR_OK) {
         return SSRET_CANNOT_OPEN_FILE;
     }
-    if (mus_file && !sid_file) {
-        data_offset = 0;
-    }
+    uint32_t dataOffset = (mus_file && !sid_file) ? 0 : data_offset;
     int size = int(f->get_size()) - song_length_entries * V5_SONG_LENGTH_ENTRY_SIZE;
     int bytesToSkip;
-    SubsysResultCode_e result = seekC64Data(f, &bytesToSkip);
+    SubsysResultCode_e result = seekC64Data(f, dataOffset, loadAddress, &bytesToSkip);
     fm->fclose(f);
 
-    *length = size - int(data_offset) - bytesToSkip;
+    *length = size - int(dataOffset) - bytesToSkip;
     if (*length < 0) {
         *length = 0;
     }
@@ -1414,7 +1417,7 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         }
     }
 
-    SubsysResultCode_e seek_result = seekC64Data(file, &bytesToSkip);
+    SubsysResultCode_e seek_result = seekC64Data(file, data_offset, &start, &bytesToSkip);
     if (seek_result != SSRET_OK) {
         return seek_result;
     }
