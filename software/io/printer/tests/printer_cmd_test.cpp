@@ -5,6 +5,7 @@
  * stay open.
  */
 #include "host_printer/stubs.h"
+#include <sstream>
 #include <pthread.h>
 #include <unistd.h>
 #include <atomic>
@@ -418,6 +419,144 @@ static void test_toggle_burst_full_list(void)
     CHECK(rec.file_closes == 1);
 }
 
+/* One transmission to the plotter. ctrl: the byte after LISTEN, or -1 when the program gave no secondary address */
+static void send(IecPrinter *p, int ctrl, const char *s)
+{
+    p->push_ctrl(SLAVE_CMD_ATN);
+    if (ctrl >= 0) p->push_ctrl(ctrl);
+    for (; *s; s++) p->push_data((uint8_t) *s);
+    p->push_ctrl(SLAVE_CMD_EOI);
+}
+
+static int greyed_out(void)
+{
+    int n = 0;
+    for (int id = 0x30; id <= 0x3B; id++) n += host_cfg->disabled[id];
+    return n;
+}
+
+/* The settings that the chosen device doesn't use are greyed out, at once in the menu, and keep their values:
+ * seven for the plotter, and the plotter's own one (0x3B) for the matrix printers */
+static void test_plotter_settings(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(3);
+    host_cfg->values[0x34] = 4;                 /* the plotter */
+    host_cfg->values[0x3B] = 1;
+    iec_if = IecInterface::get_iec_interface();
+    IecPrinter *p = new IecPrinter;
+    ConfigItem emulation = { host_cfg };
+    p->effectuate_settings();                   /* the emulation as it was loaded */
+    CHECK(greyed_out() == 7);
+    CHECK(!host_cfg->disabled[0x30] && !host_cfg->disabled[0x31] && !host_cfg->disabled[0x34] && !host_cfg->disabled[0x38]);
+    CHECK(!host_cfg->disabled[0x3B]);
+    for (int e = 0; e < 5; e++) {               /* chosen in the menu */
+        int before = host_cfg->need_effectuate;
+        host_cfg->values[0x34] = e;
+        CHECK(host_cfg->hook && host_cfg->hook(&emulation) == 1);
+        CHECK(greyed_out() == ((e < 4) ? 1 : 7));
+        CHECK(host_cfg->disabled[0x3B] == (e < 4));
+        CHECK(host_cfg->need_effectuate == before + 1);
+    }
+    CHECK(host_cfg->values[0x32] == 3 && host_cfg->values[0x3B] == 1);
+}
+
+/* The plotter: which transmissions draw, and what starts a new file */
+static void test_plotter(void)
+{
+    rec.reset();
+    host_cfg = new ConfigStore;
+    configure_printer(0);                       /* RAW, which is for the printers only */
+    host_cfg->values[0x34] = 4;
+    host_cfg->values[0x30] = 6;
+    iec_if = IecInterface::get_iec_interface();
+    host_start_tasks = true;
+    IecPrinter *p = new IecPrinter;
+    UserInterface ui;
+
+    /* neither an OPEN with a name nor a CLOSE is text, and the channels above 7 don't exist */
+    send(p, 0xF0, "HELLO");
+    send(p, 0xE0, "HELLO");
+    send(p, 0x68, "HELLO");
+    /* a channel after LISTEN is that channel, not text: this only moves the pen */
+    send(p, 0x61, "M,100,0\r");
+    usleep(100000);
+    CHECK(rec.files_created == 0);
+
+    /* OPEN 4,6: the KERNAL sends no secondary address, and that is text */
+    send(p, -1, "HELLO\r");
+    CHECK(wait_until([] { return rec.files_created == 1; }, 2000));
+
+    /* other settings leave the drawing alone, before and after its file was completed */
+    host_cfg->values[0x30] = 7; p->effectuate_settings();
+    host_cfg->values[0x33] = 2; p->effectuate_settings();
+    host_cfg->values[0x32] = 2; p->effectuate_settings();     /* the output type of the printers */
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until(file_closed, 3000));
+    host_cfg->values[0x30] = 6; p->effectuate_settings();
+    send(p, 0x61, "D,300,0\r");
+    usleep(100000);
+    CHECK(rec.files_created == 1);
+
+    /* a new name, the other mode and Flush/Eject start a new file */
+    host_cfg->strings[0x31] = "/other"; p->effectuate_settings();
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 2; }, 2000));
+    host_cfg->values[0x3B] = 1; p->effectuate_settings();
+    send(p, 0x61, "D,300,0\r");
+    CHECK(wait_until([] { return rec.files_created == 3; }, 2000));
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 4; }, 2000));
+
+    /* the numbers go on, a file that is there is skipped, and they start at 001 again when all files are gone */
+    std::set<std::string> &files = FileManager::getFileManager()->host_files;
+    CHECK(!strcmp(rec.last_name, "/other-003.svg"));
+    files.insert("/other-004.svg");
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,100,0\r");
+    CHECK(wait_until([] { return rec.files_created == 5; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-005.svg"));
+    menu(p, &ui, MENU_FLUSH);
+    files.clear();
+    send(p, 0x61, "D,200,0\r");
+    CHECK(wait_until([] { return rec.files_created == 6; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-001.svg"));
+    menu(p, &ui, MENU_FLUSH);
+    send(p, 0x61, "D,100,0\r");
+    CHECK(wait_until([] { return rec.files_created == 7; }, 2000));
+    CHECK(!strcmp(rec.last_name, "/other-002.svg"));
+
+    /* always one more than the highest number in use, as calcPageNum does for the PNG files: gaps stay */
+    static const struct { const char *files; const char *next; } numbers[] = {
+        { "",                                                        "/usb/other-001.svg" },
+        { "/usb/other-001.svg /usb/other-002.svg /usb/other-003.svg", "/usb/other-004.svg" },
+        { "/usb/other-002.svg /usb/other-003.svg",                   "/usb/other-004.svg" },
+        { "/usb/other-005.svg /usb/other-006.svg",                   "/usb/other-007.svg" },
+        { "/usb/other-001.svg /usb/other-003.svg",                   "/usb/other-004.svg" },
+        /* what does not count: other names, types and folders */
+        { "/usb/other-007.png /usb/othe-008.svg /usb/another-009.svg /usb/other-1234.svg /usb/other-01.svg "
+          "/usb/other-0a1.svg /usb/other-010.svgx /usb/other010.svg /other-011.svg /usb/sub/other-012.svg", "/usb/other-001.svg" },
+        /* after 999, what is still free */
+        { "/usb/other-001.svg /usb/other-003.svg /usb/other-999.svg", "/usb/other-002.svg" },
+    };
+    host_cfg->strings[0x31] = "/usb/other"; p->effectuate_settings();
+    for (unsigned i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+        menu(p, &ui, MENU_FLUSH);
+        files.clear();
+        std::istringstream names(numbers[i].files);
+        for (std::string n; names >> n; )
+            files.insert(n);
+        FileManager::getFileManager()->host_dirs.insert("/usb/other-500.svg");
+        static int before;
+        before = rec.files_created;
+        send(p, 0x61, "D,200,0\r"); send(p, 0x61, "D,100,0\r");
+        CHECK(wait_until([] { return rec.files_created == before + 1; }, 2000));
+        CHECK(!strcmp(rec.last_name, numbers[i].next));
+    }
+}
+
 /* One test in a thread with a bounded time: a test that blocks fails a check, it does not hang. */
 struct Bounded {
     void (*fn)(void);
@@ -468,6 +607,8 @@ int main(void)
     RUN(test_toggle_burst_full_list);
     RUN(test_waiting_text_type_change);
     RUN(test_waiting_text_new_name);
+    RUN(test_plotter);
+    RUN(test_plotter_settings);
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

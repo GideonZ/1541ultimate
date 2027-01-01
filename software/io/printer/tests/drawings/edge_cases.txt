@@ -1,0 +1,294 @@
+# The edge cases of the 1520 plotter: one transmission on a line, the channel and then its bytes.
+# \r is a carriage return, \ and two hex digits any other byte. "pause" completes the file, as when
+# nothing comes for a while; what follows goes on in the same drawing.
+
+# all characters in every size
+3 0\r
+0  !"#$%&'()*+,-./0123456789:;<=>?\r
+0 @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\5c]^_\r
+0 `abcdefghijklmnopqrstuvwxyz{|}~\7f\r
+0 \a0\a1\a2\a3\a4\a5\a6\a7\a8\a9\aa\ab\ac\ad\ae\af\b0\b1\b2\b3\b4\b5\b6\b7\b8\b9\ba\bb\bc\bd\be\bf\r
+0 \c0\c1\c2\c3\c4\c5\c6\c7\c8\c9\ca\cb\cc\cd\ce\cf\d0\d1\d2\d3\d4\d5\d6\d7\d8\d9\da\db\dc\dd\de\df\r
+0 \e0\e1\e2\e3\e4\e5\e6\e7\e8\e9\ea\eb\ec\ed\ee\ef\f0\f1\f2\f3\f4\f5\f6\f7\f8\f9\fa\fb\fc\fd\fe\ff\r
+3 1\r
+0  !"#$%&'()*+,-./0123456789:;<=>?\r
+0 @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\5c]^_\r
+0 `abcdefghijklmnopqrstuvwxyz{|}~\7f\r
+0 \a0\a1\a2\a3\a4\a5\a6\a7\a8\a9\aa\ab\ac\ad\ae\af\b0\b1\b2\b3\b4\b5\b6\b7\b8\b9\ba\bb\bc\bd\be\bf\r
+0 \c0\c1\c2\c3\c4\c5\c6\c7\c8\c9\ca\cb\cc\cd\ce\cf\d0\d1\d2\d3\d4\d5\d6\d7\d8\d9\da\db\dc\dd\de\df\r
+0 \e0\e1\e2\e3\e4\e5\e6\e7\e8\e9\ea\eb\ec\ed\ee\ef\f0\f1\f2\f3\f4\f5\f6\f7\f8\f9\fa\fb\fc\fd\fe\ff\r
+3 2\r
+0  !"#$%&'()*+,-./\r
+0 0123456789:;<=>?\r
+0 @ABCDEFGHIJKLMNO\r
+0 PQRSTUVWXYZ[\5c]^_\r
+0 `abcdefghijklmno\r
+0 pqrstuvwxyz{|}~\7f\r
+0 \a0\a1\a2\a3\a4\a5\a6\a7\a8\a9\aa\ab\ac\ad\ae\af\r
+0 \b0\b1\b2\b3\b4\b5\b6\b7\b8\b9\ba\bb\bc\bd\be\bf\r
+0 \c0\c1\c2\c3\c4\c5\c6\c7\c8\c9\ca\cb\cc\cd\ce\cf\r
+0 \d0\d1\d2\d3\d4\d5\d6\d7\d8\d9\da\db\dc\dd\de\df\r
+0 \e0\e1\e2\e3\e4\e5\e6\e7\e8\e9\ea\eb\ec\ed\ee\ef\r
+0 \f0\f1\f2\f3\f4\f5\f6\f7\f8\f9\fa\fb\fc\fd\fe\ff\r
+3 3\r
+0  !"#$%&'\r
+0 ()*+,-./\r
+0 01234567\r
+0 89:;<=>?\r
+0 @ABCDEFG\r
+0 HIJKLMNO\r
+0 PQRSTUVW\r
+0 XYZ[\5c]^_\r
+0 `abcdefg\r
+0 hijklmno\r
+0 pqrstuvw\r
+0 xyz{|}~\7f\r
+0 \a0\a1\a2\a3\a4\a5\a6\a7\r
+0 \a8\a9\aa\ab\ac\ad\ae\af\r
+0 \b0\b1\b2\b3\b4\b5\b6\b7\r
+0 \b8\b9\ba\bb\bc\bd\be\bf\r
+0 \c0\c1\c2\c3\c4\c5\c6\c7\r
+0 \c8\c9\ca\cb\cc\cd\ce\cf\r
+0 \d0\d1\d2\d3\d4\d5\d6\d7\r
+0 \d8\d9\da\db\dc\dd\de\df\r
+0 \e0\e1\e2\e3\e4\e5\e6\e7\r
+0 \e8\e9\ea\eb\ec\ed\ee\ef\r
+0 \f0\f1\f2\f3\f4\f5\f6\f7\r
+0 \f8\f9\fa\fb\fc\fd\fe\ff\r
+
+# lower case, turned, and control codes in quotes
+3 1\r
+6 1\r
+0 \c3OMMODORE 1520 \c1\c2\c3\c4\c5\c6\c7\c8\c9\ca\cb\cc\cd\ce\cf\d0\d1\d2\d3\d4\d5\d6\d7\d8\d9\da\r
+6 0\r
+4 1\r
+0 TURNED 0123456789\r
+4 0\r
+0 "\01\02\05\11\12\1d\93" \05NOT IN QUOTES\r
+
+# a line of text that is longer than the paper, and a shifted return
+0 THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789\r
+0 ______\8dBACK\r
+
+# dots: a line to where the pen is, and the shortest lines in all directions
+0 \r
+1 M,0,0\r
+1 D,0,0\r
+1 M,20,0\r
+1 D,20,0\r
+1 M,40,0\r
+1 D,40,0\r
+1 M,60,0\r
+1 D,60,0\r
+1 M,80,0\r
+1 D,80,0\r
+1 M,100,0\r
+1 D,100,0\r
+1 M,120,0\r
+1 D,120,0\r
+1 M,140,0\r
+1 D,140,0\r
+1 M,200,0\r
+1 I\r
+1 J,1,0\r
+1 M,220,0\r
+1 I\r
+1 J,1,1\r
+1 M,240,0\r
+1 I\r
+1 J,0,1\r
+1 M,260,0\r
+1 I\r
+1 J,-1,1\r
+1 M,280,0\r
+1 I\r
+1 J,-1,0\r
+1 M,300,0\r
+1 I\r
+1 J,-1,-1\r
+1 M,320,0\r
+1 I\r
+1 J,0,-1\r
+1 M,340,0\r
+1 I\r
+1 J,1,-1\r
+
+# dashes of all lengths, also across a corner, and shorter than a dash
+0 \r
+5 0\r
+1 M,0,0\r
+1 D,200,0\r
+1 D,300,-50\r
+1 D,303,-50\r
+5 1\r
+1 M,0,-8\r
+1 D,200,-8\r
+1 D,300,-58\r
+1 D,303,-58\r
+5 2\r
+1 M,0,-16\r
+1 D,200,-16\r
+1 D,300,-66\r
+1 D,303,-66\r
+5 3\r
+1 M,0,-24\r
+1 D,200,-24\r
+1 D,300,-74\r
+1 D,303,-74\r
+5 4\r
+1 M,0,-32\r
+1 D,200,-32\r
+1 D,300,-82\r
+1 D,303,-82\r
+5 5\r
+1 M,0,-40\r
+1 D,200,-40\r
+1 D,300,-90\r
+1 D,303,-90\r
+5 6\r
+1 M,0,-48\r
+1 D,200,-48\r
+1 D,300,-98\r
+1 D,303,-98\r
+5 7\r
+1 M,0,-56\r
+1 D,200,-56\r
+1 D,300,-106\r
+1 D,303,-106\r
+5 8\r
+1 M,0,-64\r
+1 D,200,-64\r
+1 D,300,-114\r
+1 D,303,-114\r
+5 9\r
+1 M,0,-72\r
+1 D,200,-72\r
+1 D,300,-122\r
+1 D,303,-122\r
+5 10\r
+1 M,0,-80\r
+1 D,200,-80\r
+1 D,300,-130\r
+1 D,303,-130\r
+5 11\r
+1 M,0,-88\r
+1 D,200,-88\r
+1 D,300,-138\r
+1 D,303,-138\r
+5 12\r
+1 M,0,-96\r
+1 D,200,-96\r
+1 D,300,-146\r
+1 D,303,-146\r
+5 13\r
+1 M,0,-104\r
+1 D,200,-104\r
+1 D,300,-154\r
+1 D,303,-154\r
+5 14\r
+1 M,0,-112\r
+1 D,200,-112\r
+1 D,300,-162\r
+1 D,303,-162\r
+5 15\r
+1 M,0,-120\r
+1 D,200,-120\r
+1 D,300,-170\r
+1 D,303,-170\r
+5 0\r
+1 M,0,-190\r
+0 \r
+
+# lines over each edge of the paper and back, and along the edge; lines outside of it
+1 M,470,0\r
+1 D,600,-30\r
+1 D,440,-60\r
+1 M,10,0\r
+1 D,-80,-30\r
+1 D,40,-60\r
+1 M,479,-70\r
+1 D,479,-100\r
+1 M,0,-70\r
+1 D,0,-100\r
+1 M,500,-20\r
+1 D,560,-90\r
+1 D,-60,-110\r
+1 M,240,0\r
+1 D,240,-120\r
+1 M,0,-130\r
+0 \r
+
+# the furthest up and down that the pen goes from the origin, 998 steps
+1 M,400,980\r
+1 D,430,999\r
+1 D,460,980\r
+1 I\r
+1 J,-5,40\r
+1 J,-30,0\r
+1 M,100,-980\r
+1 D,200,-999\r
+1 D,300,-980\r
+1 I\r
+1 J,-20,-40\r
+1 J,-60,0\r
+1 M,0,-980\r
+0 \r
+
+# a change of the pen in the middle of a drawing, numbers above 3, and a pause after a move
+2 0\r
+1 D,50,0\r
+2 1\r
+1 D,100,-30\r
+2 2\r
+1 D,150,0\r
+2 3\r
+1 D,200,-30\r
+2 4\r
+1 D,250,0\r
+2 5\r
+1 D,300,-30\r
+2 6\r
+1 D,350,0\r
+2 7\r
+1 D,400,-30\r
+2 8\r
+1 D,450,0\r
+1 M,0,-50\r
+pause
+1 D,200,-50\r
+pause
+pause
+1 D,300,-60\r
+2 0\r
+1 M,0,-70\r
+0 \r
+
+# wrong and unusual commands
+1 X,1,1\r
+1 D\r
+1 D 40 -20 60 70\r
+1 D 80,-7.9\r
+1 D 1E2 -5\r
+1 D 1234 -20\r
+1 D-.5,-9
+1 D77
+1 d,300,-30\r
+1 D,,\r
+1 D 9 9\rM 300 0\r
+1 R,20,-20\r
+1 I\r
+1 J,30,-10\r
+1 R\r
+1 H\r
+2 \r
+3 X\r
+5 -1\r
+1 J,60,0\r
+5 0\r
+8 HELLO\r
+1 M,0,-40\r
+
+# a reset, and a last line
+2 1\r
+7 \r
+0 THE END\r

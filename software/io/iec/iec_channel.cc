@@ -1789,6 +1789,7 @@ int IecChannel::setup_buffer_access(void)
 
 int IecChannel::open_file(void)  // name should be in buffer
 {
+    drive->led_touch();
     // The name as the bus delivered it, kept for the failure log: setting up the stream
     // reads the first block of a file into the same buffer.
     static uint8_t raw_name[CBMDOS_COMMAND_BUFFER_SIZE];
@@ -3333,7 +3334,9 @@ t_channel_retval IecCommandChannel::push_command(uint8_t b)
             drive->set_error(0, 0, 0);
             state = e_idle; // a reply nobody read belongs to the command before this one
             status_kept = false;
+            drive->led_command(true);
             err = parser->execute_command(wr_buffer, wr_pointer);
+            drive->led_command(false);
             if (err) set_error(err);
             if (drive_failed()) {
                 log_line("command failed", wr_buffer, wr_pointer, NULL, NULL, 0);
