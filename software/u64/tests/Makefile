@@ -7,7 +7,9 @@
 # the plan does (U64Config :: SidAutoConfig and SidAutoConfigCheck): the address registers, the
 # models of the smart chips and UltiSIDs, the range split and the mixer, and pausing the tune
 # (U64Config :: PauseTune) next to the mute of the freezer (u64_mute_sids, u64_unmute_sids)
-# through the mixer settings (U64Config :: setMixer).
+# through the mixer settings (U64Config :: setMixer), and the drive channels of both mixers that
+# stay closed while the SID player starts and plays a tune (U64Config :: SidTuneState, tuneReset
+# and setSpeakerMixer).
 # sid_device_test.cpp: what the SID chip drivers tell about a dual-SID chip and how they set the
 # model of its second SID (HasSecondSid, SetSecondSidType of sid_device_sidkick.cc and
 # sid_device_fpgasid.cc), and the version check of the SIDKick Pico firmware (isU64Build).
@@ -70,14 +72,18 @@ $(OUT)/sid_plan_code.inc: Makefile $(SRC) $(EXTRACT)
 	   $(call cut,^const char \*sid_split,$(SRC),^const char \*sid_split); \
 	   $(call cut,^U64Config \*u64_configurator,$(SRC),^U64Config \*u64_configurator); \
 	   $(call cut,^static bool u64_tune_paused,$(SRC),^static bool u64_tune_paused); \
+	   $(call cut,^static int u64_tune_state,$(SRC),^#define MIXER_DRIVE_CHANNEL); \
+	   $(call extract,tune_closes_channel); \
 	   $(call cut,^static bool u64_sids_muted,$(SRC),^#define MIXER_SID_CHANNELS); \
 	   $(call extract,u64_mute_sids); \
 	   $(call extract,u64_unmute_sids); \
 	   $(call extract,U64Config~::~setMixer); \
+	   $(call extract,U64Config~::~setSpeakerMixer); \
 	   $(call extract,U64Config~::~get_sid_addresses); \
 	   $(call extract,U64Config~::~fix_splits); \
-	   $(call extract,U64Config~::~IsFmSocket); \
-	   $(call cut,^#define SID_BIT,$(SRC),^#define SID_SCORE_PANNING); \
+	   $(call extract,U64Config~::~IsFmSocket); } > $@.tmp
+	@# in two commands: make on Windows cuts a command line at 8191 characters
+	@{ $(call cut,^#define SID_BIT,$(SRC),^#define SID_SCORE_PANNING); \
 	   $(call extract,getUnitPanning); \
 	   $(call extract,getPanningScore); \
 	   $(call extract,getSidUnits); \
@@ -89,13 +95,15 @@ $(OUT)/sid_plan_code.inc: Makefile $(SRC) $(EXTRACT)
 	   $(call extract,U64Config~::~SetMixerAutoSid); \
 	   $(call extract,U64Config~::~applyTuneMixer); \
 	   $(call extract,U64Config~::~PauseTune); \
+	   $(call extract,U64Config~::~tuneReset); \
+	   $(call extract,U64Config~::~SidTuneState); \
 	   $(call extract,U64Config~::~unmapAllSids); \
 	   $(call extract,U64Config~::~SidAutoConfig); \
 	   $(call extract,U64Config~::~SidAutoConfigCheck); \
 	   $(call extract,U64Config~::~SidPauseMode); \
 	   $(call extract,socketChipName); \
 	   $(call extract,setChipName); \
-	   $(call extract,U64Config~::~SidChipNames); } > $@.tmp
+	   $(call extract,U64Config~::~SidChipNames); } >> $@.tmp
 	@mv $@.tmp $@
 
 $(OUT)/sid_plan_test: sid_plan_test.cpp sid_plan_env.h $(OUT)/sid_plan_types.inc $(OUT)/sid_tune_members.inc \

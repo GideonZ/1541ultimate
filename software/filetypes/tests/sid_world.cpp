@@ -170,6 +170,13 @@ bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bo
     return true;
 }
 
+// recorded among the commands, so that a test sees it next to the start of the player
+void SidTuneState(int state)
+{
+    static const char *names[] = { "tune stopped", "tune starting", "tune playing" };
+    world.commands.push_back(names[state]);
+}
+
 uint8_t SidPauseMode(bool fmOpl)
 {
     world.pause_mode_fm = fmOpl;

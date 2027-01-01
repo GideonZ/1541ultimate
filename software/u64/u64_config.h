@@ -216,6 +216,8 @@ public:
 
     bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
     uint8_t SidPauseMode(bool fmOpl);
+    void SidTuneState(int state);
+    void tuneReset(void);
     void PauseTune(bool pause);
     int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
     void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]);

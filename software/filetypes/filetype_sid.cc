@@ -490,6 +490,11 @@ uint8_t SidPauseMode(bool fmOpl) __attribute__((weak));
 
 uint8_t SidPauseMode(bool fmOpl) { return 0; }
 
+// without a mixer, the drives are heard as they are
+void SidTuneState(int state) __attribute__((weak));
+
+void SidTuneState(int state) { }
+
 int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids) __attribute__((weak));
 
 int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids)
@@ -1503,6 +1508,9 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     // warn while the menu is still shown, before the C64 is taken over
     checkSidConfig();
 
+    // before the reset that starts the player, which the drives react to
+    SidTuneState(SID_TUNE_STARTING);
+
     // Now, start to access the C64..
     SubsysCommand *c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_STOP_COMMAND, (int)0, "", "");
     c64_command->execute();
@@ -1554,12 +1562,15 @@ void FileTypeSID ::load(void)
             fm->fclose(file);
             file = NULL;
             machine->init_cartridge();
+            SidTuneState(SID_TUNE_STOPPED);
             return;
         }
         wait_ms(25);
         printf("/");
         machine->stop(false);
     }
+    // the reset that started the player has passed, the next one ends the tune
+    SidTuneState(SID_TUNE_PLAYING);
 
     // clear the entire memory
     memset((void *)(C64_MEMORY_BASE + 0x0340), 0x00, 0xFCC0);

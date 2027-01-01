@@ -198,7 +198,8 @@ struct SidWorld {
 
     std::vector<std::string> popups;
     std::string editor;        // what showInfo showed
-    std::vector<std::string> commands; // "stop", "start", "init cartridge"
+    std::vector<std::string> commands; // "stop", "start", "init cartridge", and SidTuneState:
+                                       // "tune starting", "tune playing", "tune stopped"
     std::vector<int> started_carts;    // the mode of each C64_START_CART: the cart_def, cut to an int
     int opens, closes;
 

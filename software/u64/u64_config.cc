@@ -80,6 +80,19 @@ U64Config *u64_configurator = NULL;
 // The SID player pauses the tune (CTRL_CMD_PAUSE_TUNE): the SID channels of the mixer are
 // closed, so the SIDs keep their registers. A reset ends the pause.
 static bool u64_tune_paused = false;
+
+// Where the SID player is with a tune (SidTuneState, SID_TUNE_xxx). From the start until the
+// reset that ends the tune, the drive channels of both mixers are closed: the emulated drives
+// react to the reset that starts the player and are heard spinning into the tune.
+static int u64_tune_state = SID_TUNE_STOPPED;
+
+#define MIXER_DRIVE_CHANNEL 6 // Drive 1 and Drive 2 are the channels 6 and 7
+
+static bool tune_closes_channel(int channel)
+{
+    return (u64_tune_state != SID_TUNE_STOPPED) && ((channel == MIXER_DRIVE_CHANNEL) || (channel == MIXER_DRIVE_CHANNEL + 1));
+}
+
 static volatile uint32_t u64_usb_hid_status_generation = 0;
 static volatile uint32_t u64_usb_hid_status_handled_generation = 0;
 
@@ -1057,8 +1070,7 @@ void U64Config :: run_reset_task()
         xSemaphoreTake(resetSemaphore, portMAX_DELAY);
 
         printf("U64 reset handler. Resetting Settings\n");
-        tuneMixer.active = false; // a reset ends the tune of the SID player
-        u64_tune_paused = false;
+        tuneReset();
         effectuate_registered_settings();
         sockets.effectuate_registered_settings();
         mixercfg.effectuate_registered_settings();
@@ -1392,6 +1404,9 @@ int U64Config :: setMixer(ConfigItem *it)
             continue;
         }
         uint8_t vol = combine_mixer_gain(volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)], master);
+        if (tune_closes_channel(i)) {
+            vol = 0; // the drives, while the SID player starts or plays a tune
+        }
         uint8_t pan = cfg->get_value(CFG_MIXER0_PAN + i);
         uint16_t panL = pan_ctrl[pan];
         uint16_t panR = pan_ctrl[10 - pan];
@@ -1455,6 +1470,9 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
         uint8_t vol = volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)];
         if (u64_tune_paused && (i < MIXER_SID_CHANNELS)) {
             vol = 0; // the SID player pauses the tune
+        }
+        if (tune_closes_channel(i)) {
+            vol = 0; // the drives, while the SID player starts or plays a tune
         }
         *(mixer++) = vol;
         *(mixer++) = vol;
@@ -2678,6 +2696,28 @@ void U64Config :: PauseTune(bool pause)
     }
 }
 
+// A reset ends the tune of the SID player, before the mixer is programmed from the settings
+// again. A tune that is starting goes on: that reset starts the player.
+void U64Config :: tuneReset(void)
+{
+    tuneMixer.active = false;
+    u64_tune_paused = false;
+    if (u64_tune_state == SID_TUNE_PLAYING) {
+        u64_tune_state = SID_TUNE_STOPPED;
+    }
+}
+
+// SidTuneState in sid_config.h: the drive channels of both mixers are closed while the SID
+// player starts and plays a tune
+void U64Config :: SidTuneState(int state)
+{
+    bool closed = (u64_tune_state != SID_TUNE_STOPPED);
+    u64_tune_state = state;
+    if (closed != (state != SID_TUNE_STOPPED)) {
+        restoreMixer();
+    }
+}
+
 // for the SID player, see SidPauseMode in sid_config.h. The SID TAP output carries the sound
 // of the socket chips without the mixer: with "Pause Mutes Via" on Sound Chips, the
 // player mutes the chips itself when a socket plays a SID of the tune, or when the tune uses
@@ -2954,6 +2994,11 @@ int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids
 uint8_t SidPauseMode(bool fmOpl)
 {
     return u64_configurator->SidPauseMode(fmOpl);
+}
+
+void SidTuneState(int state)
+{
+    u64_configurator->SidTuneState(state);
 }
 
 void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])

@@ -32,6 +32,16 @@ bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, b
 #define SID_PAUSE_FM    0x40
 uint8_t SidPauseMode(bool fmOpl);
 
+// The SID player tells where it is with a tune: starting it (SID_TUNE_STARTING, before the
+// reset that starts the player), playing it (SID_TUNE_PLAYING, after the handshake with the
+// player, so that the next reset ends it) or not (SID_TUNE_STOPPED, when it doesn't start). On
+// an Ultimate 64 the drive channels of the mixers are closed from the start until the reset
+// that ends the tune: the emulated drives react to the reset and are heard spinning into it.
+#define SID_TUNE_STOPPED  0
+#define SID_TUNE_STARTING 1
+#define SID_TUNE_PLAYING  2
+void SidTuneState(int state);
+
 // returns the number of requested SIDs that SidAutoConfig can map, without configuring anything.
 // withUltiSids returns the number it can map with forceUltiSids.
 int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);

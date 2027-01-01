@@ -1117,6 +1117,28 @@ TEST(SidPlayer, resets_the_cartridge_when_it_does_not_answer)
     EXPECT_EQ(play(file), SSRET_OK);
     EXPECT_TRUE(std::find(world.commands.begin(), world.commands.end(), "init cartridge") != world.commands.end());
     EXPECT_EQ(world.autoconfig_calls, 0);
+    EXPECT_EQ(world.commands.back(), std::string("tune stopped")); // the drives are heard again
+}
+
+std::string joined(const std::vector<std::string> &list)
+{
+    std::string s;
+    for (const std::string &item : list) {
+        s += (s.empty() ? "" : ", ") + item;
+    }
+    return s;
+}
+
+TEST(SidPlayer, tells_that_the_tune_starts_before_the_reset_and_plays_after_the_handshake)
+{
+    // so that an Ultimate 64 keeps the drives quiet from the reset that starts the player,
+    // which they react to, until the reset that ends the tune
+    setup();
+    Sid file(2);
+    file.data(0x1000, 16);
+    EXPECT_EQ(play(file), SSRET_OK);
+    EXPECT_EQ(joined(world.commands), std::string("tune starting, stop, start, tune playing"));
+    EXPECT_EQ(world.autoconfig_calls, 1); // after the handshake, with the tune playing
 }
 
 TEST(SidPlayer, plays_mus_data_in_a_sid_file_on_the_mus_player)

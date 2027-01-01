@@ -34,6 +34,9 @@ struct ConfigPart {
 // the FPGA mixer: left and right of UltiSID 1, UltiSID 2, socket 1, socket 2 (the SID channels)
 extern uint8_t mixer_regs[20]; // and after them the other channels, setMixer writes all 10
 #define U64_AUDIO_MIXER ((uintptr_t)mixer_regs)
+// the mixer of the speaker of the Ultimate 64 Elite II: one level per channel, set twice
+extern uint8_t speaker_regs[20];
+#define U64_SPEAKER_MIXER ((uintptr_t)speaker_regs)
 
 struct ConfigItem {
     ConfigStore *store;
@@ -83,8 +86,11 @@ public:
     void SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets);
     static void unmapAllSids(void);
     static int setMixer(ConfigItem *it);
+    static int setSpeakerMixer(ConfigItem *it);
     bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl);
     int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids);
+    void SidTuneState(int state);
+    void tuneReset(void);
     void PauseTune(bool pause);
     static void get_sid_addresses(ConfigStore *cfg, uint8_t *base, uint8_t *mask, uint8_t *split);
     static void fix_splits(uint8_t *base, uint8_t *mask, uint8_t *split);
