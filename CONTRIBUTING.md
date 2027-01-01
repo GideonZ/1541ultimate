@@ -125,6 +125,13 @@ your own device.
 
 Beyond that:
 
+- **Run relevant end-to-end tests.** CI does not run the hardware E2E suites,
+  so run the relevant suites for every pull request to check for regressions.
+  Test on at least a U64 or C64 Ultimate, and also on a U2+L or other affected
+  devices when the change touches them. Add the results to the pull request,
+  including the devices, firmware, suites, failures and any missing coverage.
+  If required hardware is unavailable, say so; the missing coverage remains
+  open for someone with that device to test.
 - **Work red/green.** Write the test first and run it against firmware
   without your change, where it should fail. Then run it with your change,
   where it should pass. For a new feature, the test shows the feature
@@ -200,6 +207,15 @@ time. A few things keep discussions friendly and useful:
   in the issue. The maintainer makes the final call on direction.
 
 ## After you open the pull request
+
+Please also review another open pull request that has not yet been reviewed,
+ideally one from another contributor, to help share the review load. Use a
+capable model such as Claude Opus 5.6 if available, and check its findings
+against the code before posting them. Leave actionable comments with evidence;
+if you find no issues, say that you consider the change merge ready and note
+what you reviewed and any testing you could not do. A review does not replace
+the maintainer's decision or required checks. If no suitable pull request is
+available, say so in your pull request.
 
 Pull requests are reviewed by hand. The maintainer squash-merges your commits
 into `master` and may adjust the change while merging it. If an issue or pull
