@@ -2271,6 +2271,150 @@ static void test_short_commands(HttpTarget *target)
     }
 }
 
+// BODY_REMOVE, BODY_QUERY and BODY_MOVE take a path, which the status of a failed look up
+// quotes. The status holds 255 characters; a command holds a path of up to 892 bytes.
+#define MAX_PATH_BYTES (CMD_MAX_COMMAND_LEN - 1 - 3)
+
+// Body 0: { "a" : 1, "l" : [ 10, 20, 30 ] }
+static void path_fixture(HttpTarget *target)
+{
+    static const struct { const char *bytes; int length; } setup[] = {
+        { "\x06\x21\x02", 3 },
+        { "\x06\x23\x00\x01""a\x01", 6 },
+        { "\x06\x27\x00\x01""l", 5 },
+        { "\x06\x23\x00\x00\x0A", 5 },
+        { "\x06\x23\x00\x00\x14", 5 },
+        { "\x06\x23\x00\x00\x1E", 5 },
+        { "\x06\x28\x00", 3 },
+    };
+    Message *reply;
+    Message *status;
+
+    for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
+        send_bytes(target, setup[i].bytes, setup[i].length, &reply, &status);
+    }
+}
+
+static int path_state(HttpTarget *target, uint8_t *state)
+{
+    Message *reply;
+    Message *status;
+
+    send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+    memcpy(state, reply->message, reply->length);
+    return reply->length;
+}
+
+// Runs one path command in a child, so that a memory error fails that case only. A path
+// that is refused must leave the body as it was.
+static void run_path_case(HttpTarget *target, const char *name, uint8_t cmd, const char *path,
+                          const char *expected_status)
+{
+    int path_length = strlen(path);
+    checks++;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(10);
+        failures = 0;
+        uint8_t before[CMD_MAX_REPLY_LEN];
+        uint8_t after[CMD_MAX_REPLY_LEN];
+        path_fixture(target);
+        int before_len = path_state(target, before);
+
+        uint8_t *buffer = new uint8_t[3 + path_length];
+        buffer[0] = 0x06;
+        buffer[1] = cmd;
+        buffer[2] = 0x00;
+        memcpy(buffer + 3, path, path_length);
+        Message command = make_msg(buffer, 3 + path_length);
+        Message *reply;
+        Message *status;
+        quiet_begin();
+        run_command(target, &command, &reply, &status);
+        quiet_end();
+        expect_text(name, "status", status, expected_status);
+        if (strcmp(expected_status, status_ok) != 0) {
+            expect_empty(name, "reply", reply);
+            int after_len = path_state(target, after);
+            checks++;
+            if (!same_bytes(before, before_len, after, after_len)) {
+                failures++;
+                printf("FAIL %s changed the body\n", name);
+            }
+        } else if (cmd == HTTP_CMD_BODY_QUERY) {
+            static const uint8_t twenty[] = { HTTP_DATA_INTEGER, 20, 0, 0, 0 };
+            expect_bytes(name, "reply", reply, twenty, sizeof(twenty));
+        }
+        fflush(stdout);
+        _exit(failures ? 1 : 0);
+    }
+    int result = 0;
+    if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL %s, command %02x, path of %d bytes\n", name, cmd, path_length);
+    }
+}
+
+static void test_path_limits(HttpTarget *target)
+{
+    static const uint8_t commands[] = { HTTP_CMD_BODY_REMOVE, HTTP_CMD_BODY_QUERY, HTTP_CMD_BODY_MOVE };
+
+    // A look up that fails at a name of 'x' characters, once for each status that quotes it.
+    static const struct {
+        const char *name;
+        const char *before, *after;               // the path around the name
+        const char *status_before, *status_after; // the status around the name
+    } quoted[] = {
+        { "missing entry",    "",   "%0", "400 BAD FORMAT: ENTRY ",   " NOT FOUND" },
+        { "missing element",  "",   "",   "400 BAD FORMAT: ELEMENT ", " NOT FOUND" },
+        { "index on a value", "a/", "%0", "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (", ")" },
+        { "name on a value",  "a/", "",   "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (", ")" },
+    };
+    // Indexes, as digits. An int holds at most 2147483647.
+    static char many_digits[801];
+    memset(many_digits, '1', sizeof(many_digits) - 1);
+    static const struct { const char *digits; const char *status; } indexes[] = {
+        { "000000000000001", status_ok },
+        { "999999999",   "400 BAD FORMAT: INDEX 999999999 OUT OF BOUNDS" },
+        { "2147483647",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "2147483648",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "4294967296",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "4294967297",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "99999999999", "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { many_digits,   "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+    };
+    char path[MAX_PATH_BYTES + 1];
+    char name[MAX_PATH_BYTES + 1];
+    char text[2 * CMD_MAX_COMMAND_LEN];
+
+    for (unsigned c = 0; c < sizeof(commands); c++) {
+        for (unsigned q = 0; q < sizeof(quoted) / sizeof(quoted[0]); q++) {
+            // The longest name whose status is not cut, one less, one more, and the
+            // longest that a command can carry.
+            int fits = HTTP_MAX_STATUS_BYTES - strlen(quoted[q].status_before) - strlen(quoted[q].status_after);
+            int longest = MAX_PATH_BYTES - strlen(quoted[q].before) - strlen(quoted[q].after);
+            const int lengths[] = { fits - 1, fits, fits + 1, longest };
+            for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+                memset(name, 'x', lengths[l]);
+                name[lengths[l]] = 0;
+                snprintf(path, sizeof(path), "%s%s%s", quoted[q].before, name, quoted[q].after);
+                snprintf(text, sizeof(text), "%s%s%s", quoted[q].status_before, name, quoted[q].status_after);
+                text[HTTP_MAX_STATUS_BYTES] = 0;
+                run_path_case(target, quoted[q].name, commands[c], path, text);
+            }
+        }
+        for (unsigned i = 0; i < sizeof(indexes) / sizeof(indexes[0]); i++) {
+            snprintf(path, sizeof(path), "l%s%s", "%", indexes[i].digits);
+            run_path_case(target, "index after %", commands[c], path, indexes[i].status);
+            snprintf(path, sizeof(path), "l[%s]", indexes[i].digits);
+            run_path_case(target, "index in brackets", commands[c], path, indexes[i].status);
+        }
+        run_path_case(target, "index on an integer", commands[c], "a%4294967296",
+                      "400 BAD FORMAT: ELEMENT IS NOT INDEXABLE (2147483647)");
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2324,6 +2468,12 @@ int main(int argc, char **argv)
     if ((argc > 1) && (strcmp(argv[1], "--short-commands") == 0)) {
         test_short_commands(target);
         printf("Short commands: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--path-limits") == 0)) {
+        test_path_limits(target);
+        printf("Path limits: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 
