@@ -28,7 +28,8 @@ ESP32_CC := ../../io/wifi/esp32.cc
 
 SHADOW := $(OUT)/shadow
 # -fpermissive: the firmware is 32-bit and keeps pointers in ints (Action and SubsysCommand modes)
-SID_FLAGS := -std=gnu++11 -g -O0 -w -fpermissive -fno-access-control -Isid_stubs -I. -I$(SHADOW) 	-I$(SW)/components -I$(SW)/infra -I$(SW)/io/audio
+SID_FLAGS := -std=gnu++11 -g -O0 -w -fpermissive -fno-access-control -Isid_stubs -I. -I$(SHADOW) \
+	-I$(SW)/components -I$(SW)/infra -I$(SW)/io/audio
 
 # Prints the function $(1) of $(SRC), and stops when it is not there
 extract = out=$$(awk -v f="$(1)" -f $(EXTRACT) $(SRC) | tr -d '\r'); \
@@ -74,13 +75,16 @@ $(SHADOW)/subsys_error_string.inc: Makefile $(SW)/infra/subsys.h
 	@grep -q 'return error_strings' $@.tmp || { echo "filetype_sid_test: error_string not found in subsys.h" >&2; exit 1; }
 	@mv $@.tmp $@
 
-$(OUT)/filetype_sid_test: filetype_sid_test.cpp sid_world.cpp sid_env.h sid_v5_panning.inc $(wildcard sid_stubs/*.h) 		$(SHADOW)/subsys_error_string.inc $(SHADOW)/filetype_sid.cc $(SHADOW)/filetype_sid.h $(SW)/io/audio/sid_config.h $(HOST_TEST)/host_test_main.cpp
-	$(CXX) $(SID_FLAGS) -o $@ filetype_sid_test.cpp sid_world.cpp $(SW)/components/mystring.cc 		$(SW)/components/pattern.cc $(HOST_TEST)/host_test_main.cpp
+$(OUT)/filetype_sid_test: filetype_sid_test.cpp sid_world.cpp sid_env.h sid_v5_panning.inc $(wildcard sid_stubs/*.h) \
+		$(SHADOW)/subsys_error_string.inc $(SHADOW)/filetype_sid.cc $(SHADOW)/filetype_sid.h $(SW)/io/audio/sid_config.h $(HOST_TEST)/host_test_main.cpp
+	$(CXX) $(SID_FLAGS) -o $@ filetype_sid_test.cpp sid_world.cpp $(SW)/components/mystring.cc \
+		$(SW)/components/pattern.cc $(HOST_TEST)/host_test_main.cpp
 
 run: $(OUT)/esp_flash_test $(OUT)/esp32_verify_test $(OUT)/filetype_sid_test
 	@echo "esp_flash_test:"; $(OUT)/esp_flash_test
 	@echo "esp32_verify_test:"; $(OUT)/esp32_verify_test
-	@echo "filetype_sid_test:"; $(OUT)/filetype_sid_test > $(OUT)/filetype_sid_test.log && tail -1 $(OUT)/filetype_sid_test.log
+	@echo "filetype_sid_test:"; $(OUT)/filetype_sid_test > $(OUT)/filetype_sid_test.log 2>&1 \
+		|| { cat $(OUT)/filetype_sid_test.log; exit 1; }; tail -1 $(OUT)/filetype_sid_test.log
 
 clean:
 	@rm -rf $(OUT)
