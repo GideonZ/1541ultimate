@@ -125,13 +125,6 @@ your own device.
 
 Beyond that:
 
-- **Run relevant end-to-end tests.** CI does not run the hardware E2E suites,
-  so run the relevant suites for every pull request to check for regressions.
-  Test on at least a U64 or C64 Ultimate, and also on a U2+L or other affected
-  devices when the change touches them. Add the results to the pull request,
-  including the devices, firmware, suites, failures and any missing coverage.
-  If required hardware is unavailable, say so; the missing coverage remains
-  open for someone with that device to test.
 - **Work red/green.** Write the test first and run it against firmware
   without your change, where it should fail. Then run it with your change,
   where it should pass. For a new feature, the test shows the feature
@@ -145,17 +138,26 @@ Beyond that:
   and leaves the device as it found it. Logic that runs on a PC without much
   mocking can also get a host unit test next to its code, such as
   `software/api/tests/`. See [tests/README.md](tests/README.md).
-- **Run the standard profile.** `./run-tests --profile standard -o runs/ u64`
-  runs the same set of suites a merge is checked against. Run it red and
-  green, and `python3 tools/e2e_report.py runs/` writes a report you can
-  attach.
+- **Run the hardware E2E gate.** The automatic PR builds do not run these
+  suites. For every pull request, run `./run-tests --profile standard -o runs/ u64` on a U64, or
+  replace `u64` with `c64u` for a C64 Ultimate. The explicit profile matters:
+  the runner defaults to `quick`. Run the standard profile on a U2+L or other
+  affected devices too, using `cartridge@computer` for a cartridge, as in
+  `u2@c64u`.
+  Run additional suites relevant to the change, including manual or deeper
+  tests where needed; `./run-tests --list` lists suite names and
+  `./run-tests --list-profiles` shows profile coverage. Run the new or changed
+  tests red and green. `python3 tools/e2e_report.py runs/` writes a report you
+  can attach. Report devices, firmware, suites, results, failures and skips in
+  the pull request. If hardware is unavailable, say what remains untested;
+  that coverage still needs a run on the affected device.
 - **Pick the profile of a new test on purpose.** The short profiles are for
   the functions nobody can do without, and near-identical scenarios wait for
   `deep`. Rules 12 and 13 in [tests/e2e/README.md](tests/e2e/README.md) say how
   to decide.
 - **Test on both device types.** We expect a test on at least an Ultimate 64
-  or C64 Ultimate and on an Ultimate-II cartridge, since they differ in many
-  ways. If you could not test one of them, say so.
+  or C64 Ultimate and, when affected, an Ultimate-II cartridge, since they
+  differ in many ways. If you could not test an affected device, say so.
 - **Check the device runs your build.** `GET /v1/info` shows the commit in
   `git_commit_hash`. If a check fails unexpectedly, make sure the check itself
   is right before you change the firmware.
