@@ -2743,6 +2743,135 @@ static void test_query_continuation(HttpTarget *target)
     }
 }
 
+// Answers one request with its body, so that a raw exchange returns what was sent.
+static void echo_request_body(LoopbackEndpoint& endpoint)
+{
+    int client = endpoint.accept_connection();
+    char request[1024] = {};
+    int used = 0;
+
+    while (client >= 0 && used < (int)sizeof(request) - 1) {
+        const char *body = strstr(request, "\r\n\r\n");
+        const char *length = strstr(request, "Content-Length: ");
+        if (body && (!length || (int)strlen(body + 4) >= atoi(length + 16))) {
+            char response[1200];
+            int size = snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s",
+                                (int)strlen(body + 4), body + 4);
+            if (send(client, response, size, MSG_NOSIGNAL) != size) {
+                _exit(3);
+            }
+            shutdown(client, SHUT_WR);
+            close(client);
+            _exit(0);
+        }
+        int n = recv(client, request + used, sizeof(request) - 1 - used, 0);
+        if (n <= 0) {
+            _exit(2);
+        }
+        used += n;
+    }
+    _exit(4);
+}
+
+// A server may reply with a plain value. The body that holds it is a JSON body: its value
+// can be queried, binary data is refused, and an exchange sends it back.
+// Sends the body in an exchange, and checks what the server received.
+static void send_scalar_body(HttpTarget *target, const char *expected)
+{
+    Message *reply;
+    Message *status;
+    LoopbackEndpoint endpoint;
+
+    checks++;
+    if (!endpoint.port() || !endpoint.start_listening()) {
+        failures++;
+        printf("FAIL scalar peer setup\n");
+        return;
+    }
+    // The body of a request that carries it.
+    fflush(stdout);
+    pid_t peer = fork();
+    if (peer == 0) {
+        alarm(10);
+        echo_request_body(endpoint);
+    }
+    uint8_t create[128] = { 6, HTTP_CMD_HEADER_CREATE, 3 };
+    int length = snprintf((char *)create + 3, sizeof(create) - 3, "http://127.0.0.1:%u/", endpoint.port());
+    send_bytes(target, (const char *)create, length + 3, &reply, &status);
+    send_bytes(target, "\x06\x32\x00\x00", 4, &reply, &status);
+    expect_text("send a plain value", "body", reply, expected);
+    int result = 0;
+    checks++;
+    if (peer < 0 || waitpid(peer, &result, 0) != peer || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL scalar peer did not finish\n");
+    }
+}
+
+static void test_scalar_root(HttpTarget *target)
+{
+    // The parser reads a null as 0. A number at the end of a text needs a byte behind it.
+    static const struct {
+        const char *text;
+        const char *sent;
+        const char *reply;
+        int reply_length;
+    } values[] = {
+        { "\"abc\"", "\"abc\"\n", "\x03\x03""abc", 5 },
+        { "-7\n",    "-7\n",      "\x01\xF9\xFF\xFF\xFF", 5 },
+        { "true\n",  "true\n",    "\x02\x01", 2 },
+        { "false\n", "false\n",   "\x02\x00", 2 },
+        { "null\n",  "0\n",       "\x01\x00\x00\x00\x00", 5 },
+    };
+
+    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x10", 2, &reply, &status);
+
+        char text[16];
+        strcpy(text, values[i].text);
+        uint8_t handle = 0xFF;
+        quiet_begin();
+        int tokens = target->create_body_from_json(text, strlen(text), &handle);
+        quiet_end();
+        checks++;
+        if ((tokens != 1) || (handle != 0)) {
+            failures++;
+            printf("FAIL scalar %u: create body %d\n", i, tokens);
+            continue;
+        }
+
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        expect_bytes("query a plain value", "reply", reply, (const uint8_t *)values[i].reply,
+                     values[i].reply_length);
+        expect_text("query a plain value", "status", status, status_ok);
+
+        // Each in a child, so that a memory error fails that check only.
+        for (int sending = 0; sending <= 1; sending++) {
+            checks++;
+            fflush(stdout);
+            pid_t pid = fork();
+            if (pid == 0) {
+                alarm(10);
+                failures = 0;
+                if (sending) {
+                    send_scalar_body(target, values[i].sent);
+                } else {
+                    expect_command(target, "binary data for a plain value", "\x06\x2C\x00zz", 5, status_bad_req);
+                }
+                fflush(stdout);
+                _exit(failures ? 1 : 0);
+            }
+            int result = 0;
+            if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+                failures++;
+                printf("FAIL %s, value %u\n", sending ? "send" : "binary data", i);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2817,6 +2946,12 @@ int main(int argc, char **argv)
     if ((argc > 1) && (strcmp(argv[1], "--query-continuation") == 0)) {
         test_query_continuation(target);
         printf("Query continuation: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--scalar-root") == 0)) {
+        test_scalar_root(target);
+        printf("Scalar root: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 
