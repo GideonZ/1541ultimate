@@ -342,6 +342,32 @@ MAGIC_DESK_PLUS_MAPPER = _fix(
     "store through the $DF00 window, rather than behaving as a plain Magic Desk",
     (U64, U2, C64U))
 
+# What tests/e2e/io/c64/reu_transfer_test.py asserts of the cycles. It is in the
+# REU of the FPGA image, so no shipped image has it. The U64 kinds stay listed:
+# there the REU drives the DMA line itself and the change does not apply.
+REU_LAST_READ_CYCLE = _fix(
+    "reu-last-read-cycle",
+    "a REU transfer that ends on a read from the C64 takes one cycle for each "
+    "byte and none more",
+    (U64, U2, C64U))
+
+# What tests/e2e/io/c64/reu_transfer_test.py asserts of the registers. In the
+# REU of the FPGA image as well. Delete a kind once `--assume-fix` passes on it.
+REU_VERIFY_ERROR_REGISTERS = _fix(
+    "reu-verify-error-registers",
+    "after a verify that found a difference the REU has stepped past the byte "
+    "and reports the end of the block as a 17xx does",
+    (U64, U2, C64U))
+
+# What tests/e2e/io/c64/reu_transfer_test.py asserts of the start. In the REU of
+# the FPGA image as well. The U64 kinds stay listed: their REU has a delay that
+# can be programmed, and the change leaves it as it is.
+REU_START_CYCLE = _fix(
+    "reu-start-cycle",
+    "a REU transfer moves its first byte in the cycle after the write of the "
+    "command",
+    (U64, U2, C64U))
+
 # What tests/e2e/io/c64/cpu_port_ram_write_test.py asserts (#1168). It is in the
 # FPGA core rather than in the firmware. Measured by the reporter on a C64
 # Ultimate 1.2.1, core 1.50: the two RAM cells keep their content. A cartridge
