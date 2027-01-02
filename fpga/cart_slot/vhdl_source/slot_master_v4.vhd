@@ -34,6 +34,7 @@ port (
     phi2_tick       : in  std_logic;
     prepare_dma     : in  std_logic;
     do_sample_addr  : in  std_logic;
+    do_sample_io    : in  std_logic;
     do_io_event     : in  std_logic;
     reu_dma_n       : in  std_logic := '1';
     cmd_if_freeze   : in  std_logic := '0';
@@ -68,11 +69,106 @@ architecture gideon of slot_master_v4 is
     attribute keep : string;
     attribute keep of rwn_hist : signal is "true";
 
-    type   t_state is (idle, stopped, check_dma, do_dma );
+    type   t_state is (idle, stopped, access_c64, wait_vic );
     signal state     : t_state;
     
     signal dma_rack     : std_logic;
+    signal dma_reread   : std_logic := '0';
+    signal phi2_rec_d   : std_logic := '0';
+    signal end_of_cycle : std_logic;
+
+    -- Sharing the bus with the VIC, as a 17xx does it.
+    --
+    -- Everything is decided once per cycle, at prepare_dma: BA then has the value of the
+    -- cycle that is about to start. t_pace is what the cycle before has left behind.
+    --
+    --  pace        BA high in the next cycle    BA low in the next cycle
+    --  ----------  ---------------------------  --------------------------------------------
+    --  running     any access                   none                             -> lost
+    --  written     any access                   one more, not the last write,    -> lost
+    --                                           and a read only for the REU
+    --  half_way    any access                   only the last write of a swap    -> kept
+    --  kept        any access                   none; after a bad line's length  -> lost
+    --  lost        any access, but instead of   none
+    --              the write of a swap its
+    --              read is done again
+    --
+    --  With BA high the next pace is 'written' after a write, else 'running'. A read during
+    --  which BA has gone low leaves 'half_way'. BA is looked at just before the cycle ends;
+    --  right after it, it can already have the value of the next one.
+    --
+    -- The PLA does not select I/O for a read while BA is low. A 17xx does that read all the
+    -- same, but the others need what is in the I/O chip, such as the keyboard scan of the menu.
+    --
+    -- 'kept' and 'lost' tell if a byte of a swap that was read before the pause can still be
+    -- used. The first write of a copy to the C64 is seen on the bus in the first cycle with
+    -- BA low, although it is done after the pause.
+    type   t_pace is (running, written, half_way, kept, lost);
+    signal pace         : t_pace := running;
+    constant c_bad_line : natural := 43;
+    signal low_count    : integer range 0 to c_bad_line := 0;
+
+    type   t_action is (do_nothing, do_access, do_reread, do_wait, do_show);
+    signal action       : t_action;
 begin
+    p_action: process(dma_req, state, pace, BA)
+        variable swap_write, copy_write : boolean;
+    begin
+        swap_write := dma_req.read_writen = '0' and dma_req.swap = '1';
+        copy_write := dma_req.read_writen = '0' and dma_req.swap = '0';
+
+        if state /= stopped or dma_req.request = '0' then
+            action <= do_nothing;
+        elsif BA = '1' then
+            if swap_write and pace = lost then
+                action <= do_reread;
+            else
+                action <= do_access;
+            end if;
+        elsif pace = written and not (copy_write and dma_req.last = '1') and
+              (dma_req.read_writen = '0' or dma_req.reu = '1') then
+            action <= do_access;
+        elsif pace = half_way and swap_write and dma_req.last = '1' then
+            action <= do_access;
+        elsif pace = running and copy_write and dma_req.first = '1' then
+            action <= do_show;
+        else
+            action <= do_wait;
+        end if;
+    end process;
+
+    p_pace: process(clock)
+    begin
+        if rising_edge(clock) then
+            phi2_rec_d <= phi2_recovered;
+            if prepare_dma = '1' then
+                if BA = '1' then
+                    low_count <= 0;
+                    if action = do_access and dma_req.read_writen = '0' then
+                        pace <= written;
+                    else
+                        pace <= running;
+                    end if;
+                else
+                    if low_count /= c_bad_line then
+                        low_count <= low_count + 1;
+                    end if;
+                    case pace is
+                        when running | written => pace <= lost;
+                        when half_way          => pace <= kept;
+                        when kept              => if low_count = c_bad_line then pace <= lost; end if;
+                        when lost              => null;
+                    end case;
+                end if;
+            elsif state = access_c64 and do_sample_io = '1' and phi2_recovered = '1' and
+                rwn_out_i = '1' and BA = '0' then
+                pace <= half_way;
+            end if;
+        end if;
+    end process;
+
+    end_of_cycle <= phi2_rec_d and not phi2_recovered;
+
     process(clock)
         variable stop : boolean;
     begin
@@ -80,6 +176,7 @@ begin
             data_d(0) <= DATA_in;
             data_d(1 to 7) <= data_d(0 to 6);
             dma_rack  <= '0';
+            dma_reread <= '0';
             
             -- consecutive write counter (match counter)
             if do_sample_addr='1' and phi2_recovered='1' then -- count CPU cycles only (sample might become true for VIC cycles)
@@ -128,13 +225,24 @@ begin
                 dma_ack_i <= '0';
                 rwn_out_i <= '1';
                 addr_out <= X"FFFF"; --(15 downto 14) <= "00"; -- always in a safe area
-                -- is the dma request active and are we at the right time?
-                if dma_req.request='1' and dma_ack_i='0' and prepare_dma='1' then
-                    dma_rack  <= '1';
+                if prepare_dma='1' and action /= do_nothing then
                     DATA_out  <= dma_req.data;
                     addr_out  <= std_logic_vector(dma_req.address);
-                    rwn_out_i <= dma_req.read_writen;
-                    state     <= check_dma;
+                    case action is
+                        when do_access =>
+                            dma_rack   <= '1';
+                            rwn_out_i  <= dma_req.read_writen;
+                            state      <= access_c64;
+                        when do_reread =>
+                            dma_rack   <= '1';
+                            dma_reread <= '1';
+                            state      <= access_c64;
+                        when do_show =>
+                            rwn_out_i  <= '0';
+                            state      <= wait_vic;
+                        when others =>
+                            state      <= wait_vic;
+                    end case;
                 elsif reu_active='1' and reu_dma_n='1' and do_io_event='1' then
                     dma_n_i  <= '1';
                     reu_active <= '0';
@@ -151,7 +259,7 @@ begin
                     end if;
                 end if;
           
-            when check_dma =>
+            when access_c64 =>
                 -- DAMN, THIS TOOK ME LONG!! LOOK AT THE PLA EQUATIONS!!!!!!
                 -- FOR READS, THE IO RANGE IS NOT SELECTED WHENEVER BA IS INACTIVE!!!!
                 -- MEANING THAT IN THE FIRST 3 CYCLES AFTER BA GOES LOW, WHERE AEC STILL
@@ -181,16 +289,13 @@ begin
                 --             # A15  & A14  & !A13  & A12  & !_AEC  &          
                 --             !R__W  & _EXROM  & !_GAME );                   <-  NO BA: WRITES = IO SELECT
 
-                if do_sample_addr = '1' and phi2_recovered = '1' and
-                    -- for reads we'll only proceed if BA is active, for writes, we can proceed when it's not a vic cycle
-                    -- which is true for all CPU cycles *and* for the first three cycles after BA falls off.
-                    ((rwn_out_i = '1' and BA = '1') or (rwn_out_i = '0' and vic_cycle = '0')) then
-                    state <= do_dma;
+                if end_of_cycle = '1' then
+                    dma_ack_i <= '1';
+                    state <= stopped;
                 end if;
 
-            when do_dma =>
-                if phi2_recovered='0' then -- end of CPU cycle
-                    dma_ack_i <= '1';
+            when wait_vic =>
+                if end_of_cycle = '1' then
                     state <= stopped;
                 end if;
 
@@ -224,10 +329,10 @@ begin
 
     dma_resp.dack <= dma_ack_i and rwn_out_i; -- only data-acknowledge reads
     dma_resp.rack <= dma_rack;
+    dma_resp.reread <= dma_reread;
     dma_resp.data <= data_d(2) when dma_ack_i='1' and rwn_out_i='1' else X"00";
     
-    DATA_tri      <= '1' when (dma_n_i='0' and dma_data_out='1' and
-                               vic_cycle='0' and rwn_out_i='0') else '0';
+    DATA_tri      <= not dma_n_i and dma_data_out and not rwn_out_i;
                                
     ADDRESS_out   <= addr_out;
     ADDRESS_tri_h <= drive_ah;

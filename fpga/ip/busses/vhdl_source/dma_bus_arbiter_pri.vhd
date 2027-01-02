@@ -66,7 +66,11 @@ begin
             when busy_write =>
                 if resp.rack='1' then
                     req.request <= '0';
-                    state <= idle;
+                    if resp.reread='1' then
+                        state <= busy_read;
+                    else
+                        state <= idle;
+                    end if;
                 end if;                    
 
             when others =>

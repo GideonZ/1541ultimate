@@ -66,8 +66,9 @@ architecture gideon of slot_timing is
     --constant c_sample_vic  : integer := 9; -- 200 ns after PHI2 (!)
     signal reqs_inhibit_i : std_logic;
 begin
-    -- vic_cycle      <= '1' when (ba_hist = "0000") else '0'; -- 3 cycles into BA
-    vic_cycle      <= '1' when (ba_hist(2 downto 0) = "000") else '0'; -- Patch: 2 cycles only
+    -- The VIC takes the bus in the fourth cycle after BA has gone low. The three cycles
+    -- before that are still CPU cycles; with DMA low nobody but the cartridge drives them.
+    vic_cycle      <= '1' when (ba_hist = "0000") else '0';
 
     phi2_recovered <= phi2_rec_i;
     phi2_tick      <= phi2_tick_i;
@@ -90,15 +91,14 @@ begin
                 serve_en_i <= '1';
             end if;
 
-            if phi2_d='0' and PHI2='1' then
-                ba_hist <= ba_hist(2 downto 0) & BA;
-            end if;
-
             -- detect or create rising edge
             if ((edge_recover = '1') and (phase_l = c_500ns)) or 
                ((edge_recover = '0') and phi2_d='0' and PHI2='1' and allow_tick_h) then
                 phi2_tick_i  <= '1';
                 phi2_rec_i   <= '1';
+                -- BA is counted on the edge that also starts the cycle for the bus master,
+                -- so that vic_cycle never lags behind phi2_recovered.
+                ba_hist      <= ba_hist(2 downto 0) & BA;
                 phase_h      <= 0;
                 if g_optimized then
                     if timing_phi2 < g_mem_latency then
