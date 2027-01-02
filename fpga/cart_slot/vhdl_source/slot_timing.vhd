@@ -47,7 +47,10 @@ architecture gideon of slot_timing is
     constant c_max_count : natural := g_frequency / 800_000;
     constant c_500ns     : natural := ((g_frequency + 1_000_000) / 2_000_000) -1;  -- 500 ns
     constant c_400ns     : natural := (((c_500ns + 1) * 4) / 5) -1;
-    constant c_80ns      : natural := (((c_500ns + 1) * 4) / 25) -1;
+    -- Value of phase_h at which the DMA write data starts: 7 at 62.5 MHz, 5 at 50 MHz.
+    -- Measured with an Ultimate-II+ (62.5 MHz) in a PAL C128: 3 and 4 gave wrong bytes in REU
+    -- swaps, earlier and later values did not. The values at 50 MHz have not been measured.
+    constant c_dma_data_start : natural := (((c_500ns + 1) * 13) / 50) -1;
     constant c_850ns     : natural := ((g_frequency +   600_000) / 1_200_000) -1;  -- ~850 ns
     constant c_write     : natural := c_400ns - 2;
     signal phi2_d       : std_logic;
@@ -174,7 +177,7 @@ begin
                 prepare_dma <= '1';
             end if;
 
-            if phase_h = c_80ns then
+            if phase_h = c_dma_data_start then
                 dma_data_out_i <= '1';
             end if;
 
