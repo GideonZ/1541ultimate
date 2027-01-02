@@ -585,15 +585,32 @@ rp_skp1
     txs
 	jmp	RUNNER
 
+; The firmware puts the configured cartridge back once it has seen this one go, and
+; that takes it some time. The program is held until then: a GeoRAM, say, is to be
+; there from its first instruction. The firmware clears flag_zp when it is done. The
+; jiffy clock ends the wait after three seconds if it never does. A synchronized
+; start is not held up; its moment is what it was synchronized for.
+; The code runs over runcode, device and name, which are not used any more.
 RUNNER		=	$0150
 runner_st
-    lda #$40
+	ldx	do_sync
+	bne	+
+	lda	#$40
+	sta	flag_zp		; ask the firmware to say when the cartridge is back
+	sta	$a2		; 192 jiffies to go
++	lda	#$40
 	sta	$dfff		; disable boot cart
 	cli
     lda #$54
     sta $dffe       ; trigger
-    lda #0
-    sta $02
+	txa
+	bne	+
+-	lda	flag_zp
+	beq	+
+	lda	$a2
+	bne	-
++	lda	#0
+	sta	flag_zp
 runner_relinkjsr = *-runner_st+RUNNER
 	jsr	$a533		; relink
 	jsr	$a659		; clr, setup chrget/chrgot ptr

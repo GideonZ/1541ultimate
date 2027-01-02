@@ -241,7 +241,24 @@ void C64_Subsys :: restoreCart(void)
 	    c64->set_cartridge(NULL);
         C64_CARTRIDGE_KILL = 2; // Force update
         C64_CARTRIDGE_KILL = 2; // Force update
+        releaseBootCartRunner();
 	}
+}
+
+// The boot cartridge's runner holds the program back until the configured cartridge is
+// in place again, and waits for its handshake byte to be cleared. A synchronized start
+// does not wait, and the machine is not stopped for it. If the byte is not what the
+// runner wrote, the runner gave up waiting, and the byte is the program's by now.
+void C64_Subsys :: releaseBootCartRunner(void)
+{
+    if (c64->cfg->get_value(CFG_C64_DO_SYNC) == 1) {
+        return;
+    }
+    c64->stop(false);
+    if (C64_PEEK(C64_BOOTCRT_HANDSHAKE) == 0x40) {
+        C64_POKE(C64_BOOTCRT_HANDSHAKE, 0);
+    }
+    c64->resume();
 }
 
 

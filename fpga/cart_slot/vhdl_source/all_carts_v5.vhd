@@ -770,6 +770,9 @@ begin
                     end if; 
                 end if;
                 serve_io1 <= '1';
+                -- A GeoRAM has no freezer and no ROM, so after a force nothing would
+                -- enable it again. It is on whenever it is the cartridge.
+                cart_en   <= '1';
 
             when others =>
                 null;
