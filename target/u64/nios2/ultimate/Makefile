@@ -124,12 +124,22 @@ SRCS_CC	 =  u2p_init.cc \
 			filetype_d64.cc \
 			filetype_g64.cc \
 			filetype_t64.cc \
+			filetype_u2a.cc \
 			filetype_prg.cc \
 			filetype_u2p.cc \
 			filetype_reu.cc \
 			filetype_crt.cc \
 			filetype_sid.cc \
 			filetype_bin.cc \
+			app_c64.cc \
+			app_header.cc \
+			app_image.cc \
+			app_loader.cc \
+			app_manifest.cc \
+			app_menu.cc \
+			app_registry.cc \
+			app_resources.cc \
+			app_tables.cc \
 			filetype_cfg.cc \
 			filetype_vpl.cc \
 			filetype_esp.cc \

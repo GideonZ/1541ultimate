@@ -178,6 +178,13 @@ public:
 
     bool hasCbmName(void) { return cbmText() != NULL; }
 
+    // Called at the end of fetch_context_items when set, to add entries that are not part of the firmware
+    typedef void (*context_items_func_t)(BrowsableDirEntry *entry, IndexedList<Action *> &items);
+    static context_items_func_t &extra_context_items(void) {
+        static context_items_func_t func = NULL;
+        return func;
+    }
+
     FileInfo *getFileInfo()
     {
         return info;
@@ -320,6 +327,9 @@ public:
 		}
 
 		UserFileInteraction :: getUserFileInteractionObject() -> fetch_context_items(this, items);
+		if (extra_context_items()) {
+			extra_context_items()(this, items);
+		}
 	}
 };
 
