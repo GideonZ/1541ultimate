@@ -42,8 +42,11 @@ bool flash_buffer_length(Flash *flash, Screen *screen, int address, bool header,
     return flash_buffer_at(flash, screen, address, header, buffer, buf_end, version, descr);
 }
 
-bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, void *buffer, void *buf_end, const char *version, const char *descr)
+bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, void *buffer, void *buf_end, const char *version, const char *descr, int *failed_sector)
 {
+	if (failed_sector) {
+		*failed_sector = -1;
+	}
 	static int last_sector = -1;
 	int length = (int)buf_end - (int)buffer;
 	if (length > 9000000) {
@@ -52,12 +55,15 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
     int page_size = flash->get_page_size();
     int page = address / page_size;
     char *p;
-    char *verify_buffer = new char[page_size]; // is never freed, but the hell we care!
+    char *verify_buffer = new char[page_size];
+    char *last_page = new char[page_size];
+    uint8_t *bin = NULL;
+    bool ok = true;
 
     //console_print(screen, "            \n");
     if(header) {
         console_print(screen, "Flashing  \033\027%s\033\037,\n  version \033\027%s\033\037..\n", descr, version);
-        uint8_t *bin = new uint8_t[length+16];
+        bin = new uint8_t[length+16];
 
         // For backward compatibility reasons, the length is always stored as BIG ENDIAN
         // The bootloader should deal with this, regardless of the endianness of the CPU.
@@ -87,12 +93,19 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
 				last_sector = sector;
 				//printf("Erasing     %d   \n", sector);
 				if(!flash->erase_sector(sector)) {
-			        printf("Erase failed...\n");
+			        console_print(screen, "Erase failed on sector %d.\n", sector);
 					last_sector = -1;
-					return false;
+					ok = false;
+					break;
 				}
 			}
 		}
+        if (length < page_size) {
+            // A page is written and verified whole: what the image does not fill stays as erased
+            memset(last_page, 0xFF, page_size);
+            memcpy(last_page, p, length);
+            p = last_page;
+        }
         console_print(screen, "Programming %d  \r", page);
         int retry = 3;
         while(retry > 0) {
@@ -115,11 +128,19 @@ bool flash_buffer_at(Flash *flash, Screen *screen, int address, bool header, voi
         if(retry != -2) {
 			last_sector = -1;
             printf("Programming failed...\n");
-            return false;
+            ok = false;
+            break;
         }
         page ++;
         p += page_size;
         length -= page_size;
     }
-    return true;
+    // An updater may try again after a failure, so these can't be left behind
+    delete[] verify_buffer;
+    delete[] last_page;
+    delete[] bin;
+    if (!ok && failed_sector) {
+        *failed_sector = flash->page_to_sector(page);
+    }
+    return ok;
 }
