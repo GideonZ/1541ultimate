@@ -6,6 +6,7 @@
  */
 
 #include "../update_u2p/update_common.h"
+#include "checksums.h"
 #include "wifi_cmd.h"
 
 extern uint32_t _u2p_ecp5_impl1_bit_start;
@@ -22,11 +23,17 @@ extern uint32_t _partition_table_bin_size;
 extern uint32_t _bridge_bin_start;
 extern uint32_t _bridge_bin_size;
 extern uint8_t _1541_bin_start;
+extern uint8_t _1541_bin_end;
 extern uint8_t _1571_bin_start;
+extern uint8_t _1571_bin_end;
 extern uint8_t _1581_bin_start;
+extern uint8_t _1581_bin_end;
 extern uint8_t _snds1541_bin_start;
+extern uint8_t _snds1541_bin_end;
 extern uint8_t _snds1571_bin_start;
+extern uint8_t _snds1571_bin_end;
 extern uint8_t _snds1581_bin_start;
+extern uint8_t _snds1581_bin_end;
 extern const char _rest_api_openapi_u2_yaml_start[];
 extern const char _rest_api_openapi_u2_yaml_end[1];
 extern const char _index_html_start[];
@@ -40,6 +47,21 @@ static void status_callback(void *user)
 void do_update(void)
 {
     setup("\033\025** Ultimate II+L Updater **\n\033\037");
+
+    const t_update_part parts[] = {
+        { "Runtime FPGA", &_u2p_ecp5_impl1_bit_start, &_u2p_ecp5_impl1_bit_end, CHK_u2p_ecp5_impl1_bit },
+        { "Ultimate Application", &_ultimate_app_start, &_ultimate_app_end, CHK_ultimate_app },
+        { "1541.bin", &_1541_bin_start, &_1541_bin_end, CHK_1541_bin },
+        { "1571.bin", &_1571_bin_start, &_1571_bin_end, CHK_1571_bin },
+        { "1581.bin", &_1581_bin_start, &_1581_bin_end, CHK_1581_bin },
+        { "snds1541.bin", &_snds1541_bin_start, &_snds1541_bin_end, CHK_snds1541_bin },
+        { "snds1571.bin", &_snds1571_bin_start, &_snds1571_bin_end, CHK_snds1571_bin },
+        { "snds1581.bin", &_snds1581_bin_start, &_snds1581_bin_end, CHK_snds1581_bin },
+        { "WiFi bootloader", &_bootloader_bin_start, (uint8_t *)&_bootloader_bin_start + (uint32_t)&_bootloader_bin_size, CHK_bootloader_bin },
+        { "WiFi partition table", &_partition_table_bin_start, (uint8_t *)&_partition_table_bin_start + (uint32_t)&_partition_table_bin_size, CHK_partition_table_bin },
+        { "WiFi module", &_bridge_bin_start, (uint8_t *)&_bridge_bin_start + (uint32_t)&_bridge_bin_size, CHK_bridge_bin },
+    };
+    check_update(parts, sizeof(parts) / sizeof(parts[0]));
 
     Flash *flash2 = get_flash();
     flash2->protect_disable();

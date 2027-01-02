@@ -6,6 +6,7 @@
  */
 
 #include "update_common.h"
+#include "checksums.h"
 
 extern uint32_t _ultimate_run_rbf_start;
 extern uint32_t _ultimate_run_rbf_end;
@@ -20,11 +21,17 @@ extern uint32_t _recovery_app_start;
 extern uint32_t _recovery_app_end;
 
 extern uint8_t _1541_bin_start;
+extern uint8_t _1541_bin_end;
 extern uint8_t _1571_bin_start;
+extern uint8_t _1571_bin_end;
 extern uint8_t _1581_bin_start;
+extern uint8_t _1581_bin_end;
 extern uint8_t _snds1541_bin_start;
+extern uint8_t _snds1541_bin_end;
 extern uint8_t _snds1571_bin_start;
+extern uint8_t _snds1571_bin_end;
 extern uint8_t _snds1581_bin_start;
+extern uint8_t _snds1581_bin_end;
 extern const char _rest_api_openapi_u2_yaml_start[];
 extern const char _rest_api_openapi_u2_yaml_end[1];
 extern const char _index_html_start[];
@@ -37,6 +44,18 @@ void do_update(void)
     REMOTE_FLASHSELCK_1;
 
     setup("\033\025** Ultimate II+ Updater **\n\033\037");
+
+    const t_update_part parts[] = {
+        { "Runtime FPGA", &_ultimate_run_rbf_start, &_ultimate_run_rbf_end, CHK_ultimate_run_swp },
+        { "Ultimate Application", &_ultimate_app_start, &_ultimate_app_end, CHK_ultimate_app },
+        { "1541.bin", &_1541_bin_start, &_1541_bin_end, CHK_1541_bin },
+        { "1571.bin", &_1571_bin_start, &_1571_bin_end, CHK_1571_bin },
+        { "1581.bin", &_1581_bin_start, &_1581_bin_end, CHK_1581_bin },
+        { "snds1541.bin", &_snds1541_bin_start, &_snds1541_bin_end, CHK_snds1541_bin },
+        { "snds1571.bin", &_snds1571_bin_start, &_snds1571_bin_end, CHK_snds1571_bin },
+        { "snds1581.bin", &_snds1581_bin_start, &_snds1581_bin_end, CHK_snds1581_bin },
+    };
+    check_update(parts, sizeof(parts) / sizeof(parts[0]));
 
 /*
     if(user_interface->popup("Flash Recovery?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {

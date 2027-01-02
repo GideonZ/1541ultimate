@@ -112,4 +112,19 @@ LFLAGS   = --gc-sections -msys-crt0=$(BSP)/obj/HAL/src/crt0.o
 
 include ../../../common/rules.mk
 
-update_binaries.o: ultimate_run.swp ultimate_recovery.swp ../ultimate/result/ultimate.bin ../recovery/result/recovery.bin
+update_binaries.o: ultimate_run.swp ultimate_recovery.swp ../ultimate/result/ultimate.bin ../ultimate/result/ultimate.app ../recovery/result/recovery.bin
+
+ultimate_run.chk: ultimate_run.swp
+	@echo Calculating checksum of $(<F) binary to $(@F)..
+	@$(CHECKSUM) $(OUTPUT)/$(<F) $(OUTPUT)/$(@F)
+
+ultimate.chk: ../ultimate/result/ultimate.app
+	@echo Calculating checksum of $(<F) binary to $(@F)..
+	@$(CHECKSUM) $< $(OUTPUT)/$(@F)
+
+UPDATE_CHK = $(CHK_BIN) ultimate.chk ultimate_run.chk
+
+$(OUTPUT)/checksums.h: $(UPDATE_CHK)
+	@cat $(addprefix $(OUTPUT)/,$(UPDATE_CHK)) >$@
+
+update.o: $(OUTPUT)/checksums.h

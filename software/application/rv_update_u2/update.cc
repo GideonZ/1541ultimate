@@ -17,7 +17,9 @@ extern uint8_t _boot2_bin_start;
 extern uint8_t _boot2_bin_end;
 
 extern uint8_t _1541_bin_start;
+extern uint8_t _1541_bin_end;
 extern uint8_t _snds1541_bin_start;
+extern uint8_t _snds1541_bin_end;
 extern const char _rest_api_openapi_u2_yaml_start[];
 extern const char _rest_api_openapi_u2_yaml_end[1];
 extern const char _index_html_start[];
@@ -32,6 +34,16 @@ void do_update(void)
 
     setup("\033\025** 1541 Ultimate II Updater **\n\033\037");
     console_print(screen, "\eJFlash Type: %s\e\037\n", flash2->get_type_string());
+
+    const t_update_part parts[] = {
+        { "Audio FPGA", &_rv700au_b_start, &_rv700au_b_end, CHK_rv700au_b },
+        { "Dual Drive FPGA", &_rv700dd_b_start, &_rv700dd_b_end, CHK_rv700dd_b },
+        { "Secondary bootloader", &_boot2_bin_start, &_boot2_bin_end, CHK_boot2_bin },
+        { "Ultimate Application", &_ultimate_bin_start, &_ultimate_bin_end, CHK_ultimate_bin },
+        { "1541.bin", &_1541_bin_start, &_1541_bin_end, CHK_1541_bin },
+        { "snds1541.bin", &_snds1541_bin_start, &_snds1541_bin_end, CHK_snds1541_bin },
+    };
+    check_update(parts, sizeof(parts) / sizeof(parts[0]));
 
     const char *names[] = { " Audio ", " Dual Drive ", " Cancel " };
     int choice = user_interface->popup("Flash " APPL_VERSION "?", 3, names, "adc");
