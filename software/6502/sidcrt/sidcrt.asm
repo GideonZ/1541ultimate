@@ -291,5 +291,5 @@ screenData7     .byte $ff, $62, 40  ; time bar
 
 zpAddressesUsed .null ZERO_PAGE_ADDRESSES_MAIN, relocator.ZERO_PAGE_ADDRESSES_RELOC, memalloc.ZERO_PAGE_ADDRESSES_MEMALLOC
 
-; the BASIC ROM is copied to $A000-$BFFF of the cartridge by the firmware
-                .cerror * > $a000, "cartridge code must not exceed $A000"
+; the firmware puts the song lengths behind the code. $A000-$BFFF is the BASIC ROM of the C64
+                .cerror * > songlengths.LOCATION_SSL, "cartridge code must not reach the song lengths"

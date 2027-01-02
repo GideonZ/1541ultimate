@@ -24,15 +24,14 @@ asm(".data\n"
     ".globl _muscrt_bin_start\n_muscrt_bin_start: .space 64\n.globl _muscrt_bin_end\n_muscrt_bin_end: .byte 0\n"
     ".globl _musplayer_bin_start\n_musplayer_bin_start: .space 64\n.globl _musplayer_bin_end\n_musplayer_bin_end: .byte 0\n"
     ".text\n");
-uint8_t _basic_bin_start[8192];
 
 namespace {
 
-uint8_t sid_rom_area[16384];
-uint8_t mus_rom_area[16384];
+uint8_t sid_rom_area[8192];
+uint8_t mus_rom_area[8192];
 
 const int HEADER = 0x340; // where the firmware puts the header for a tune that loads from $03C0
-const int SONG_LENGTHS = 0x3000; // in the ROM area of the cartridge, before it is started
+const int SONG_LENGTHS = 0x1E00; // in the ROM area of the cartridge, before it is started
 
 void setup()
 {

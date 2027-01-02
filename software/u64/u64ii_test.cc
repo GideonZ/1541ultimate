@@ -75,12 +75,10 @@ void ultimate_main(void *context)
 
     vTaskDelay(100);
 
-    extern uint8_t _basic_901226_01_bin_start[8192];
     extern uint8_t _kernal_901227_03_bin_start[8192];
     extern uint8_t _characters_901225_01_bin_start[4096];
 
     memcpy((uint8_t *)U64_KERNAL_BASE,  _kernal_901227_03_bin_start, 8192);
-    memcpy((uint8_t *)U64_BASIC_BASE,   _basic_901226_01_bin_start, 8192);
     memcpy((uint8_t *)U64_CHARROM_BASE, _characters_901225_01_bin_start, 4096);
     C64_MODE = C64_MODE_RESET;
     C64_STOP = 0;
