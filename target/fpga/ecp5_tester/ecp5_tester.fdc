@@ -1,8 +1,0 @@
-# Clocks for Synplify. Without them it infers every clock at 1 MHz and does not optimize for timing.
-create_clock -name {sys_clock}   {t:i_startup.i_pll.PLLInst_0.CLKOS}  -period 20.000
-create_clock -name {eth_clock}   {t:i_startup.i_pll.PLLInst_0.CLKOP}  -period 8.000
-create_clock -name {start_clock} {n:i_startup.start_clock}         -period 32.258
-create_clock -name {clock_25}    {p:CLOCK_25}                      -period 40.000
-create_clock -name {jtag_clock}  {n:i_jtag.tck}                    -period 20.000
-
-# No clock groups or false paths here: Synplify would forward them to PAR as BLOCK PATH.
