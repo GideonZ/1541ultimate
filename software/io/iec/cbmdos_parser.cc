@@ -64,6 +64,8 @@ int parse_full_path(const char *buf, filename_t& name, bool *replace = NULL, boo
     // $[=(T|P)][[n][path][:pattern[=commalist(type|option)]]]
     name.partition = -1;
     name.has_wildcard = false;
+    name.typed = false;
+    name.type[0] = 0;
     name.path = "";
     name.filename = "";
 
@@ -118,6 +120,54 @@ int parse_full_path(const char *buf, filename_t& name, bool *replace = NULL, boo
         return ERR_NO_NAME;
     }
     return 0;
+}
+
+// A file type as IDEDOS writes it (SI-116a): two or three characters, none at all for a file
+// without a type, or, where shortcuts are allowed, the letter of a CBM type. A type of one
+// character is padded with shifted spaces, so it is not taken for such a letter.
+static bool parse_ide64_type(const char *text, filename_t& name, bool shortcuts)
+{
+    int n = strlen(text);
+    if (n > 3) {
+        return false;
+    }
+    if (n == 1) {
+        const char *cbm = NULL;
+        switch (*text) {
+        case 'P': cbm = "PRG"; break;
+        case 'S': cbm = "SEQ"; break;
+        case 'U': cbm = "USR"; break;
+        case 'R':
+        case 'L': cbm = "REL"; break;
+        case 'B':
+        case 'D': cbm = "DIR"; break;
+        }
+        if (!shortcuts || !cbm) {
+            return false;
+        }
+        strcpy(name.type, cbm);
+    } else {
+        strcpy(name.type, text);
+        if (strchr(text, '*') || strchr(text, '?')) {
+            return false;
+        }
+    }
+    name.typed = true;
+    return true;
+}
+
+// Takes the type off a name in a command: NAME=D64 in a scratch, NAME,D64 in a rename. A name
+// without the separator stays without a type.
+static int split_ide64_type(filename_t& name, char separator)
+{
+    const char *type;
+    if (!name.filename.split(separator, &type)) {
+        return 0;
+    }
+    if (!name.filename.length()) {
+        return ERR_NO_NAME;
+    }
+    return parse_ide64_type(type, name, true) ? 0 : ERR_SYNTAX;
 }
 
 int parse_dir_option(const char *buf, dir_options_t &opt)
@@ -184,7 +234,13 @@ int parse_partition_option(const char *buf, dir_options_t &opt)
     return 0;
 }
 
-int parse_open(const char *buf, open_t& fn)
+bool is_cbm_type(const char *type)
+{
+    return !strcmp(type, "PRG") || !strcmp(type, "SEQ") || !strcmp(type, "USR") || !strcmp(type, "REL");
+}
+
+// ide64_types: IDE64 mode, in which a name takes any type, as IDEDOS has it (SI-116a).
+int parse_open(const char *buf, open_t& fn, bool ide64_types)
 {
     fn.dir_opt = c_dir_options_init;
     fn.replace = false;
@@ -245,6 +301,14 @@ int parse_open(const char *buf, open_t& fn)
             const char *parts[6] = { NULL };
             int n = opts.split(',', parts, 6);
             for (int i=0;i<n;i++) {
+                int len = strlen(parts[i]);
+                if (ide64_types && (fn.dir_opt.stream == e_stream_dir) && ((len == 2) || (len == 3)) &&
+                    !is_cbm_type(parts[i]) && strcmp(parts[i], "DIR")) {
+                    if (!parse_ide64_type(parts[i], fn.file, false)) {
+                        return ERR_SYNTAX;
+                    }
+                    continue;
+                }
                 err = (fn.dir_opt.stream == e_stream_partitions)
                     ? parse_partition_option(parts[i], fn.dir_opt)
                     : parse_dir_option(parts[i], fn.dir_opt);
@@ -263,6 +327,16 @@ int parse_open(const char *buf, open_t& fn)
         m = fn.file.filename.split(',', modifiers, 3);
     }
     for(int i=1; i < m; i++) {
+        if (ide64_types && (i == 1) && parse_ide64_type(modifiers[1], fn.file, false)) {
+            if (!is_cbm_type(fn.file.type)) {
+                continue;
+            }
+            fn.file.typed = false; // the drive's own types
+            if (fn.file.type[0] == 'R') {
+                fn.filetype = e_rel;
+                continue;
+            }
+        }
         switch (modifiers[i][0]) {
         case 'R': fn.access = e_read; break;
         case 'W': fn.access = e_write; break;
@@ -463,7 +537,7 @@ int IecParser :: dir_command(const uint8_t *buffer, int len)
     return 0;
 }
 
-static int parse_name_list(const char *buf, filename_t *&names, int *count);
+static int parse_name_list(const char *buf, filename_t *&names, int *count, bool ide64_types = false);
 
 int IecParser :: copy_command(const uint8_t *buffer, int len)
 {
@@ -604,6 +678,12 @@ int IecParser :: rename_command(const uint8_t *buffer, int len)
     }
     filename_t src;
     err = parse_full_path(remaining, src, NULL);
+    if (!err && exec->ide64_mode()) {
+        err = split_ide64_type(dest, ',');
+        if (!err) {
+            err = split_ide64_type(src, ',');
+        }
+    }
     if (err) {
         return err;
     }
@@ -646,7 +726,7 @@ int IecParser :: rename_dashed_command(const uint8_t *buffer, int len)
 
 // A comma separated list of [[n][path]:]pattern. It has no length limit (SI-150), so it is
 // allocated here, and the caller deletes it whatever the answer.
-static int parse_name_list(const char *buf, filename_t *&names, int *count)
+static int parse_name_list(const char *buf, filename_t *&names, int *count, bool ide64_types)
 {
     int n = 1;
     for (const char *p = buf; *p; p++) {
@@ -661,6 +741,9 @@ static int parse_name_list(const char *buf, filename_t *&names, int *count)
     int err = 0;
     for (int i = 0; (i < n) && !err; i++) {
         err = parse_full_path(parts[i], names[i], NULL);
+        if (!err && ide64_types) {
+            err = split_ide64_type(names[i], '=');
+        }
     }
     delete[] parts;
     *count = n;
@@ -676,7 +759,7 @@ int IecParser :: scratch_command(const uint8_t *buffer, int len)
     mstring cmd((const char *)buffer, 0, len-1);
     filename_t *filenames = NULL;
     int n = 0;
-    int err = parse_name_list(cmd.c_str(), filenames, &n);
+    int err = parse_name_list(cmd.c_str(), filenames, &n, exec->ide64_mode());
     if (!err) {
         err = exec->do_scratch(filenames, n);
     }

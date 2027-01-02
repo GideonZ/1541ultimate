@@ -167,6 +167,12 @@ through the ATN acknowledge logic, so its wait for DATA low ends and it sees ATN
   past the C64's check at T0+62 cycles (`$A278`); the C64 then waits for CLK high with no
   time limit, so holding it longer only costs time.
 - Any other M-E still answers 98.
+- File types: `GAME.D64` lists as `"GAME"` `D64`, as `ideservd` shows it, and a name can carry
+  such a type. IDEDOS's file manager (`man.asm`) sends the type it read from the listing: a copy
+  opens `NAME,D64`, a delete sends `S:NAME=D64` and a rename `R:NEW,D64=OLD,D64`, also for a
+  `PRG`. It leaves the types out only for a drive whose `UI` message names a 1541, 1570, 1571 or
+  1581. Names over 16 characters are shortened as `ideservd` does it. See SI-116a in `softiec_compatibility_spec.md`.
+  Directories are listed before files (SI-116b).
 
 With the mode off nothing changes: M-R answers zeros, so IDEDOS never starts its speeder.
 

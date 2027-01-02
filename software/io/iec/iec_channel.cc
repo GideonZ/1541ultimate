@@ -129,6 +129,7 @@ IecChannel::IecChannel(IecDrive *dr, int ch)
     channel = ch;
     f = NULL;
     dir = NULL;
+    dir_pass = 0;
     part_idx = 0;
     pointer = 0;
     state = e_idle;
@@ -796,12 +797,91 @@ bool iec_x00_probe(FileManager *fm, const char *path, char *cbm_name, filetype_t
     return true;
 }
 
+bool iec_ide64_names = false;
+
+// What a step of the shortening may leave out: the character at s[i].
+static bool ide64_may_drop(const uint8_t *s, int i, int step)
+{
+    uint8_t c = s[i];
+    switch (step) {
+    case 0: // anything but letters and digits
+        return !(((c & 0x7F) >= 'A') && ((c & 0x7F) <= 'Z')) && !((c >= '0') && (c <= '9'));
+    case 1: // vowels, but not the first character
+        return i && c && strchr("AEIOU", c);
+    case 2: // shifted vowels
+        return i && (c & 0x80) && (c != 0x80) && strchr("AEIOU", c & 0x7F);
+    case 3: // one of two equal characters
+        return c == s[i + 1];
+    default:
+        return i > 0;
+    }
+}
+
+// Shortens a PETSCII name to 16 characters the way ideservd does (shorten.c of ideservd 0.35i,
+// by Kajtar Zsolt, GPL v2 or later): each step leaves out as many characters of its kind as
+// needed, spread evenly over the name, so that names which differ at the end only stay apart.
+// A letter behind a character left out in the first step becomes a shifted one.
+static void ide64_shorten(uint8_t *s)
+{
+    int len = strlen((const char *)s);
+    for (int step = 0; (step < 5) && (len > 16); step++) {
+        int count = 0;
+        for (int i = 0; i < len; i++) {
+            count += ide64_may_drop(s, i, step) ? 1 : 0;
+        }
+        int drop = len - 16;
+        if (drop > count) {
+            drop = count;
+        }
+        int sum = count / 2;
+        int out = 0;
+        bool shift = false;
+        for (int i = 0; i < len; i++) { // out never passes i, so s[i] and s[i + 1] are intact
+            uint8_t c = s[i];
+            bool candidate = ide64_may_drop(s, i, step);
+            if (shift && (c >= 'A') && (c <= 'Z')) {
+                c |= 0x80;
+            }
+            shift = false;
+            s[out++] = c;
+            if (candidate) {
+                sum += drop;
+                if (sum >= count) {
+                    sum -= count;
+                    out--;
+                    shift = (step == 0);
+                }
+            }
+        }
+        s[out] = 0;
+        len = out;
+    }
+}
+
+// The C64 name of the first len characters of a host name, shortened where it is too long.
+static void ide64_render_name(const char *host, int len, char *name)
+{
+    char pet[INFO_SIZE];
+    memset(pet, 0, sizeof(pet));
+    mstring stem(host, 0, len - 1);
+    fat_to_petscii(stem.c_str(), false, pet, sizeof(pet) - 1, true);
+    ide64_shorten((uint8_t *)pet);
+    memset(name, 0, 24);
+    strncpy(name, pet, 16);
+}
+
 // The name and type a directory entry has on the bus: the name in its x00 header when it
 // is a wrapper, or the host name otherwise. Returns the size of the header, 0 or 26, which
 // the entry's size includes.
 int iec_entry_name(FileManager *fm, const char *dir_path, FileInfo *info, char *cbm_name, filetype_t& type)
 {
     IecPartition::CreateIecName(info, cbm_name, type);
+    // A name that was cut has all 16 characters. That of a file without a CBM type still has
+    // the extension here, and is shortened where the extension is taken off.
+    if (iec_ide64_names && cbm_name[15] && !(info->name_format & NAME_FORMAT_CBM) && (type != e_any)) {
+        const char *dot = (type == e_folder) ? NULL : strrchr(info->lfname, '.');
+        ide64_render_name(info->lfname, dot ? (int)(dot - info->lfname) : strlen(info->lfname), cbm_name);
+    }
     filetype_t wrapped;
     if ((info->attrib & AM_DIR) || (info->name_format & NAME_FORMAT_CBM) || !dir_path ||
         !x00_type_of_extension(info->extension, &wrapped)) {
@@ -813,6 +893,78 @@ int iec_entry_name(FileManager *fm, const char *dir_path, FileInfo *info, char *
         return 0;
     }
     return X00_HEADER_SIZE;
+}
+
+// IDE64 mode (SI-116a): the name and type of a host file whose extension is not a CBM type, as
+// the IDE64's PC server ideservd shows them: GAME.D64 is GAME of type D64. The type is up to
+// three characters, one alone is padded with shifted spaces, and empty for a file without an
+// extension. A dot in front is part of the name, and so is one the name mapping marked with
+// braces (SI-141).
+static void ide64_split_name(const char *host, char *name, char *type)
+{
+    memset(type, 0, 4);
+    const char *dot = strrchr(host, '.');
+    if (!dot || (dot == host) || strchr(dot, '{')) {
+        ide64_render_name(host, strlen(host), name);
+        return;
+    }
+    ide64_render_name(host, (int)(dot - host), name);
+    for (int i = 0; (i < 3) && dot[i + 1]; i++) {
+        uint8_t c = (uint8_t)toupper(dot[i + 1]);
+        type[i] = ((c <= ' ') || (c >= 0x7F) || strchr(":=*?,<", c)) ? (char)0xA4 : (char)c;
+    }
+    if (type[0] && !type[1]) {
+        type[1] = type[2] = (char)0xA0;
+    }
+}
+
+// The name and type any entry has in a listing in IDE64 mode.
+static void ide64_entry_name(FileManager *fm, const char *dir_path, FileInfo *info, char *name, char *type)
+{
+    static const char *types[] = { "SEQ", "PRG", "SEQ", "USR", "REL", "DIR" };
+    filetype_t ftype = e_any;
+    iec_entry_name(fm, dir_path, info, name, ftype);
+    if ((ftype == e_any) && !(info->name_format & NAME_FORMAT_CBM)) {
+        ide64_split_name(info->lfname, name, type);
+    } else {
+        strcpy(type, types[(int)ftype]);
+    }
+}
+
+// Whether a file can be created with this type: what a host file name takes unescaped.
+static bool ide64_type_is_legal(const char *type)
+{
+    for (int i = 0; type[i]; i++) {
+        uint8_t c = (uint8_t)type[i];
+        if ((c == 0xA0) && i) {
+            continue;
+        }
+        if ((c >= 0x60) || (!isalnum(c) && !strchr("!#$%&'()+-@_", c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Puts the type behind a host name. Without one, a dot in the name is marked with braces, or
+// what follows it would be the type.
+static void ide64_add_type(char *fatname, const char *type, int size)
+{
+    char ext[4];
+    int n = 0;
+    while (type[n] && ((uint8_t)type[n] != 0xA0)) {
+        ext[n] = type[n];
+        n++;
+    }
+    ext[n] = 0;
+    if (n) {
+        add_extension(fatname, ext, size);
+        return;
+    }
+    const char *dot = strrchr(fatname, '.');
+    if (dot && (dot != fatname) && !strchr(dot, '{') && ((int)strlen(fatname) + 3 <= size)) {
+        strcat(fatname, "{}");
+    }
 }
 
 // ConstructPath() names a file of any type with the pattern .???, which fstat() matches.
@@ -838,7 +990,8 @@ static FRESULT find_rendered_iec_child(FileManager *fm, const char *full_dir,
                                        const char *iec_pattern, filetype_t ftype,
                                        bool allow_dirs, bool allow_files,
                                        bool allow_wildcards,
-                                       mstring& actual_name, FileInfo *out_info)
+                                       mstring& actual_name, FileInfo *out_info,
+                                       const char *ide64_type = NULL)
 {
     if (!allow_wildcards && iec_name_has_wildcards(iec_pattern)) {
         return FR_NO_FILE;
@@ -864,7 +1017,15 @@ static FRESULT find_rendered_iec_child(FileManager *fm, const char *full_dir,
 
         char iec_name[24];
         filetype_t found_type = e_any;
-        iec_entry_name(fm, full_dir, &info, iec_name, found_type);
+        if (ide64_type) { // a name with a type is that of the listing in IDE64 mode
+            char listed_type[4];
+            ide64_entry_name(fm, full_dir, &info, iec_name, listed_type);
+            if (strcmp(ide64_type, listed_type) != 0) {
+                continue;
+            }
+        } else {
+            iec_entry_name(fm, full_dir, &info, iec_name, found_type);
+        }
         if (!is_dir && !iec_file_type_matches(ftype, found_type)) {
             continue;
         }
@@ -872,7 +1033,14 @@ static FRESULT find_rendered_iec_child(FileManager *fm, const char *full_dir,
             continue;
         }
         if (!pattern_match(iec_pattern, iec_name, false)) {
-            continue;
+            // A pattern may also match the name as it is cut without the mode, which starts as
+            // the host name does.
+            char cut_name[24];
+            filetype_t cut_type;
+            if (!iec_ide64_names || !iec_name_has_wildcards(iec_pattern) ||
+                !pattern_match(iec_pattern, IecPartition::CreateIecName(&info, cut_name, cut_type), false)) {
+                continue;
+            }
         }
 
         // CBM entries use the host mapping even for directories (for example a leading
@@ -892,6 +1060,37 @@ static FRESULT find_rendered_iec_child(FileManager *fm, const char *full_dir,
 
     delete dir;
     return FR_NO_FILE;
+}
+
+// Counts the entries of a directory that list under a name in IDE64 mode, whatever their type
+// (SI-116a), and gives the host name and the listed type of the first.
+static int ide64_count_listed(FileManager *fm, const char *full_dir, const char *name,
+                              mstring& actual_name, FileInfo *out_info, char *out_type)
+{
+    Directory *dir = NULL;
+    if (fm->open_directory(full_dir, &dir) != FR_OK) {
+        return 0;
+    }
+    int count = 0;
+    FileInfo info(INFO_SIZE);
+    while (dir->get_entry(info) == FR_OK) {
+        if ((info.attrib & AM_VOL) || !info.lfname[0]) {
+            continue;
+        }
+        char listed_name[24], listed_type[4];
+        ide64_entry_name(fm, full_dir, &info, listed_name, listed_type);
+        if (!pattern_match(name, listed_name, false)) {
+            continue;
+        }
+        if (++count == 1) {
+            char entry[80];
+            actual_name = info.generate_fat_name(entry, sizeof(entry));
+            out_info->copyfrom(&info);
+            strcpy(out_type, listed_type);
+        }
+    }
+    delete dir;
+    return count;
 }
 
 FRESULT resolve_directory_path(FileManager *fm, IecPartition *partition,
@@ -995,7 +1194,7 @@ static FRESULT resolve_existing_iec_path(FileManager *fm, IecPartition *partitio
     mstring actual_name;
     fres = find_rendered_iec_child(fm, full_dir.c_str(), name.filename.c_str(),
                                    ftype, allow_dirs, allow_files, allow_wildcards,
-                                   actual_name, out_info);
+                                   actual_name, out_info, name.typed ? name.type : NULL);
     if (fres != FR_OK) {
         return fres;
     }
@@ -1145,6 +1344,18 @@ int IecChannel::read_dir_entry(void)
             return -1;
         }
         fres = dir->get_entry(info);
+        if ((fres != FR_OK) && (dir_pass == 1)) { // the directories are listed, now the files
+            dir_pass = 2;
+            delete dir;
+            dir = NULL;
+            if (fm->open_directory(dir_path.c_str(), &dir) == FR_OK) {
+                return 1;
+            }
+            dir = NULL;
+        }
+        if ((fres == FR_OK) && dir_pass && (((info.attrib & AM_DIR) != 0) != (dir_pass == 1))) {
+            return 1;
+        }
     } else {
         // list partition and construct fake info
         if (part_idx >= MAX_PARTITIONS) {
@@ -1230,19 +1441,36 @@ int IecChannel::read_dir_entry(void)
     char cbm_name[24];
     filetype_t ftype = e_any;
     info.size -= iec_entry_name(fm, (state == e_dir) ? dir_path.c_str() : NULL, &info, cbm_name, ftype);
+    // In IDE64 mode a file of no CBM type lists as ideservd shows it (SI-116a); a pattern may
+    // also match the name it lists with otherwise, cut and with its extension.
+    bool other_type = (ftype == e_any) && (state == e_dir) && iec_ide64_names &&
+                      !(info.name_format & NAME_FORMAT_CBM);
+    char full_name[24];
+    char type_text[4];
+    if (iec_ide64_names) {
+        filetype_t full_type;
+        IecPartition::CreateIecName(&info, full_name, full_type);
+    }
+    if (other_type) {
+        ide64_split_name(info.lfname, cbm_name, type_text);
+    }
     if (ftype == e_any) {
         ftype = e_seq;
     }
 
     // filter by type
-    if (name_to_open.dir_opt.filetypes) {
-        if ((name_to_open.dir_opt.filetypes & (1 << (int)ftype)) == 0) {
+    if (name_to_open.dir_opt.filetypes || name_to_open.file.typed) {
+        bool wanted = other_type ? (name_to_open.file.typed && !strcmp(name_to_open.file.type, type_text))
+                                 : ((name_to_open.dir_opt.filetypes & (1 << (int)ftype)) != 0);
+        if (!wanted) {
             return 1;
         }
     }
     // filter by pattern
     if (name_to_open.file.filename.length() > 0) {
-        if (!pattern_match(name_to_open.file.filename.c_str(), cbm_name, false)) {
+        const char *pattern = name_to_open.file.filename.c_str();
+        if (!pattern_match(pattern, cbm_name, false) &&
+            !(iec_ide64_names && (state == e_dir) && pattern_match(pattern, full_name, false))) {
             return 1;
         }
     }
@@ -1293,7 +1521,13 @@ int IecChannel::read_dir_entry(void)
         buffer[pos++] = 32;
 
     const char *types[] = { "ANY", "PRG", "SEQ", "USR", "REL", "DIR" };
-    memcpy(&buffer[27 - chars], partition_type ? partition_type : types[(int)ftype], 3);
+    if (other_type) {
+        for (int i = 0; i < 3; i++) {
+            buffer[27 - chars + i] = type_text[i] ? type_text[i] : ' ';
+        }
+    } else {
+        memcpy(&buffer[27 - chars], partition_type ? partition_type : types[(int)ftype], 3);
+    }
     if (!partition_type && (info.attrib & AM_RDO)) {
         buffer[30 - chars] = '<'; // locked (SI-132)
     }
@@ -1323,6 +1557,9 @@ int IecChannel::read_dir_entry(void)
         break;
     case e_stamp_short:
         buffer[28 - chars] = 32; // space out second letter of file type
+        if (other_type && type_text[0]) { // the D of D64 would be that of a directory (SI-116a)
+            buffer[27 - chars] = '?';
+        }
         cbmdos_time(dt, (char *)buffer + 29 - chars, false);
         prefetch_max = pad_stamped_entry(buffer, 29 - chars + 13, 42);
         break;
@@ -1401,6 +1638,7 @@ int IecChannel :: setup_directory_read()
 
     FileSystem *fs = info.fs;
     bool labelled = false;
+    dir_pass = (iec_ide64_names && !fs->supports_direct_sector_access()) ? 1 : 0;
     if (fs->supports_direct_sector_access()) { // might be CBM image!
         dir->get_entry(info); // first one SHOULD be the volume label
         if ((info.attrib & AM_VOL) && (info.name_format & NAME_FORMAT_CBM)) {
@@ -1437,7 +1675,7 @@ int IecChannel :: setup_directory_read()
         dirinfo.attrib = AM_DIR;
         char cbm_name[24];
         filetype_t ftype = e_any;
-        IecPartition::CreateIecName(&dirinfo, cbm_name, ftype);
+        iec_entry_name(fm, NULL, &dirinfo, cbm_name, ftype);
         for (int i = 0; (i < 16) && cbm_name[i]; i++) {
             buffer[8 + i] = cbm_name[i];
         }
@@ -1504,7 +1742,13 @@ int IecChannel :: setup_file_access()
         name_to_open.file.filename = mstring(name_to_open.file.filename.c_str(), 0, 15);
     }
 
-    if (name_to_open.filetype == e_any) {
+    // A name with a type of its own, NAME,D64 in IDE64 mode, stays e_any (SI-116a).
+    if (name_to_open.file.typed && (name_to_open.access == e_write) &&
+        !ide64_type_is_legal(name_to_open.file.type)) {
+        drive->set_error(ERR_SYNTAX_ERROR_NAME, 0, 0);
+        return 0;
+    }
+    if ((name_to_open.filetype == e_any) && !name_to_open.file.typed) {
         if (channel < 2) {
             name_to_open.filetype = e_prg;
         } else if (name_to_open.access != e_read) { // for writes on other channels, default to seq.
@@ -1558,7 +1802,7 @@ int IecChannel :: setup_file_access()
 
     // Existing REL files also open by name alone (for example the E.DATA editor).
     // Resolve the type before choosing access flags and setting up record I/O.
-    if (name_to_open.filetype == e_any) {
+    if ((name_to_open.filetype == e_any) && (name_to_open.access != e_write)) {
         FileInfo info(INFO_SIZE);
         FRESULT fres = fm->fstat(full_path, info);
         if (fres == FR_NO_FILE) {
@@ -1613,6 +1857,13 @@ int IecChannel :: setup_file_access()
             // The write protect refuses the open below, and must leave the old file.
             if (wrapped && !drive->is_write_protected()) {
                 fm->delete_file(found_path.c_str());
+            }
+            // The host name can differ from the one made from the type, as GAME.JPEG lists as
+            // type JPE: the file that is there is the one replaced.
+            // So can that of a name that was shortened.
+            if (iec_ide64_names && !wrapped) {
+                work = found_path;
+                full_path = work.c_str();
             }
         }
     }
@@ -1801,7 +2052,7 @@ int IecChannel::open_file(void)  // name should be in buffer
     // A name that fills the buffer is refused, as a command is, rather than opened under
     // its first bytes (SI-022).
     int parse_err = (pointer >= CBMDOS_COMMAND_BUFFER_SIZE) ? ERR_SYNTAX_ERROR_CMDLENGTH :
-                    parse_open((const char *)buffer, name_to_open);
+                    parse_open((const char *)buffer, name_to_open, drive->ide64_mode());
     if (parse_err) {
         state = e_error;
         drive->set_error(parse_err, 0, 0);
@@ -2026,7 +2277,9 @@ const char *IecChannel :: ConstructPath(mstring& work, filename_t& name, filetyp
     // `type == TYPE_PRG && should_save_raw()`).
     bool raw = iec_name_is_raw(name.filename.c_str()) &&
                ((acc != e_write) || (ftype == e_prg) || (ftype == e_folder));
-    if (((acc == e_read) || (ftype != e_any)) && !raw) { // .??? is for reads only
+    if (name.typed) {
+        ide64_add_type(fatname, name.type, 48);
+    } else if (((acc == e_read) || (ftype != e_any)) && !raw) { // .??? is for reads only
         add_extension(fatname, ext, 48);
     }
 
@@ -2576,10 +2829,37 @@ int IecCommandChannel::do_rename(filename_t &src, filename_t &dest)
 {
     REFUSE_WHEN_WRITE_PROTECTED();
     mstring works, workd;
-    const char *src_path = ConstructPath(works, src, e_any, e_read);
+    const char *src_path = NULL;
     FileInfo info(INFO_SIZE);
-    FRESULT fres = src_path ? fm->fstat(src_path, info) : FR_NO_PATH;
-    if (fres == FR_OK) {
+    FRESULT fres = FR_NO_FILE;
+
+    // IDEDOS's file manager leaves the types out of a rename on a serial drive. The old name is
+    // then the listed one: the only file of that name is meant, and of two or more none is, as
+    // the first would often be the wrong one (SI-116a).
+    int listed = 0;
+    if (iec_ide64_names && !src.typed && !src.has_wildcard) {
+        GETPARTITION(src.partition, partition, 0);
+        mstring dir, entry;
+        if (resolve_directory_path(fm, partition, src.path, dir) == FR_OK) {
+            listed = ide64_count_listed(fm, dir.c_str(), src.filename.c_str(), entry, &info, src.type);
+        }
+        if (listed > 1) {
+            return ERR_SYNTAX_ERROR_NAME;
+        }
+        if (listed == 1) {
+            src.typed = true; // which the new name keeps when it has none
+            works = dir;
+            append_path_component(works, entry.c_str());
+            fres = FR_OK;
+        }
+    }
+    if (!listed) {
+        src_path = ConstructPath(works, src, e_any, e_read);
+        fres = src_path ? fm->fstat(src_path, info) : FR_NO_PATH;
+    }
+    if (listed) {
+        // found above
+    } else if (fres == FR_OK) {
         use_found_name(works, info);
     } else {
         GETPARTITION(src.partition, partition, 0);
@@ -2599,9 +2879,28 @@ int IecCommandChannel::do_rename(filename_t &src, filename_t &dest)
     filetype_t ftype = e_any;
     bool wrapped = iec_x00_probe(fm, src_path, cbm_name, &ftype, NULL);
     if (!wrapped) {
-        IecPartition::CreateIecName(&info, cbm_name, ftype);
+        iec_entry_name(fm, NULL, &info, cbm_name, ftype);
     }
     // ftype is now set to the type of the original file.
+
+    // In IDE64 mode a host file takes the type given with its new name, or else keeps the one
+    // given with the old (SI-116a). A directory, an x00 file and a file in a disk image keep
+    // the type they have.
+    char src_type[4] = "";
+    if (src.typed || dest.typed) {
+        if ((info.attrib & AM_DIR) || wrapped || (info.name_format & NAME_FORMAT_CBM)) {
+            dest.typed = false;
+        } else {
+            ide64_entry_name(fm, NULL, &info, cbm_name, src_type);
+            if (!dest.typed) {
+                dest.typed = true;
+                strcpy(dest.type, src_type);
+            }
+            if (!ide64_type_is_legal(dest.type)) {
+                return ERR_SYNTAX_ERROR_NAME;
+            }
+        }
+    }
 
     // A directory takes its name without a type extension, so a FAT host would drop a
     // trailing dot or space from it and the directory could not be found again (SI-141).
@@ -2628,10 +2927,15 @@ int IecCommandChannel::do_rename(filename_t &src, filename_t &dest)
         dest_dir_len--;
     }
     bool in_place = (src_dir_len == dest_dir_len) && !strncasecmp(src_path, dest_dir.c_str(), src_dir_len);
-    if (!in_place || (strcasecmp(cbm_name, dest.filename.c_str()) != 0)) {
+    bool same_name = in_place && !strcasecmp(cbm_name, dest.filename.c_str());
+    if (!same_name || (dest.typed && strcmp(src_type, dest.type))) {
+        // A CBM type meets every entry of the name. Another type meets its own only, and so
+        // does a change of the type alone, as the old name is still there.
+        bool own_type = dest.typed && (same_name || !is_cbm_type(dest.type));
         mstring taken;
         if (find_rendered_iec_child(fm, dest_dir.c_str(), dest.filename.c_str(), e_any,
-                                    true, true, false, taken, NULL) == FR_OK) {
+                                    true, true, false, taken, NULL,
+                                    own_type ? dest.type : NULL) == FR_OK) {
             return ERR_FILE_EXISTS;
         }
     }
@@ -2663,14 +2967,19 @@ int IecCommandChannel::do_rename(filename_t &src, filename_t &dest)
 // not changed while it is being read. The host name of a pattern escapes its wildcards
 // (SI-142), so the pattern is matched here rather than by the host file system.
 // `protected_medium` is set when the medium refused a delete as write protected.
+// ide64_type is NULL, or the type the file must list with in IDE64 mode (SI-116a). In that mode
+// `ambiguous` is set, and nothing goes, when a name without wildcards is what two long host
+// names of one type both became.
 static int scratch_matching(FileManager *fm, const char *dir_path, const char *pattern,
-                            bool *protected_medium)
+                            const char *ide64_type, bool *protected_medium,
+                            bool *ambiguous)
 {
     Directory *dir = NULL;
     if (fm->open_directory(dir_path, &dir) != FR_OK) {
         return 0;
     }
     IndexedList<mstring *> victims(8, NULL);
+    uint8_t long_names = 0; // the types of which a victim has a name of 16 characters
     IndexedList<mstring *> locked(4, NULL);
     FileInfo info(INFO_SIZE);
     while (dir->get_entry(info) == FR_OK) {
@@ -2691,11 +3000,25 @@ static int scratch_matching(FileManager *fm, const char *dir_path, const char *p
         }
         char cbm_name[24];
         filetype_t ftype = e_any;
-        iec_entry_name(fm, dir_path, &info, cbm_name, ftype);
+        char listed_type[4];
+        if (ide64_type) {
+            ide64_entry_name(fm, dir_path, &info, cbm_name, listed_type);
+        } else {
+            iec_entry_name(fm, dir_path, &info, cbm_name, ftype);
+        }
         if (info.attrib & AM_RDO) {
             locked.append(full);
-        } else if (!behind_locked && pattern_match(pattern, cbm_name, false)) {
+        } else if (!behind_locked && (!ide64_type || !strcmp(ide64_type, listed_type)) &&
+                   pattern_match(pattern, cbm_name, false)) {
             victims.append(full);
+            if (iec_ide64_names && cbm_name[15] && !(info.name_format & NAME_FORMAT_CBM) &&
+                !iec_name_has_wildcards(pattern)) {
+                uint8_t bit = 1 << (int)ftype; // all the same when a type was given
+                if (long_names & bit) {
+                    *ambiguous = true;
+                }
+                long_names |= bit;
+            }
         } else {
             delete full;
         }
@@ -2704,7 +3027,7 @@ static int scratch_matching(FileManager *fm, const char *dir_path, const char *p
 
     int scratched = 0;
     for (int i = 0; i < victims.get_elements(); i++) {
-        FRESULT fres = fm->delete_file(victims[i]->c_str());
+        FRESULT fres = *ambiguous ? FR_DENIED : fm->delete_file(victims[i]->c_str());
         if (fres == FR_OK) {
             scratched++;
         } else if (fres == FR_WRITE_PROTECTED) {
@@ -2729,17 +3052,22 @@ int IecCommandChannel::do_scratch(filename_t filenames[], int n)
     mstring work;
     int scratched = 0;
     bool protected_medium = false;
-    for(int i=0;i<n;i++) {
+    bool ambiguous = false;
+    for(int i=0;i<n && !ambiguous;i++) {
         GETPARTITION(filenames[i].partition, partition, 0);
         if (resolve_directory_path(fm, partition, filenames[i].path, work) != FR_OK) {
             drive->set_error(ERR_DIRECTORY_ERROR, partition->GetPartitionNumber(), 0);
             return 0;
         }
         scratched += scratch_matching(fm, work.c_str(), filenames[i].filename.c_str(),
-                                      &protected_medium);
+                                      filenames[i].typed ? filenames[i].type : NULL,
+                                      &protected_medium, &ambiguous);
     }
     if (protected_medium) {
         return ERR_WRITE_PROTECT_ON; // a disk locked by EL:$ (SI-077a)
+    }
+    if (ambiguous) {
+        return ERR_SYNTAX_ERROR_NAME;
     }
     // Scratching nothing is not an error: the answer is 01 with a count of zero (SI-033).
     set_error(ERR_FILES_SCRATCHED, scratched);

@@ -28,6 +28,9 @@ class IecCommandChannel;
 
 // x00 wrappers (SI-144): the header in front of the data of a P00, S00, U00 or R00 file.
 bool iec_x00_probe(FileManager *fm, const char *path, char *cbm_name, filetype_t *type, uint8_t *record_length);
+// IDE64 mode (SI-116a): a host name of more than 16 characters is shortened as ideservd does it
+// rather than cut. Set by IecDrive::effectuate_settings().
+extern bool iec_ide64_names;
 int iec_entry_name(FileManager *fm, const char *dir_path, FileInfo *info, char *cbm_name, filetype_t& type);
 
 static inline bool is_valid_partition_number(int p)
@@ -337,6 +340,7 @@ class IecChannel {
 
     // The directory a listing reads, which x00 names are probed in (SI-144).
     mstring dir_path;
+    uint8_t dir_pass; // IDE64 mode lists the directories first: 1 = directories, 2 = files, 0 = all (SI-116b)
 
     // temporaries
     uint8_t flags;
