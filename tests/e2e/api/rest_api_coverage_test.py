@@ -147,6 +147,8 @@ NEGATIVE_ONLY: dict[Key, str] = {
     ("POST", "/v1/runners:sidplay"): "as the PUT form",
     ("POST", "/v1/runners:modplay"): "as the PUT form",
     ("POST", "/v1/runners:run_crt"): "as the PUT form",
+    ("PUT", "/v1/machine:update"):
+        "replaces the firmware; a run belongs at a machine someone stands at",
 }
 
 # Maps an API_CALL handler to the operation path the contract gives it, for the
@@ -684,6 +686,50 @@ def _machine_control_cases() -> list[Case]:
             raise Failure("the C64 did not reach the BASIC prompt after a reboot")
     case(("PUT", "/v1/machine:reboot"), "the C64 comes back to READY", "happy",
          _reboot, exclusive=True)
+
+    # Every refusal below is decided before the update file is opened, so none
+    # of them can start an updater. Each one is told by its message as well as
+    # its status: firmware without the call answers 404 for the unknown command,
+    # which a missing file answers too.
+    def _update_refusal(ctx: Ctx, params: dict[str, object], status: int,
+                        says: str, *, may_lack_restart: bool = True) -> None:
+        code, _, body = ctx.api.rest.request("PUT", "/v1/machine:update",
+                                             params=params)
+        try:
+            errors = json.loads(body).get("errors") or []
+        except (ValueError, AttributeError):
+            errors = []
+        text = "; ".join(str(e) for e in errors)
+        # A machine that cannot restart itself after an update refuses every
+        # well-formed call as a whole, and says which part is missing.
+        if may_lack_restart and code == 501 and re.search(r"restart|WiFi module", text):
+            return
+        if code != status or says not in text:
+            raise Failure(f"PUT /v1/machine:update with {params} answered HTTP "
+                          f"{code} {text!r}, expected {status} with {says!r}: "
+                          f"{body[:160]!r}")
+
+    def _update_missing(ctx: Ctx) -> None:
+        _update_refusal(ctx, {"file": MISSING + ".ue2"}, 404, "Cannot open file")
+    case(("PUT", "/v1/machine:update"), "refuses a missing file", "negative",
+         _update_missing)
+
+    # The values are looked at before the machine is, so these two are 400 on
+    # every product.
+    def _update_bad_choice(ctx: Ctx) -> None:
+        _update_refusal(ctx, {"file": MISSING + ".ue2", "flash_disk": "maybe"},
+                        400, "Invalid value for flash_disk", may_lack_restart=False)
+        _update_refusal(ctx, {"file": MISSING + ".ue2", "config": "maybe"},
+                        400, "Invalid value for config", may_lack_restart=False)
+    case(("PUT", "/v1/machine:update"), "refuses an unknown flash_disk or config value",
+         "negative", _update_bad_choice)
+
+    def _update_wrong_type(ctx: Ctx) -> None:
+        ctx.suite.ensure_mount_image(ctx)
+        _update_refusal(ctx, {"file": MOUNT_IMAGE}, 415,
+                        "Not an update file for this product")
+    case(("PUT", "/v1/machine:update"), "refuses a file that is not an update",
+         "negative", _update_wrong_type)
 
     return c
 

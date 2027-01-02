@@ -878,6 +878,30 @@ void wifi_free(void *driver, void *buffer)
 }
 
 extern "C" {
+// Why this machine cannot restart itself after an update, or NULL when it can.
+// It is the module that restarts it. Callers that are also built for products
+// without a module declare this weak.
+const char *wifi_cannot_restart_machine(void)
+{
+    if (wifi.getState() < eWifi_AppDetected) {
+        return "The WiFi module does not answer";
+    }
+#if U64 == 2
+    return NULL; // the control module switches the machine
+#elif defined(CMD_GET_FPGA_ID)
+    // The module of the Ultimate-II+L restarts the cartridge through the JTAG
+    // port of its FPGA. An older module does not know the question, and one
+    // that does says whether it sees the FPGA there.
+    uint32_t idcode = 0;
+    if (wifi_get_fpga_id(&idcode) != 0) {
+        return "The WiFi module cannot restart the cartridge";
+    }
+    return NULL;
+#else
+    return "This product cannot restart itself after an update";
+#endif
+}
+
     void print_uart_status()
     {
         wifi.PrintUartStatus();

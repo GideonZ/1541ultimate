@@ -52,6 +52,7 @@ info:
     - `idempotent`: The same request produces the same result however often it arrives.
     - `machine-state`: Takes over or halts the C64.
     - `persistent`: Writes flash, so the effect survives a power cycle.
+    - `power`: Turns the machine off.
   contact:
     name: '1541 Ultimate firmware'
     url: 'https://github.com/GideonZ/1541ultimate'
@@ -2340,6 +2341,147 @@ paths:
                   value:
                     errors:
                       - SubSystem does not exist
+  '/v1/machine:update':
+    put:
+      tags:
+        - Machine
+      summary: Install a firmware update file
+      description: |2-
+        Starts the updater in an update file that is on the device, the way Run Update in the menu does, and has it run without asking anything. Upload the file first, over FTP.
+
+        Only a machine that can restart itself when the update is done takes this call; the others answer 501. It is the WiFi module that restarts the machine. An Ultimate 64 Elite-II and a C64 Ultimate are turned off and on again by their control module. An Ultimate-II+L is restarted by its WiFi module, which has the cartridge's FPGA load itself again while the C64 stays on; a cartridge without the module, or with a module firmware from before this call, answers 501. The Ultimate-II, the Ultimate-II+ and the first Ultimate 64 have no such way.
+
+        The parameters are the answers to the questions the updater asks on the screen. Left out, the Flash Disk and the configuration are kept. With `config` set to `reset`, every setting goes back to its default, the network settings and the network password among them: the device may then come up with another address, and it takes calls without a password. "Power On After Power Loss" is then back at Off as well. The updater stops with a message on the screen, and leaves the machine on, when it cannot go on: the Flash Disk is unreadable and was to be kept, for one.
+
+        The file is read through once before the answer, which takes some seconds for a file on a USB stick; no other call is answered meanwhile. The updater starts a second after the answer, and from then on the device does not answer until the new firmware runs. While a menu is open on the machine the call is refused with 423; close it first, with `PUT /v1/machine:menu_button` for one.
+
+        Only an update file whose updater knows how to run unattended is started. Older files are refused with 415 and nothing is changed; install those from the menu.
+
+        **Caution (destructive, persistent, machine-state, power):** Replaces the firmware with the one in the file. Whatever the machine was running is lost, and the update cannot be stopped once it has started.
+      operationId: updateFirmware
+      x-ultimate-caution:
+        hints:
+          - destructive
+          - persistent
+          - machine-state
+          - power
+        note: Replaces the firmware with the one in the file. Whatever the machine was running is lost, and the update cannot be stopped once it has started.
+      parameters:
+        - name: file
+          in: query
+          required: true
+          description: 'Path of the update file on the device. It is the file for this product, which its extension says: an update file for another product is refused with 415.'
+          schema:
+            type: string
+          example: /Usb0/update.ue2
+        - name: flash_disk
+          in: query
+          required: false
+          description: What happens to the Flash Disk, which holds the ROMs and the other files under /Flash.
+          schema:
+            type: string
+            enum:
+              - keep
+              - reformat
+            default: keep
+          example: keep
+        - name: config
+          in: query
+          required: false
+          description: What happens to the configuration.
+          schema:
+            type: string
+            enum:
+              - keep
+              - reset
+            default: keep
+          example: keep
+        - name: wifi_module
+          in: query
+          required: false
+          description: 'Ultimate-II+L only: whether the WiFi module is flashed as well. The Ultimate 64 Elite-II and the C64 Ultimate decide that themselves.'
+          schema:
+            type: string
+            enum:
+              - keep
+              - update
+            default: keep
+          example: keep
+      responses:
+        '200':
+          description: The updater starts in a second.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Invalid value for flash_disk:
+                  value:
+                    errors:
+                      - Invalid value for flash_disk
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Cannot open file:
+                  value:
+                    errors:
+                      - Cannot open file
+        '415':
+          description: Unsupported media type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                The updater in this file cannot run unattended:
+                  value:
+                    errors:
+                      - The updater in this file cannot run unattended
+        '423':
+          description: Locked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                A menu is open on the machine:
+                  value:
+                    errors:
+                      - A menu is open on the machine
+        '501':
+          description: Not implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                This product cannot restart itself after an update:
+                  value:
+                    errors:
+                      - This product cannot restart itself after an update
+        '507':
+          description: Insufficient storage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                Out of memory:
+                  value:
+                    errors:
+                      - Out of memory
   '/v1/machine:writemem':
     post:
       tags:

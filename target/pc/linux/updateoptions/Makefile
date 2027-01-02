@@ -1,6 +1,6 @@
 #
 # Host build of the hand-over of the answers to an unattended updater: the
-# marker an updater carries and the flags behind it. Runs anywhere g++ runs.
+# marker in the update file, and the search for it. Runs anywhere g++ runs.
 #
 #   make          build
 #   make test     build and run
@@ -11,7 +11,8 @@ OUTPUT  = output
 
 PATH_SW = ../../../../software
 
-VPATH   = $(PATH_SW)/test/update_options $(PATH_SW)/infra
+# The test directory first: its file.h and subsys.h stand in for the real ones.
+VPATH   = $(PATH_SW)/test/update_options $(PATH_SW)/filetypes $(PATH_SW)/infra
 
 CPP     = g++
 COPTIONS = -std=c++11 -g -O0 -Wall -Wextra -Wno-unused-parameter \
