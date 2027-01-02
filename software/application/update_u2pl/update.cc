@@ -74,7 +74,7 @@ void do_update(void)
     flash2->protect_disable();
     check_flash_disk();
 
-    if(user_interface->popup("Flash " APPL_VERSION "?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+    if (ask("Flash " APPL_VERSION "?", true)) {
         clear_field();
         create_dir(ROMS_DIRECTORY);
         create_dir(CARTS_DIRECTORY);
@@ -95,8 +95,7 @@ void do_update(void)
         write_protect(flash2, 2048);
         if (!flashed) {
             // No restart into what is now in the flash.
-            user_interface->popup("Flashing failed: the firmware in the flash is incomplete.", BUTTON_OK);
-            turn_off();
+            fail("Flashing failed: the firmware in the flash is incomplete.");
         }
         updated = true;
     }
@@ -119,7 +118,7 @@ void do_update(void)
     }
 
     if (esp32.Download() == 0) {
-        if(user_interface->popup("Want to update the WiFi Module?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+        if (ask("Want to update the WiFi Module?", (update_flags() & UPDATE_WIFI_MODULE) != 0)) {
             uint32_t total_size = (uint32_t)&_bootloader_bin_size + (uint32_t)&_partition_table_bin_size + (uint32_t)&_bridge_bin_size;
             user_interface->show_progress("Flashing ESP32", total_size / 1024);
             int status = 0;
@@ -133,9 +132,9 @@ void do_update(void)
             user_interface->hide_progress();
             printf("Flashing ESP32 Status: %d.\n", status);
             if (status == 0) {
-                user_interface->popup("Flashing ESP32 Success!", BUTTON_OK);
+                notify("Flashing ESP32 Success!");
             } else {
-                user_interface->popup("Flashing ESP32 Failed!", BUTTON_OK);
+                notify("Flashing ESP32 Failed!");
             }
         }
         esp32.EnableRunMode();
@@ -146,6 +145,9 @@ void do_update(void)
 
     if (updated && module_runs) {
         restart_by_module();
+    }
+    if (unattended() && !updated) {
+        fail("Nothing was flashed.");
     }
     turn_off();
 }

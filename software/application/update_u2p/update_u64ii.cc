@@ -84,13 +84,13 @@ void update_esp32_impl(void)
         user_interface->hide_progress();
         printf("Flashing ESP32 Status: %d.\n", status);
         if (status == 0) {
-            user_interface->popup("Flashing ESP32 Success!", BUTTON_OK);
+            notify("Flashing ESP32 Success!");
         } else {
-            user_interface->popup("Flashing ESP32 Failed!", BUTTON_OK);
+            notify("Flashing ESP32 Failed!");
         }
         esp32.EnableRunMode();
     } else {
-        user_interface->popup("Could not set ESP32 to download mode", BUTTON_OK);
+        notify("Could not set ESP32 to download mode");
     }
 }
 
@@ -172,7 +172,7 @@ void do_update(void)
         break;
 #endif
     default:
-        user_interface->popup("FPGA Type not supported.", BUTTON_OK);
+        notify("FPGA Type not supported.");
         goto off;
     }
     console_print(screen, "\033\037Checksum of Application:  ");
@@ -187,7 +187,7 @@ void do_update(void)
 
 #if SILENT
 #else
-    if(user_interface->popup("About to update. Continue?", BUTTON_YES | BUTTON_NO) == BUTTON_YES)
+    if (ask("About to update. Continue?", true))
 #endif
     {
         clear_field();
@@ -223,13 +223,12 @@ void do_update(void)
             break;
 #endif
         default:
-            user_interface->popup("FPGA Type not supported.", BUTTON_OK);
+            notify("FPGA Type not supported.");
             goto off;
         }
         if (!flashed) {
             // No restart into what is now in the flash.
-            user_interface->popup("Flashing failed: the firmware in the flash is incomplete.", BUTTON_OK);
-            turn_off();
+            fail("Flashing failed: the firmware in the flash is incomplete.");
         }
 #ifndef NO_ESP
         update_esp32();
@@ -245,6 +244,9 @@ off:
     wifi_command_init();
     if (updated) {
         finish();
+    }
+    if (unattended()) {
+        fail("Nothing was flashed.");
     }
     turn_off();
 }

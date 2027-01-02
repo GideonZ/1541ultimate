@@ -78,6 +78,7 @@ host_tests:
 	@$(MAKE) -C software/io/usb/tests
 	@$(MAKE) -C target/pc/linux/configiotest test
 	@$(MAKE) -C target/pc/linux/powerstate test
+	@$(MAKE) -C target/pc/linux/updateoptions test
 	@$(MAKE) -C target/pc/linux/wolmagic test
 	@$(MAKE) -C target/pc/linux/wifireply test
 	@$(MAKE) -C software/wifi/size_tests test
