@@ -168,11 +168,11 @@ OVERRUN_LIMIT = REPLY_QUEUE_BYTES + 128
 # not wait for one in flight.
 DELIVERY_SETTLE_SECONDS = 0.4
 PEER_TIMEOUT_SECONDS = 10.0
-# The most one RECV_FROM on an empty socket may take, over the suite's transport. The transport
-# (a DMA cycle per byte over REST) dominates, and WRITE_WAIT_SECONDS below is what this file allows
-# for one reply, so this is a third of it: it catches a hang or a long block. It cannot tell the
-# socket's 40 ms receive wait from none, which a host cannot time over REST; the host test
-# (MSG_DONTWAIT on the call) and a timing from the 6510 do.
+# The most RECV_FROM on an empty socket may take from its push to its reply, about 0.15 s over
+# REST. Collecting the reply is left out: it is a REST call per byte, so it measures this host's
+# load. The limit is a third of WRITE_WAIT_SECONDS below: it catches a hang or a long block. It
+# cannot tell the socket's 40 ms receive wait from none, which a host cannot time over REST; the
+# host test (MSG_DONTWAIT on the call) and a timing from the 6510 do.
 EMPTY_RECV_FROM_SECONDS = 1.0
 # How long one WRITE of write_reaches_peer is given before it is sent again.
 WRITE_WAIT_SECONDS = 3.0
@@ -339,6 +339,7 @@ class RecvFrom:
     def __init__(self, transaction) -> None:
         self.reply = transaction.data
         self.status_text = transaction.status_text
+        self.elapsed = transaction.elapsed
         self.block_lengths = [len(b.data) for b in transaction.blocks]
         self.count = None
         self.source = None
@@ -1873,17 +1874,15 @@ def run_recv_from_empty(net: Net, peer: Peer) -> bool:
     handle, _ = net.open_receive_only()
     try:
         device = device_address(net, handle, peer)
-        started = time.monotonic()
         nothing = net.recv_from(handle, SMALL_READ)
-        elapsed = time.monotonic() - started
         with check("an empty socket is FF FF alone, with 02,NO DATA"):
             detail(nothing.describe())
             if nothing.reply != b"\xff\xff" or not nothing.status_text.startswith(STATUS_NO_DATA_PREFIX):
                 raise Failure(nothing.describe())
         with check(f"an empty RECV_FROM answers, with no long block, within {EMPTY_RECV_FROM_SECONDS:.1f} s"):
-            detail(f"empty RECV_FROM took {elapsed * 1000:.0f} ms over the transport")
-            if elapsed >= EMPTY_RECV_FROM_SECONDS:
-                raise Failure(f"took {elapsed:.2f} s")
+            detail(f"empty RECV_FROM took {nothing.elapsed * 1000:.0f} ms to its reply")
+            if nothing.elapsed >= EMPTY_RECV_FROM_SECONDS:
+                raise Failure(f"took {nothing.elapsed:.2f} s")
         sixth = net.uci.transact(bytes([TARGET_NETWORK, NET_CMD_RECV_FROM, handle, SMALL_READ, 0, 0]))
         with check("a sixth byte answers 81"):
             if sixth.status_text != STATUS_INVALID_PARAMS or sixth.data:

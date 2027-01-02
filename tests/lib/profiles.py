@@ -21,14 +21,14 @@ too. That is what lets a scenario name the shallowest profile it belongs to
 rather than list every profile it appears in.
 
     smoke        1 min    after a deploy, a reflash, or a recovery
-    quick        5 min    the default, before pushing
-    standard     15 min   the merge gate, and CI on a pull request
-    deep         60 min   nightly
-    exhaustive   90 min   before a release, or chasing a ghost
+    quick        6 min    the default, before pushing
+    standard     65 min   the merge gate, and CI on a pull request
+    deep         3 h      nightly
+    exhaustive   4 h      before a release, or chasing a ghost
 
-Those are measured rather than intended, from a full Ultimate 64 run on
-2026-09-02: every suite this file selects, at its own recorded duration,
-multiplied by the transports the profile sweeps. They move when the tree does,
+The first three are measured on an Ultimate 64 on 2026-12-31. The last two are
+estimates: a `standard` run per transport the profile sweeps, plus the suites
+that only the deeper profiles run. They move when the tree does,
 so treat them as the shape of the ladder rather than as a promise: what a run
 actually cost is in its own summary, and `run-tests --list-profiles --measured`
 reads it back out of recorded runs.
@@ -58,6 +58,21 @@ EXHAUSTIVE = "exhaustive"
 # In order, shallowest first. Membership is cumulative along this list.
 ORDER: tuple[str, ...] = (SMOKE, QUICK, STANDARD, DEEP, EXHAUSTIVE)
 
+# What a user cannot do without, and the smoke suite that shows it works.
+# registry_test.py fails when one of these is not in the smoke profile.
+CORE_FUNCTIONS = {
+    "read and write C64 memory over REST": "readmem-writemem",
+    "open and read the menu": "menu-screen",
+    "drive the file browser": "ui-backend-smoke",
+    "send joystick input": "input",
+    "store, list and delete files over FTP": "ftp-server",
+    "start a program and read a disk in the emulated 1541": "d64-read",
+    "answer on the bus as the Software IEC drive": "d64-read",
+    "start a cartridge": "ocean-cartridge",
+    "answer Ultimate Command Interface commands": "uci-targets",
+    "stream video and audio": "stream-routing",
+}
+
 # What a bare `run-tests` does. Deliberately not the deepest: the default is
 # the one a person runs before pushing, and a default that takes twenty minutes
 # is a default that gets skipped.
@@ -78,7 +93,7 @@ MODES = {
     # Two transports rather than three: a second pass over the UI suites is
     # what catches a transport-specific defect, and the third costs as much
     # again for the narrowest return. Measured on an Ultimate 64, one overlay
-    # pass over every suite is about 31 minutes.
+    # pass over the `standard` suites is about 65 minutes.
     DEEP: ("overlay", "freeze"),
     EXHAUSTIVE: ("overlay", "freeze", "telnet"),
 }
