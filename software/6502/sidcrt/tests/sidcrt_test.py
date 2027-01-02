@@ -702,6 +702,61 @@ class NeedsTest(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------------------------
+# the RESTORE key: the NMI vector at $FFFA points to an RTI at $FFFC, where the CPU never takes
+# the reset vector from
+
+KERNAL_NMI = 0xFE47
+OF_THE_TUNE = bytes([0x00, 0x30, 0x12])     # what the tune has at $FFFA-$FFFC
+
+
+def nmi_setup(header=None):
+    """Runs setNmiVector of the cartridge for a header, with the KERNAL's vector at $0318 and
+    OF_THE_TUNE at $FFFA-$FFFC. Returns the memory."""
+    cart = Cartridge(header)
+    cart.mem[0x0318], cart.mem[0x0319] = KERNAL_NMI & 0xFF, KERNAL_NMI >> 8
+    cart.mem[0xFFFA:0xFFFD] = OF_THE_TUNE
+    cart.call("setNmiVector")
+    return cart.mem
+
+
+def load_end(end):
+    """The end of the load range (exclusive) in the header, $10000 stored as $0000."""
+    return {0x7E: end & 0xFF, 0x7F: (end >> 8) & 0xFF}
+
+
+class RestoreTest(unittest.TestCase):
+
+    def check_rti(self, mem):
+        self.assertEqual(0xFFFC, mem[0xFFFA] | mem[0xFFFB] << 8, "the NMI vector")
+        self.assertEqual(0x40, mem[0xFFFC], "no RTI at $FFFC")
+        self.assertEqual(KERNAL_NMI, mem[0x0318] | mem[0x0319] << 8, "the vector of the KERNAL is kept")
+
+    def test_restore_does_nothing_for_a_psid_tune(self):
+        self.check_rti(nmi_setup())
+
+    def test_restore_does_nothing_for_an_rsid_tune(self):
+        # e.g. Combat School: $01 = $35 in init, no NMI vector of its own
+        self.check_rti(nmi_setup({0x00: ord("R"), 0x0C: 0x00, 0x0D: 0x00}))
+
+    def test_a_tune_that_loads_up_to_fffa_gets_the_vector(self):
+        self.check_rti(nmi_setup(load_end(0xFFFA)))     # its last byte is $FFF9
+
+    def test_a_tune_that_loads_over_the_vector_keeps_its_own(self):
+        for end in (0xFFFB, 0xFFFD, 0xFFFF, 0x10000):
+            with self.subTest(end="$%05x" % end):
+                self.assertEqual(OF_THE_TUNE, bytes(nmi_setup(load_end(end))[0xFFFA:0xFFFD]))
+
+    def test_the_cartridge_sets_the_vector_up_with_the_player(self):
+        # setPlayerVars, which both the SID and the MUS cartridge call, includes setNmiVector
+        cart = Cartridge()
+        cart["PLAYER_LOCATION"] = 0x13
+        cart.call("copyPlayer")
+        cart.call("setPlayerVars")
+        self.assertEqual(0xFFFC, cart.mem[0xFFFA] | cart.mem[0xFFFB] << 8)
+        self.assertEqual(0x40, cart.mem[0xFFFC])
+
+
+# --------------------------------------------------------------------------------------------
 # prepareSidHeader
 
 class PrepareSidHeaderTest(unittest.TestCase):

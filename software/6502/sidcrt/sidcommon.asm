@@ -1380,6 +1380,29 @@ relocateExtraPlayer
                 sta relocator.END_HI
                 jmp relocator.relocateCode
 
+; The RESTORE key does nothing while the tune has the KERNAL banked out, when the CPU takes the NMI
+; vector from the RAM at $FFFA: it points to an RTI in the RAM at $FFFC, which the CPU never takes
+; the reset vector from (a reset banks the KERNAL in). A write goes to that RAM, whatever $01 is.
+; With the KERNAL banked in, its own NMI routine returns. Not when the tune loads over $FFFA-$FFFC:
+; a load range that ends after $FFFA, from $FFFB up to $10000 (stored as $0000). A tune that sets
+; its own vector in init replaces it.
+setNmiVector    ldy #$7f
+                jsr readHeader      ; hi-byte of the end of the load range, which is exclusive
+                beq +               ; $10000
+                cmp #$ff
+                bne setNmiRti
+                dey
+                jsr readHeader
+                cmp #$fb
+                bcs +
+setNmiRti       lda #$40            ; RTI
+                sta $fffc
+                lda #$fc
+                sta $fffa
+                lda #$ff
+                sta $fffb
++               rts
+
 ; Byte offsets of relocation words in the player header (patched last to first).
 playerRelocFields
                 .byte player.offReloc1 - player, player.offCiaLU1 - player, player.offCiaLU2 - player
@@ -1458,6 +1481,8 @@ noBasic         ldy #$7e            ; read lo-byte of load end address
                 jsr readHeader
                 ldy #player.offhiEnd - player
                 jsr setPlayerValue
+
+                jsr setNmiVector
 
                 jsr getInitHi
                 jsr getBankInit
