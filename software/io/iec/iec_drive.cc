@@ -7,6 +7,10 @@
 #include "init_function.h"
 #include "json.h"
 #include "iec_ui.h"
+#ifndef RUNS_ON_PC
+#include "itu.h"
+#include "timers.h"
+#endif
 
 #ifndef FS_ROOT
 #define FS_ROOT "/USB0/"
@@ -143,6 +147,27 @@ const IEC_ERROR_MSG last_error_msgs[] = {
         { 78, msg_c3, NR_OF_EL(msg_c3) - 1 }
 };
 
+#ifndef RUNS_ON_PC
+#if U64
+extern void caseled_softiec(bool on); // u64_config.cc
+#endif
+
+// In the timer task, so it takes no lock and only looks at the drive.
+static void led_timer_callback(TimerHandle_t timer)
+{
+    static bool lit = false;
+    bool on = ((IecDrive *)pvTimerGetTimerID(timer))->led_step();
+    if (on != lit) {
+        lit = on;
+#if U64
+        caseled_softiec(on);
+#else
+        ioWrite8(ITU_SD_BUSY, on ? 1 : 0); // the LED that also shows SD card and USB access
+#endif
+    }
+}
+#endif
+
 IecDrive :: IecDrive() : SubSystem(SUBSYSID_IEC)
 {
 #ifndef RUNS_ON_PC
@@ -153,6 +178,9 @@ IecDrive :: IecDrive() : SubSystem(SUBSYSID_IEC)
     deferred_channel = NULL;
     deferred_pop = 0;
     lock_owner = NULL;
+    led_touched = false;
+    led_in_command = false;
+    led_phase = 0;
     intf = IecInterface :: get_iec_interface();
 	fm = FileManager :: getFileManager();
     my_bus_id = 0;
@@ -206,6 +234,10 @@ IecDrive :: IecDrive() : SubSystem(SUBSYSID_IEC)
     if (!partition_config_loaded && cfg->get_string(CFG_IEC_PARTITIONS)[0]) {
         xTaskCreate(load_partition_config_task, "IEC Partitions", configMINIMAL_STACK_SIZE,
                     this, PRIO_BACKGROUND, &partition_config_task);
+    }
+    TimerHandle_t led_timer = xTimerCreate("SoftIEC LED", pdMS_TO_TICKS(IEC_LED_STEP_MS), pdTRUE, this, led_timer_callback);
+    if (led_timer) {
+        xTimerStart(led_timer, 0);
     }
 #endif
 }
@@ -493,6 +525,30 @@ void IecDrive :: reset(void)
     last_error_sector = 0;
     current_channel = 0;
     fast_request = IEC_FAST_NONE;
+}
+
+// As on a 1541: on while a file is open or a command runs, and blinking after an error until
+// the error channel is read or something else succeeds (SI-108).
+bool IecDrive :: led_step(void)
+{
+    bool touched = led_touched;
+    led_touched = false;
+    led_phase++;
+    if (!enable && !uci_enable) {
+        return false;
+    }
+    if (led_in_command) {
+        return true;
+    }
+    if ((last_error_code >= 20) && (last_error_code != ERR_DOS)) {
+        return (led_phase & 2) != 0;
+    }
+    for (int i = 0; i < 15; i++) {
+        if (channels[i]->is_open()) {
+            return true;
+        }
+    }
+    return touched;
 }
 
 t_channel_retval IecDrive :: prefetch_data(uint8_t& data)

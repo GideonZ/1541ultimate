@@ -65,6 +65,7 @@ import assembler  # noqa: E402
 import cli  # noqa: E402
 from api import UltimateApi  # noqa: E402
 import ftp as ftp_lib
+import profiles
 import rest as rest_lib
 import machine as machine_lib
 import streams as stream_lib
@@ -146,6 +147,8 @@ PALETTE_BURST_STATUS = 0xC000
 PALETTE_BURST_READY = 0xA4
 PALETTE_BURST_RUNNING = 0xA5
 PALETTE_BURST_DONE = 0x5A
+# 60 frames take 1.0 s on NTSC and 1.2 s on PAL.
+PALETTE_BURST_SECONDS = 1.5
 PALETTE_BURST_GO = 0xC003
 SOFTIEC_CMD_IDENTIFY = 0x01
 SOFTIEC_CMD_LOAD_SU = 0x10
@@ -264,6 +267,15 @@ TESTS = [
     "palette-stream",
     "interface-usable-after",
 ]
+# What a shallow profile runs: smoke shows that a command and its reply get through.
+SMOKE_TESTS = ["transport"]
+QUICK_TESTS = [*SMOKE_TESTS, "control-target", "get-drvinfo", "interface-usable-after"]
+
+
+def tests_for_profile() -> list[str]:
+    if profiles.includes(profiles.STANDARD):
+        return TESTS
+    return QUICK_TESTS if profiles.includes(profiles.QUICK) else SMOKE_TESTS
 
 
 class Wedged(Failure):
@@ -1052,6 +1064,9 @@ def run_palette_stream(session: RestSession, uci: Uci) -> bool:
             _, baseline, _ = listener.wait_palette(time.monotonic(), baseline_palette)
             started = time.monotonic()
             session.poke(PALETTE_BURST_GO, 1)
+            # No memory read until the burst is over: on a U64 a read of a running C64 can
+            # repeat a command byte that the C64 is writing (#1256), and that change is lost.
+            time.sleep(PALETTE_BURST_SECONDS)
             deadline = started + 15.0
             while True:
                 result = session.readmem(PALETTE_BURST_STATUS, 3, repeatable=True)
@@ -1597,7 +1612,13 @@ def main() -> int:
                         help="Don't restore the original Command Interface and REU settings on exit.")
     args = parser.parse_args()
 
-    selected = TESTS if not args.test or "all" in args.test else [t for t in TESTS if t in args.test]
+    if not args.test:
+        selected = tests_for_profile()
+        if len(selected) < len(TESTS):
+            print(f"the {profiles.current()} profile runs {', '.join(selected)}; "
+                  f"--profile {profiles.STANDARD} runs all {len(TESTS)} scenarios")
+    else:
+        selected = TESTS if "all" in args.test else [t for t in TESTS if t in args.test]
     session = RestSession(args.host, args.password, args.timeout)
     ftp = FtpFixture(args.host, args.password, args.timeout)
     uci = Uci(session, args.busy_timeout)
@@ -1645,6 +1666,9 @@ def main() -> int:
         # not present.
         if all(session.peek(0xDF1B + offset) == 0xFF for offset in range(5)):
             check_start("this machine answers at the Command Interface registers")
+            if session.machine().kind != machine_lib.C64U:
+                raise Failure(f"$DF1B-$DF1F all read $FF; on {session.machine().described} "
+                              f"the command interface has to answer there")
             check_skip("$DF1B-$DF1F all read $FF, so no command interface is "
                        "present at those addresses on this machine")
             suite_ok("uci_targets_test")

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <limits.h>
 #include "mystring.h"
 #include "json.h"
 #include "command_target.h"
@@ -507,8 +508,9 @@ public:
         *val = 0;
         int consumed = 0;
         while((*buf >= '0') && (*buf <= '9')) {
-            *val *= 10;
-            *val += (*buf++)-'0';
+            int digit = (*buf++)-'0';
+            // A number too large for an int stays out of bounds; it must not wrap around.
+            *val = (*val > (INT_MAX - digit) / 10) ? INT_MAX : (*val * 10 + digit);
             consumed++;
         }
         return consumed;
@@ -546,12 +548,12 @@ public:
                     if (cur->type() == eObject) {
                         cur = ((JSON_Object *)cur)->get(start);
                     } else {
-                        sprintf(error, "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (%s)", start);
+                        snprintf(error, CMD_MAX_STATUS_LEN, "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (%s)", start);
                         free(dup);
                         return NULL;
                     }
                     if (!cur) {
-                        sprintf(error, "400 BAD FORMAT: ENTRY %s NOT FOUND", start);
+                        snprintf(error, CMD_MAX_STATUS_LEN, "400 BAD FORMAT: ENTRY %s NOT FOUND", start);
                         free(dup);
                         return NULL;
                     }
@@ -602,12 +604,12 @@ public:
                     if (cur->type() == eObject) {
                         cur = ((JSON_Object *)cur)->get(start);
                     } else {
-                        sprintf(error, "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (%s)", start);
+                        snprintf(error, CMD_MAX_STATUS_LEN, "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (%s)", start);
                         free(dup);
                         return NULL;
                     }
                     if (!cur) {
-                        sprintf(error, "400 BAD FORMAT: ELEMENT %s NOT FOUND", start);
+                        snprintf(error, CMD_MAX_STATUS_LEN, "400 BAD FORMAT: ELEMENT %s NOT FOUND", start);
                         free(dup);
                         return NULL;
                     }

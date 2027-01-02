@@ -459,7 +459,7 @@ bool W25Q_Flash ::protect_configure(int kilobytes)
     portEXIT_CRITICAL();
 
     printf("Flash Protect Configure: %b -> %b\n", status, bp_bits);
-    if ((status & 0x7C) != bp_bits) { // already set
+    if ((status & 0x7C) == bp_bits) { // already set
         return true;
     }
 

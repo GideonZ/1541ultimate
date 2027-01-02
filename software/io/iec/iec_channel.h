@@ -372,6 +372,8 @@ private:
     const char *ConstructPath(mstring& work, filename_t& name, filetype_t ftype, fileaccess_t acc);
 
 public:
+    // Whether a file, listing or buffer is open, from OPEN until CLOSE (SI-108).
+    bool is_open(void) { return (state != e_idle) && (state != e_filename) && (state != e_error); }
     IecChannel(IecDrive *dr, int ch);
     virtual ~IecChannel();
     virtual void reset(void);
