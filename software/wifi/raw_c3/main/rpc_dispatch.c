@@ -20,6 +20,7 @@
 #include "pinout.h"
 #include "wifi_modem.h"
 #include "sntp.h"
+#include "fpga_jtag.h"
 
 // not officially supported
 #include "../lwip/esp_netif_lwip_internal.h"
@@ -262,6 +263,33 @@ void cmd_clear_aps(command_buf_t *buf)
     my_uart_transmit_packet(UART_CHAN, buf);
 }
 
+void cmd_get_fpga_id(command_buf_t *buf)
+{
+    rpc_fpga_id_resp *resp = (rpc_fpga_id_resp *)buf->data;
+    resp->idcode = fpga_jtag_idcode();
+    resp->esp_err = fpga_jtag_is_ecp5(resp->idcode) ? ESP_OK : ESP_ERR_NOT_FOUND;
+    buf->size = sizeof(rpc_fpga_id_resp);
+    my_uart_transmit_packet(UART_CHAN, buf);
+}
+
+// Restarts the cartridge: its FPGA loads itself again from the flash, and with
+// it the firmware. Only when the FPGA is seen on the JTAG pins; otherwise the
+// answer says so and nothing happens.
+void cmd_machine_reboot(command_buf_t *buf)
+{
+    rpc_espcmd_resp *resp = (rpc_espcmd_resp *)buf->data;
+    uint32_t idcode = fpga_jtag_idcode();
+    int found = fpga_jtag_is_ecp5(idcode);
+    ESP_LOGI(TAG, "Restart of the cartridge asked for; FPGA ID %08lx", (unsigned long)idcode);
+    resp->esp_err = found ? ESP_OK : ESP_ERR_NOT_FOUND;
+    buf->size = sizeof(rpc_espcmd_resp);
+    my_uart_transmit_packet(UART_CHAN, buf);
+    if (found) {
+        vTaskDelay(pdMS_TO_TICKS(100)); // the answer leaves first
+        fpga_jtag_refresh();
+    }
+}
+
 void cmd_not_implemented(command_buf_t *buf)
 {
     rpc_espcmd_resp *resp = (rpc_espcmd_resp *)buf->data;
@@ -406,6 +434,12 @@ void dispatch(void *ct)
             break;
         case CMD_CLEAR_APS:
             cmd_clear_aps(pbuffer);
+            break;
+        case CMD_GET_FPGA_ID:
+            cmd_get_fpga_id(pbuffer);
+            break;
+        case CMD_MACHINE_REBOOT:
+            cmd_machine_reboot(pbuffer);
             break;
         default:
             cmd_not_implemented(pbuffer);

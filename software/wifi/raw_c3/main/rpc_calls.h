@@ -27,6 +27,12 @@ typedef struct {
 
 typedef struct {
     rpc_header_t hdr;
+    int esp_err;     // ESP_ERR_NOT_FOUND when no ECP5 answers on the JTAG pins
+    uint32_t idcode; // what was read there
+} rpc_fpga_id_resp;
+
+typedef struct {
+    rpc_header_t hdr;
 } rpc_identify_req;
 
 typedef struct {
@@ -177,6 +183,8 @@ typedef struct {
 #define CMD_GET_TIME          0x10
 #define CMD_CLEAR_APS         0x11
 #define CMD_WIFI_AUTOCONNECT  0x12
+#define CMD_MACHINE_REBOOT    0x13 // the number the control module of the Ultimate 64 Elite-II has for it
+#define CMD_GET_FPGA_ID       0x1C
 
 /*
 #define CMD_SOCKET          0x11

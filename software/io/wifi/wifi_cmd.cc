@@ -341,11 +341,23 @@ int wifi_machine_off()
     RETURN_ESP;
 }
 
-#if U64 == 2
+#ifdef CMD_MACHINE_REBOOT
+// The control module of the Ultimate 64 Elite-II turns the machine off and on.
+// The module of the Ultimate-II+L has the cartridge's FPGA load itself again.
 int wifi_machine_reboot()
 {
     BUFARGS(identify, CMD_MACHINE_REBOOT);
     TRANSMIT(espcmd);
+    RETURN_ESP;
+}
+#endif
+
+#ifdef CMD_GET_FPGA_ID
+int wifi_get_fpga_id(uint32_t *idcode)
+{
+    BUFARGS(identify, CMD_GET_FPGA_ID);
+    TRANSMIT(fpga_id);
+    *idcode = result->idcode;
     RETURN_ESP;
 }
 #endif
