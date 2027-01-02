@@ -25,19 +25,17 @@ SRCS_C   =	itu.c \
 			heap_3.c \
 			mdio.c \
 			riscv_main.c \
-			syscalls.c \
 			do_ctors.c \
 			malloc_lock.c \
                         
 SRCS_CC	 =  memory.cc \
+			init_function.cc \
 			small_printf.cc \
 			dut_main.cc \
 			i2c_drv.cc \
 			flash.cc \
 			w25q_flash.cc \
 			codec.cc \
-			network_config.cc \
-			network_interface.cc \
 			network_test.cc \
 			rmii_interface.cc \
 			ethernet_test.cc \
@@ -51,9 +49,6 @@ SRCS_CC	 =  memory.cc \
 VPATH +=	$(PATH_SW)/FreeRTOS/Source/portable/risc-v
 VPATH +=	$(PATH_SW)/FreeRTOS/Source/portable/risc-v/chip_specific_extensions/RV32I_CLINT_no_extensions
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
-VPATH +=	$(PATH_SW)/../neorv32/sw/lib/include
-VPATH +=	$(PATH_SW)/../neorv32/sw/lib/source
 VPATH +=    $(PATH_SW)/application/u2pl_tester
 
 SRCS_ASM =

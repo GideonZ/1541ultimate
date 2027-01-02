@@ -16,7 +16,6 @@ IMAGE_GEN  = $(PATH_SW)/../tools/bin2vhdl.py
 
 VPATH +=	$(PATH_SW)/application/mb_boot
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
 
 SRCS_C   =	itu.c \
 

@@ -151,6 +151,9 @@ architecture rtl of ecp5_tester is
     signal eth_clock    : std_logic;
     signal eth_reset    : std_logic;
     signal sys_clock    : std_logic;
+    -- Keep the net name, because the constraints in the .lpf file refer to it
+    attribute syn_keep : boolean;
+    attribute syn_keep of sys_clock : signal is true;
     signal sys_reset    : std_logic;
     signal cpu_reset    : std_logic;
         
@@ -248,10 +251,8 @@ begin
     console_valid <= io_req.write when io_req.address = 16 else '0';
 
     i_uart_rx: entity work.rx
-        generic map (
-            clks_per_bit => 434
-        )
         port map (
+            divisor => std_logic_vector(to_unsigned(433, 11)), -- 115k2 @ 50 MHz
             clk    => sys_clock,
             reset  => sys_reset,
             tick   => '1',
@@ -333,25 +334,18 @@ begin
         eth_reset     => eth_reset
     );
 
-    cpu_reset <= write_vector(7) when rising_edge(sys_clock);
+    cpu_reset <= sys_reset or write_vector(7) when rising_edge(sys_clock);
 
-    i_riscv: entity work.neorv32_wrapper
+    i_riscv: entity work.rvlite_wrapper
     generic map (
-        g_jtag_debug=> false,
-        g_frequency => 50_000_000,
-        g_tag       => X"20"
+        g_mult        => false,
+        -- The program is at 0x100: icache confuses that with the boot ROM at 0x80000100
+        g_line_icache => true
     )
     port map (
         clock       => sys_clock,
-        reset       => sys_reset,
-        cpu_reset   => cpu_reset,
-        jtag_trst_i => '1', -- DEBUG_TRSTn,
-        jtag_tck_i  => '0',
-        jtag_tdi_i  => '0',
-        jtag_tdo_o  => open,
-        jtag_tms_i  => '0',
+        reset       => cpu_reset,
         irq_i       => io_irq,
-        irq_o       => open,
         io_req      => io_req_riscv,
         io_resp     => io_resp_riscv,
         io_busy     => open,

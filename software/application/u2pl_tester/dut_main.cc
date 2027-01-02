@@ -18,6 +18,7 @@
 #include "rtc_only.h"
 #include "usb_base.h"
 #include "flash.h"
+#include "init_function.h"
 
 extern "C" {
 #include "ethernet_test.h"
@@ -314,7 +315,7 @@ bool flash_buffer_at(int address, void *buffer, int length)
         p += page_size;
         length -= page_size;
     }
-    flash->protect_configure();
+    flash->protect_configure(2048); // FPGA bitstream area of the 8 MB flash
     flash->protect_enable();
 	return true;
 }
@@ -353,6 +354,7 @@ void ultimate_main(void *context)
 	codec_init();
 */
 	printf("DUT Main..\n");
+	InitFunction :: executeAll(); // creates the RMII interface
 
 	DUT_TO_TESTER = 1;
 	TEST_STATUS = 0;

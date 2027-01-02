@@ -18,7 +18,6 @@ SRCS_C   =	bootloader_u64ii.c ddr2_calibrator_u64ii.c small_printf.c itu.c mdio.
 SRCS_CC	 =  
 
 VPATH +=	$(PATH_SW)/portable/riscv
-VPATH +=	$(PATH_SW)/../neorv32/sw/common
 
 SRCS_ASM =
 
