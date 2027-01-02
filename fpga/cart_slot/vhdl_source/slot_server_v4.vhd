@@ -272,6 +272,7 @@ architecture structural of slot_server_v4 is
     signal freeze_button    : std_logic;
 
     signal actual_c64_reset : std_logic;
+    signal cart_reset       : std_logic;
     
     signal dma_n            : std_logic := '1';
     signal nmi_n            : std_logic := '1';
@@ -746,6 +747,10 @@ begin
         dma_resp       <= direct_dma_resp;        
     end generate;
 
+    -- A cartridge is reset by the reset line of the slot, so by the computer's own reset button
+    -- as well. Without it a cartridge that had switched itself off stayed off.
+    cart_reset <= reset_button or actual_c64_reset;
+
     i_freeze: entity work.freezer
     generic map (
         g_ext_activate  => g_ext_freeze_act )
@@ -753,7 +758,7 @@ begin
         clock           => clock,
         reset           => reset,
 
-        RST_in          => reset_button,
+        RST_in          => cart_reset,
         button_freeze   => freeze_button,
     
         cpu_cycle_done  => do_io_event,
@@ -781,7 +786,7 @@ begin
     port map (
         clock           => clock,
         reset           => reset,
-        RST_in          => reset_button,
+        RST_in          => cart_reset,
         c64_reset       => control.c64_reset,
 
         freezer_ena     => freezer_ena,
