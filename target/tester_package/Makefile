@@ -1,9 +1,8 @@
 FLASH = flash
 TESTER = tester
-ROMS = ../../roms
 SVFDUMP = ../../tools/svf_dump
 
-all: $(FLASH) $(FLASH)/rompack.bin $(FLASH)/ultimate_run.swp $(FLASH)/ultimate_recovery.swp $(FLASH)/ultimate.app $(FLASH)/recovery.app \
+all: $(FLASH) $(FLASH)/ultimate_run.swp $(FLASH)/ultimate_recovery.swp $(FLASH)/ultimate.app $(FLASH)/recovery.app \
 	 $(TESTER) $(TESTER)/dut.fpga $(TESTER)/tester.app \
 	 $(FLASH)/testexec.swp $(FLASH)/test_loader.app
 
@@ -15,12 +14,6 @@ force::
 	@make -C ../tester_u2p/nios/tester
 	@make all
 	
-$(FLASH)/rompack.bin: $(ROMS)/ar5pal.bin $(ROMS)/ar6pal.bin $(ROMS)/final3.bin $(ROMS)/rr38pal.bin $(ROMS)/rr38ntsc.bin $(ROMS)/tar_pal.bin \
-	$(ROMS)/tar_ntsc.bin $(ROMS)/ss5pal.bin $(ROMS)/ss5ntsc.bin $(ROMS)/ar5ntsc.bin $(ROMS)/kcs.bin $(ROMS)/epyx.bin
-	@echo "Creating ROM Pack."
-	@cat $(ROMS)/ar5pal.bin $(ROMS)/ar6pal.bin $(ROMS)/final3.bin $(ROMS)/rr38pal.bin $(ROMS)/rr38ntsc.bin $(ROMS)/tar_pal.bin \
-	$(ROMS)/tar_ntsc.bin $(ROMS)/ss5pal.bin $(ROMS)/ss5ntsc.bin $(ROMS)/ar5ntsc.bin $(ROMS)/kcs.bin $(ROMS)/epyx.bin >$@
-
 $(FLASH)/ultimate_run.swp : ../u2plus/nios/flash/output/ultimate_run.swp
 	@cp $< $@
 

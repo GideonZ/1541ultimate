@@ -126,16 +126,23 @@ BaseType_t wifi_detect(uint16_t *major, uint16_t *minor, char *str, int maxlen)
     // now block thread for reply
     printf("Get ident...");
     buf = wifi_transmit(buf, 500);
-    BaseType_t success = (buf) ? pdTRUE : pdFALSE;
-    if (success == pdTRUE) {
+    BaseType_t success = pdFALSE;
+    if (buf) {
         // From this moment on, "buf" points to the receive buffer!!
-        // copy results
+        // A stray frame or an error answer (8 bytes) can carry the tag; neither is an identity
         rpc_identify_resp *result = (rpc_identify_resp *)buf->data;
-        *major = result->major;
-        *minor = result->minor;
-        strncpy(str, &result->string, maxlen);
-        str[maxlen-1] = 0;
-        printf("Identify: %s\n", str);
+        if ((result->hdr.command == CMD_IDENTIFY) && (buf->size >= (int)sizeof(rpc_identify_resp))) {
+            // copy results
+            *major = result->major;
+            *minor = result->minor;
+            strncpy(str, &result->string, maxlen);
+            str[maxlen-1] = 0;
+            printf("Identify: %s\n", str);
+            success = pdTRUE;
+        } else {
+            printf("Bad reply: command %02x, %d bytes.\n", result->hdr.command, (int)buf->size);
+            vTaskDelay(pdMS_TO_TICKS(500)); // the caller asks again, and this reply came at once
+        }
         esp32.uart->FreeBuffer(buf);
     } else {
         printf("No reply...\n");
