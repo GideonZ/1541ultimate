@@ -31,7 +31,7 @@ repository-root `run-tests` all use it.
 | `fixtures/e2e-run.expected.md` | The report generated from a fixture the tests build for themselves; see below |
 | `../ruff.toml` | Which lint rules this tree is held to, and for each one that is off, either the reason or the finding that removes it |
 
-Ten registered suites live here as well, because each checks the test tree
+Eleven registered suites live here as well, because each checks the test tree
 or the build rather than the device and so needs no hardware. They run first,
 where a failure lands as a clear message instead of as a confusing one later.
 The runner is handed no device for them, so it skips the health sweep and the
@@ -41,6 +41,7 @@ UI-state gate around each one:
 | --- | --- |
 | `check_transport_usage.py` | No suite has grown its own HTTP client again |
 | `esp_depends_test.py` | Every ESP32 project CI caches is covered by the cache key, so a stale binary cannot be handed back forever |
+| `emulator_plan_test.py` | The cache keys of the emulator workflow hold everything that can change a result, so an old pass cannot stand in for new code |
 | `u64ctrl_ca_test.py` | u64ctrl's network recovery trusts the committed Mozilla root list (ISRG X1/X2 in, the removed emSign roots out), and the ESP32 cache key hashes it |
 | `input_batching_test.py` | A `machine:input` request never exceeds either of the device's two limits, the event count and the body size |
 | `runner_policy_test.py` | When `run-tests` may run the recovery command, and what it exits with |

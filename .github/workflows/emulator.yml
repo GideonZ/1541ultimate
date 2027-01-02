@@ -1,0 +1,182 @@
+# Runs some of the E2E suites against the U64-II firmware in an emulator, on GitHub's own
+# runners: no device, and no turn on the self-hosted build machine.
+#
+# It shows that the firmware of a change still boots and that its REST API and file browser
+# still behave. It does not replace the hardware gate (e2e.yml): see tests/emulator/README.md
+# for what an emulator cannot show.
+name: Emulator
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+# A new push to a branch makes the run of the one before it worthless. On master every commit
+# keeps its run.
+concurrency:
+  group: emulator-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  # Which units have no stored pass for exactly this content.
+  plan:
+    # The same rule as build.yml: a branch of this repository runs on push, a fork's on its
+    # pull request.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      firmware: ${{ steps.keys.outputs.firmware }}
+      rest-api: ${{ steps.keys.outputs.rest-api }}
+      file-browser: ${{ steps.keys.outputs.file-browser }}
+      units: ${{ steps.units.outputs.units }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Test the cache keys
+        run: python3 tests/lib/emulator_plan_test.py
+
+      - name: Compute the cache keys
+        id: keys
+        run: tests/emulator/plan.py keys | tee -a "$GITHUB_OUTPUT"
+
+      - name: Look for a stored pass of rest-api
+        id: rest-api
+        uses: actions/cache/restore@v6
+        with:
+          path: emulator-pass
+          key: emulator-pass-rest-api-${{ steps.keys.outputs.rest-api }}
+          lookup-only: true
+
+      - name: Look for a stored pass of file-browser
+        id: file-browser
+        uses: actions/cache/restore@v6
+        with:
+          path: emulator-pass
+          key: emulator-pass-file-browser-${{ steps.keys.outputs.file-browser }}
+          lookup-only: true
+
+      - name: Choose the units to run
+        id: units
+        env:
+          PASSED: >-
+            ${{ steps.rest-api.outputs.cache-hit == 'true' && 'rest-api' || '' }}
+            ${{ steps.file-browser.outputs.cache-hit == 'true' && 'file-browser' || '' }}
+        run: |
+          units=$(tests/emulator/plan.py units $PASSED)
+          echo "units=$units" >> "$GITHUB_OUTPUT"
+          echo "To run: $units. Passed before with the same content: ${PASSED:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Only the U64-II application: it needs the RISC-V compiler, but no FPGA or ESP32 tools.
+  firmware:
+    needs: plan
+    if: needs.plan.outputs.units != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Look for this firmware in the cache
+        id: firmware
+        uses: actions/cache/restore@v6
+        with:
+          path: ultimate.elf
+          key: emulator-firmware-${{ needs.plan.outputs.firmware }}
+          lookup-only: true
+
+      - name: Checkout repository
+        if: steps.firmware.outputs.cache-hit != 'true'
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Cache the compiler
+        if: steps.firmware.outputs.cache-hit != 'true'
+        id: compiler
+        uses: actions/cache@v6
+        with:
+          path: ~/riscv
+          key: emulator-compiler-${{ hashFiles('tests/emulator/downloads.sha256', 'tests/emulator/fetch.sh') }}
+
+      - name: Download the compiler
+        if: steps.firmware.outputs.cache-hit != 'true' && steps.compiler.outputs.cache-hit != 'true'
+        run: tests/emulator/fetch.sh compiler ~/riscv
+
+      - name: Build the U64-II application
+        if: steps.firmware.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$HOME/riscv/bin:$PATH"
+          make -C tools
+          make -j"$(nproc)" -C target/libs/riscv/lwip
+          make -j"$(nproc)" -C target/u64ii/riscv/ultimate
+          cp target/u64ii/riscv/ultimate/result/ultimate.elf .
+
+      - name: Check that the key covers what was compiled
+        if: steps.firmware.outputs.cache-hit != 'true'
+        run: tests/emulator/plan.py check-deps
+
+      - name: Store the firmware
+        if: steps.firmware.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ultimate.elf
+          key: emulator-firmware-${{ needs.plan.outputs.firmware }}
+
+  suites:
+    needs: [plan, firmware]
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.plan.outputs.units) }}
+    name: ${{ matrix.unit }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Get the firmware
+        uses: actions/cache/restore@v6
+        with:
+          path: ultimate.elf
+          key: emulator-firmware-${{ needs.plan.outputs.firmware }}
+          fail-on-cache-miss: true
+
+      - name: Install the emulator and the packages of the suites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libslirp0 libasound2t64
+          tests/emulator/fetch.sh ue2emu ~/ue2emu
+          python3 -m venv ~/venv
+          ~/venv/bin/pip install --quiet --disable-pip-version-check -r tests/requirements.txt
+
+      - name: Run the suites in the emulator
+        id: run
+        run: |
+          # The suites talk to the device's own ports, and those are below 1024.
+          sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=0
+          export PATH="$HOME/ue2emu:$HOME/venv/bin:$PATH"
+          status=0
+          tests/emulator/run.sh ${{ matrix.unit }} ultimate.elf results || status=$?
+          sed -n '/^## Verdict/,/^## /{/^## /d;p;}' results/run/index.md >> "$GITHUB_STEP_SUMMARY" || true
+          # run-tests: 0 is a clean pass, 1 a pass on the second attempt. Both are green here,
+          # but only a clean pass is stored, so an unsteady suite keeps running.
+          if [ "$status" = 0 ]; then
+            echo "$GITHUB_SHA" > emulator-pass
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+          fi
+          [ "$status" -le 1 ]
+
+      - name: Store the pass
+        if: steps.run.outputs.clean == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: emulator-pass
+          key: emulator-pass-${{ matrix.unit }}-${{ needs.plan.outputs[matrix.unit] }}
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator_${{ matrix.unit }}
+          path: results
+          retention-days: 14
