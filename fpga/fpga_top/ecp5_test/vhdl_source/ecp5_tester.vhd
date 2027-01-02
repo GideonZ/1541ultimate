@@ -151,6 +151,9 @@ architecture rtl of ecp5_tester is
     signal eth_clock    : std_logic;
     signal eth_reset    : std_logic;
     signal sys_clock    : std_logic;
+    -- Keep the net name, because the constraints in the .lpf file refer to it
+    attribute syn_keep : boolean;
+    attribute syn_keep of sys_clock : signal is true;
     signal sys_reset    : std_logic;
     signal cpu_reset    : std_logic;
         

@@ -480,6 +480,18 @@ DEFINE CELL GROUP "TigDstMemIo" "i_memctrl/i_bridge/i_terug/tx_tig_dst"
 "i_memctrl/i_bridge/i_heen/rx_data_tig_dst[11]" 
 "i_memctrl/i_bridge/i_heen/rx_data_tig_dst[12]" 
 "i_memctrl/i_bridge/i_heen/rx_data_tig_dst[13]" ;
+BLOCK PATH FROM CLKNET "sys_clock" TO CLKNET "AUDIO_MCLK_c" ;
+BLOCK PATH FROM CLKNET "AUDIO_MCLK_c" TO CLKNET "sys_clock" ;
+BLOCK PATH FROM CLKNET "sys_clock" TO CLKNET "RMII_REFCLK_c" ;
+BLOCK PATH FROM CLKNET "RMII_REFCLK_c" TO CLKNET "sys_clock" ;
+BLOCK PATH FROM CLKNET "sys_clock" TO CLKNET "ULPI_CLOCK_c" ;
+BLOCK PATH FROM CLKNET "ULPI_CLOCK_c" TO CLKNET "sys_clock" ;
+# The bridge takes a request only on the mid edge of half_clock, 10 ns after sys_clock switches it.
+# Setup to that edge is checked; the hold check against the coincident edge is relaxed by 9 ns,
+# because the register does not load there (memreq_halfrate2.vhd, #1173). Paths from inside the
+# bridge keep their normal hold check through the more specific second line.
+MAXDELAY TO CELL "i_double_freq_bridge/req_2x_i*" 10.000000 ns MIN -9.000000 ns ;
+MAXDELAY FROM CELL "i_double_freq_bridge/*" TO CELL "i_double_freq_bridge/req_2x_i*" 10.000000 ns ;
 BLOCK PATH FROM GROUP "TigSrcUsb" TO GROUP "TigDstUsb" ;
 BLOCK PATH FROM GROUP "TigSrcRmii" TO GROUP "TigDstRmii" ;
 BLOCK PATH FROM GROUP "TigSrcMem" TO GROUP "TigDstMem" ;
@@ -572,3 +584,26 @@ FREQUENCY NET "i_jtag.tck" 25.000000 MHz HOLD_MARGIN 0.100000 ns ;
 USE PRIMARY NET "AUDIO_MCLK_c" QUADRANT_TL QUADRANT_BL ;
 USE DIN FALSE CELL "i_basic_io_i_usb2_i_intf_i_ulpi_ulpi_nxt_d1io" ;
 USE DIN FALSE CELL "i_basic_io_i_usb2_i_intf_i_ulpi_ulpi_dir_d1io" ;
+# Using primary nets inside of the RiscV => FPGA doesn't boot!
+PROHIBIT PRIMARY NET "i_riscv/ena_o_o" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_csr/mscratch_1_sqmuxa" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_csr/mstatus_0_sqmuxa" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_csr/mtvec_1_sqmuxa" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_csr/un1_mstatus46_1_i" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_gprf/a/dat_o_ret_63s_i" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/read_en_o" ;
+PROHIBIT PRIMARY NET "i_riscv/i_dmem/addr_ice[2]" ;
+PROHIBIT PRIMARY NET "i_riscv/rst_d" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_exec/un2_rdy_i" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_fetch/pc3" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/i_fetch/pc3dup" ;
+PROHIBIT PRIMARY NET "i_riscv/i_dmem/un1_state_5_i" ;
+PROHIBIT PRIMARY NET "i_riscv/i_dmem/un1_state_9_i" ;
+PROHIBIT PRIMARY NET "i_riscv/ena_o_0" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/ena_o" ;
+PROHIBIT PRIMARY NET "i_riscv/i_core/dat_o_ret_63s_1" ;
+PROHIBIT PRIMARY NET "i_double_freq_bridge.busy" ;
+PROHIBIT PRIMARY NET "i_double_freq_bridge/dack_tag_2x_1_sqmuxa_i" ;
+PROHIBIT PRIMARY NET "i_double_freq_bridge/toggle_r_1x" ;
+PROHIBIT PRIMARY NET "i_double_freq_bridge/un1_mem_resp_2x_1_i" ;
+PROHIBIT PRIMARY NET "i_double_freq_bridge/busy" ;

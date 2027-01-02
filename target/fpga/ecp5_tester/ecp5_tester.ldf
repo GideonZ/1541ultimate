@@ -233,6 +233,9 @@
         <Source name="ecp5_tester.lpf" type="Logic Preference" type_short="LPF">
             <Options/>
         </Source>
+        <Source name="ecp5_tester.fdc" type="Synplify Design Constraints File" type_short="SDC">
+            <Options/>
+        </Source>
     </Implementation>
     <Strategy name="Strategy1" file="ecp5_tester1.sty"/>
 </BaliProject>
