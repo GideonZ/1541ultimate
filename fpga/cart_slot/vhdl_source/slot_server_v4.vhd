@@ -212,6 +212,7 @@ architecture structural of slot_server_v4 is
     signal phi2_recovered  : std_logic;
     signal prepare_dma     : std_logic;
     signal vic_cycle       : std_logic;
+    signal no_dma_write    : std_logic;
     signal dma_data_out    : std_logic;
     signal do_sample_addr  : std_logic;
     signal do_sample_io    : std_logic;
@@ -566,6 +567,7 @@ begin
         dma_data_out    => dma_data_out,
         clock_det       => status.clock_detect,
         vic_cycle       => vic_cycle,    
+        no_dma_write    => no_dma_write,
         prepare_dma     => prepare_dma,
 
         refr_inhibit    => mem_refr_inhibit,
@@ -704,6 +706,7 @@ begin
         
             -- timing inputs
             vic_cycle       => vic_cycle,    
+            no_dma_write    => no_dma_write,
             dma_data_out    => dma_data_out,
             prepare_dma     => prepare_dma,
             phi2_recovered  => phi2_recovered,
