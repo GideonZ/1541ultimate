@@ -1,10 +1,10 @@
 ;-----------------------------------------------------------------------
-; Ultimate SID Player V2.0d - Sidplayer for the Ultimate hardware
+; Ultimate SID Player V3.0 - Sidplayer for the Ultimate hardware
 ;
 ; Written by Wilfred Bos - April 2009
 ;                          August 2017 - January 2018
 ;
-; Copyright (c) 2009 - 2023 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; Info:
 ;  Editing the source code should be done in a text editor which supports UTF-8.
@@ -18,12 +18,17 @@
 ;  play address ($0C), songs ($0e) and startSong ($10) in the SID header should
 ;  be set in little endian format. The original SID header is in big endian
 ;  format.
-;  The SID header should include the load address at offset $7c (if present).
-;  Therefore just copy the original SID header till offset $7e in front of the
-;  player. Set the load end address of the SID tune after the SID header at $7e
-;  in little endian format.
+;  The load address at $08 must be set, also when the SID file has it in front
+;  of the C64 data. Title, author and released follow each other from $16
+;  without terminators, followed by zeros up to $76. The offset of author is
+;  at $7c and of released at $7d. Set the load end address of the SID tune
+;  at $7e in little endian format.
 ;
 ;-----------------------------------------------------------------------
+
+HEADER_AUTHOR = $7c                     ; offset of the author field in the SID header
+HEADER_RELEASED = $7d                   ; offset of the released field in the SID header
+RELEASED_END = $76                      ; the released field ends at the flags, or at a zero
 
                 * = $8000           ; base address of cartridge
 
@@ -33,16 +38,16 @@
                 .byte >baseCrt.startNMI
                 .byte 'C' + $80, 'B' + $80, 'M' + $80, '8', '0'   ; CBM80
 
-                .text 0, 'Ultimate SID Player Cartridge V2.0d - Copyright (c) 2009-2023 Wilfred Bos / Gideon Zweijtzer', 0
+                .text 0, 'Ultimate SID Player Cartridge V3.0 - Copyright (c) 2009-2026 Wilfred Bos / Gideon Zweijtzer', 0
 
 baseCrt         .binclude 'basecrt.asm'
 
-                ldx #$00
+                ldx #readMemEnd - readMem - 1
+                .cerror readMemEnd - readMem > $80, "readMem must not exceed 128 bytes"
 -               lda readMem,x
                 sta $0180,x
-                inx
-                cpx #readMemEnd - readMem
-                bne -
+                dex
+                bpl -
 
                 ldy #$03
 -               jsr readHeader
@@ -52,6 +57,7 @@ baseCrt         .binclude 'basecrt.asm'
                 bne -
 
                 jsr prepareSidHeader
+                jsr collectSids     ; also needed without screen, for resetting and muting all SIDs
 
                 ldy #$10            ; default song offset
                 jsr readHeader
@@ -88,12 +94,7 @@ noScreen        jsr copyPlayer
                 sta songlengths.DEFAULT_SONG_LENGTH
 
                 jsr setupSldb
-+
-                lda PLAYER_LOCATION
-                sta $ab
-                lda #$00
-                sta $aa
-                jmp runPlayer
++               jmp runPlayer
 
 ;##################################################
 
@@ -123,66 +124,17 @@ calcLocBasedOnFreePages
 
 writeScreenLabels
                 lda SCREEN_LOCATION
-                pha
+                pha                 ; pulled again at the end of printSidInfo
 
+                ; write header, title, author and released labels
                 lda #<screenData1
                 ldy #>screenData1
-                jsr writeScreenData
+                jsr writeScreenData ; $fe/$ff now points to screenData2
 
                 jsr canReleaseFieldSplit
-                cpy #$00
                 beq +
-
-                ; write year label
-                lda #<screenData2
-                ldy #>screenData2
-                jsr writeScreenData
+                jsr writeNextScreenData ; write year label (screenData2)
 +
-                ; write empty line
-                lda #<screenData3
-                ldy #>screenData3
-                jsr writeScreenData
-
-                ; write system label
-                lda #<screenData4
-                ldy #>screenData4
-                jsr writeScreenData
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                jsr getSecondSidAddress ; is second SID address defined?
-                beq noMoreSids
-
-                lda #1
-                jsr writeSidChipCount
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #2
-                jsr writeSidChipCount
-
-                jsr getThirdSidAddress ; is third SID address defined?
-                beq noMoreSids
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #3
-                jsr writeSidChipCount
-noMoreSids
-                ; write SONG label
-                lda #<screenData6
-                ldy #>screenData6
-                jsr writeScreenData
-
                 lda #(40 * 24) >> 8
                 clc
                 adc SCREEN_LOCATION
@@ -190,118 +142,118 @@ noMoreSids
                 lda #(40 * 24) & $ff
                 sta $f7
 
-                ; write time bar
                 lda #<screenData7
                 ldy #>screenData7
-                jsr writeScreenData
+                jsr writeScreenData ; write time bar
 
                 pla
                 pha
-                sta $ff             ; $fe/$ff is now screen address
-                lda #$00
-                sta $fe
+                sta $ff             ; $ff is now the screen hi-byte, $fe is set by printData
 
                 lda #$fe            ; $fe/$ff are now used to write to screen
                 sta screenWriteAddress + 1
 
-                lda SID_HEADER_LO   ; backup sid header address
-                sta $f7
-
-                lda SID_HEADER_HI
-                sta $f8
-
+                ; The firmware puts title, author and released one after another from $16,
+                ; without terminators and followed by zeros up to $76, with the offsets of
+                ; author and released at HEADER_AUTHOR and HEADER_RELEASED.
+printMetadata   ldy #HEADER_AUTHOR
+                jsr readHeader
+                tax                 ; the title ends where the author starts
                 ldy #$16            ; offset title in SID header
-
                 lda #8 + 40 * 3
-                sta $fe
-                ldx #32             ; print max 32 chars
-                jsr printData       ; write title data to screen
+                jsr printField      ; write title data to screen
 
-                ldy #$36            ; offset author in SID header
-
+                ldy #HEADER_RELEASED
+                jsr readHeader
+                tax                 ; the author ends where released starts
+                ldy #HEADER_AUTHOR
+                jsr readHeader
+                tay
                 lda #8 + 40 * 4
-                sta $fe
-                ldx #32             ; print max 32 chars
-                jsr printData       ; write author data to screen
+                jsr printField      ; write author data to screen
 
                 jsr canReleaseFieldSplit
-                cpy #$00
                 bne splitReleasedField
 
-                ldy #$56            ; offset released in SID header
+                ldy #HEADER_RELEASED
+                jsr readHeader
+                tay
+                ldx #RELEASED_END
                 lda #8 + 40 * 5
-                sta $fe
-                ldx #32             ; print max 32 chars
-                jsr printData       ; write released data to screen
+                jsr printField      ; write released data to screen
 
-                lda #(16 + 40 * 7) >> 8
-                clc
-                adc SCREEN_LOCATION
-                tax
-                lda #(16 + 40 * 7) & $ff
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr setVariableWord
+                lda #$07            ; system info is printed at line 7
+                bne printSystemInfo ; always
 
-                lda #$07
-                sta CURRENT_LINE
-                jmp printSidInfo
-
+; output: YR - offset of the space after the year in the released field or 0 when the field
+;         cannot be split, the Z flag is set when the field cannot be split
 canReleaseFieldSplit
-                ldy #$56            ; offset released in SID header
+                ldy #HEADER_RELEASED
+                jsr readHeader
+                tay
                 jsr readHeader
                 cmp #$31            ; starts released field with 1?
                 beq +
                 cmp #$32            ; starts released field with 2?
                 bne cannotSplit
-+
-                ldy #$5a            ; search for space
++               iny
+                iny
+                iny
+                iny                 ; a space after a year like 1987?
                 jsr readHeader
                 cmp #$20
                 beq +
-                ldy #$5d
+                iny
+                iny
+                iny                 ; a space after a year range like 1995-97?
                 jsr readHeader
                 cmp #$20
-                beq +
+                bne cannotSplit
++               cpy #RELEASED_END   ; the space must be in the field
+                bcc +
 cannotSplit     ldy #00
-+               rts
++               tya
+                rts
 
 splitReleasedField
                 tya
-                sec
-                sbc #$56
-                pha
-
+                pha                 ; the year ends at the space
                 iny                 ; start index in header of publisher
-
-                eor #$ff            ; calculate size of publisher by 32 - start index
-                clc
-                adc #32
-                tax                 ; x is now end of publisher string
-
+                ldx #RELEASED_END
                 lda #8 + 40 * 5
-                sta $fe
-                jsr printData       ; write publisher info to screen
+                jsr printField      ; write publisher info to screen
 
                 pla
-                tax                 ; end of year string
-
-                lda #8 + 40 * 6
-                sta $fe
-
-                ldy #$56            ; start index of year
-                jsr printData       ; write year info to screen
-
-                lda #(16 + 40 * 8) >> 8
-                clc
-                adc SCREEN_LOCATION
                 tax
-                lda #(16 + 40 * 8) & $ff
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr setVariableWord
+                ldy #HEADER_RELEASED
+                jsr readHeader
+                tay                 ; start index of year
+                lda #8 + 40 * 6
+                jsr printField      ; write year info to screen
 
-                lda #$08
-                sta CURRENT_LINE
+                lda #$08            ; system info is printed at line 8
+printSystemInfo sta CURRENT_LINE
                 jmp printSidInfo
+
+; Prints a field of the SID header, at most the 32 characters of a line
+; input: AC - lo-byte of the screen location ($ff holds the hi-byte), YR - offset of the field
+;        in the SID header, XR - offset after the field
+printField      stx TEMP
+                pha
+                tya
+                eor #$ff
+                sec
+                adc TEMP            ; length of the field: XR - YR
+                beq emptyField
+                cmp #33
+                bcc +
+                lda #32
++               tax
+                pla
+                jmp printData
+
+emptyField      pla
+                rts
 
                 .include 'sidcommon.asm'
 
@@ -315,7 +267,7 @@ sidFx           .binclude 'sidfx.asm'
 songlengths     .binclude 'songlengths.asm'
 
                 .enc 'screen'
-screenData1     .text '  *** THE ULTIMATE C-64 SID PLAYER ***  '
+screenData1     .text '*** THE ULTIMATE C-64 SID PLAYER 3.0 ***'
                 .byte $ff, $40, 40  ; line
                 .byte $ff, $20, 40  ; empty line
 
@@ -329,24 +281,8 @@ screenData1     .text '  *** THE ULTIMATE C-64 SID PLAYER ***  '
                 .byte $ff, $20, 33
                 .byte $00 ;end
 
+; screenData2 is written with writeNextScreenData after screenData1, so keep this order
 screenData2     .text 'YEAR  :'
-                .byte $ff, $20, 33
-                .byte $00 ;end
-
-screenData3     .byte $ff, $20, 40  ; empty line
-                .byte $00 ;end
-
-screenData4     .text 'SYSTEM: $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData5     .text 'SID   : $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData6     .byte $ff, $20, 40  ; empty line
-
-                .text 'SONG  :'
                 .byte $ff, $20, 33
                 .byte $00 ;end
 
@@ -354,3 +290,6 @@ screenData7     .byte $ff, $62, 40  ; time bar
                 .byte $00 ;end
 
 zpAddressesUsed .null ZERO_PAGE_ADDRESSES_MAIN, relocator.ZERO_PAGE_ADDRESSES_RELOC, memalloc.ZERO_PAGE_ADDRESSES_MEMALLOC
+
+; the BASIC ROM is copied to $A000-$BFFF of the cartridge by the firmware
+                .cerror * > $a000, "cartridge code must not exceed $A000"

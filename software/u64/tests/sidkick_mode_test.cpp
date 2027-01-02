@@ -166,6 +166,23 @@ static void test_chip(const char *name, bool pico, int profile)
     dev->SetSidType(2);
     check("SetSidType: 8580", chip.playing, 2);
 
+    // the SID2 type is byte 8 of the active configuration
+    chip.power_on(pico, 1, profile);
+    store->at_open_config();
+    check("a SID2 type of 6581 is a second SID", dev->HasSecondSid(), 1);
+    chip.config[chip.active() + 8] = 3;
+    store->at_open_config();
+    check("  and none is not", dev->HasSecondSid(), 0);
+    dev->SetSecondSidType(1);
+    check("SetSecondSidType: 6581", chip.config[chip.active() + 8], 0);
+    check("  and leaves the type of SID1", chip.config[chip.active()], 1);
+    check("  and applies it", chip.config_mode + chip.write_only, 0);
+    dev->SetSecondSidType(2);
+    check("SetSecondSidType: 8580", chip.config[chip.active() + 8], 2);
+    check("  and leaves the type of SID1", chip.playing, 1);
+    dev->SetSidType(1);
+    check("  and SetSidType still works after it", chip.playing, 0);
+
     check("the C64 never runs with the chip in config mode", resumed_in_config_mode, 0);
     check("the flash is unchanged", chip.flash[profile * 64], 1);
     check("the other profiles are unchanged", (profile == 0) || (chip.config[0] == 3), 1);

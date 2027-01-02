@@ -1,9 +1,9 @@
 ;-----------------------------------------------------------------------
-; Ultimate MUS Player V1.0b - Sidplayer for the Ultimate hardware
+; Ultimate MUS Player V3.0 - Sidplayer for the Ultimate hardware
 ;
 ; Written by Wilfred Bos - April 2019
 ;
-; Copyright (c) 2019-2023 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2019 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; Info:
 ;  Editing the source code should be done in a text editor which supports UTF-8.
@@ -19,15 +19,10 @@
 ;  play address ($0C), songs ($0e) and startSong ($10) in the SID header should
 ;  be set in little endian format. The original SID header is in big endian
 ;  format.
-;  The SID header should include the load address at offset $7c (if present).
-;  Therefore just copy the original SID header till offset $7e in front of the
-;  player. Set the load end address of the SID tune after the SID header at $7e
-;  in little endian format.
+;  The load address at $08 must be set. The title at $16 is followed by zeros.
+;  Set the load end address of the SID tune at $7e in little endian format.
 ;
 ;-----------------------------------------------------------------------
-
-CURRENT_LINE_CALC_LO =  $0ffb
-CURRENT_LINE_CALC_HI =  $0ffc
 
 MUS_NUMBER_OF_LINES = $0ffd
 MUS_INFO_LOCATION_LO = $b0
@@ -62,7 +57,7 @@ ZERO_PAGE_ADDRESSES_MUS = [
                 .byte >baseCrt.startNMI
                 .byte 'C' + $80, 'B' + $80, 'M' + $80, '8', '0'   ; CBM80
 
-                .text 0, 'Ultimate MUS Player Cartridge V1.0b - Copyright (c) 2019-2023 Wilfred Bos / Gideon Zweijtzer', 0
+                .text 0, 'Ultimate MUS Player Cartridge V3.0 - Copyright (c) 2019-2026 Wilfred Bos / Gideon Zweijtzer', 0
 
 baseCrt         .binclude 'basecrt.asm'
 
@@ -81,6 +76,7 @@ baseCrt         .binclude 'basecrt.asm'
                 bne -
 
                 jsr prepareSidHeader
+                jsr collectSids     ; also needed without screen, for resetting and muting all SIDs
 
                 ldy #$10            ; default song offset
                 jsr readHeader
@@ -118,12 +114,7 @@ baseCrt         .binclude 'basecrt.asm'
                 sta songlengths.DEFAULT_SONG_LENGTH
 
                 jsr setupSldb
-+
-                lda PLAYER_LOCATION
-                sta $ab
-                lda #$00
-                sta $aa
-                jmp runPlayer
++               jmp runPlayer
 
 ;##################################################
 
@@ -429,17 +420,15 @@ notEmpty2       rts
 
 setMusExtraPlayerVars
                 lda #$00                ; disable mus for the extra player since colors are handled by the crt
-                ldy extraPlayer.musTuneFlag
-                ldx extraPlayer.musTuneFlag + 1
-                jmp setValue
+                ldy #extraPlayer.musTuneFlag - extraPlayer
+                jmp setExtraPlayerValue
 
 setMusPlayerVars
                 lda #20 - 1
                 sec
                 sbc MUS_NUMBER_OF_LINES
-                ldy player.offNumLines
-                ldx player.offNumLines + 1
-                jmp setValue
+                ldy #player.offNumLines - player
+                jmp setPlayerValue
 
 writeScreenLabels
                 lda SCREEN_LOCATION
@@ -471,50 +460,6 @@ skipInfoDisplay lda #<screenData2
                 ldy #>screenData2
                 jsr writeScreenData
 
-                lda #<screenData3
-                ldy #>screenData3
-                jsr writeScreenData
-
-                ; write system label
-                lda #<screenData4
-                ldy #>screenData4
-                jsr writeScreenData
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                jsr getSecondSidAddress ; is second SID address defined?
-                beq noMoreSids
-
-                lda #1
-                jsr writeSidChipCount
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #2
-                jsr writeSidChipCount
-
-                jsr getThirdSidAddress ; is third SID address defined?
-                beq noMoreSids
-
-                ; write SID label
-                lda #<screenData5
-                ldy #>screenData5
-                jsr writeScreenData
-
-                lda #3
-                jsr writeSidChipCount
-noMoreSids
-                ; write SONG label
-                lda #<screenData6
-                ldy #>screenData6
-                jsr writeScreenData
-
                 lda #(40 * 24) >> 8
                 clc
                 adc SCREEN_LOCATION
@@ -536,12 +481,6 @@ noMoreSids
                 lda #$fe            ; $fe/$ff are now used to write to screen
                 sta screenWriteAddress + 1
 
-                lda SID_HEADER_LO   ; backup sid header address
-                sta $f7
-
-                lda SID_HEADER_HI
-                sta $f8
-
                 lda #$03
                 ldx MUS_NUMBER_OF_LINES
                 beq +
@@ -550,25 +489,6 @@ noMoreSids
 +               clc
                 adc MUS_NUMBER_OF_LINES
                 sta CURRENT_LINE
-
-                lda #(16 + 40 * 5)
-                ldy MUS_NUMBER_OF_LINES
-                beq +
--               clc
-                adc #40
-+               sta CURRENT_LINE_CALC_LO
-                bcc +
-                inc CURRENT_LINE_CALC_HI
-+               dey
-                bpl -
-
-                lda CURRENT_LINE_CALC_HI
-                clc
-                adc SCREEN_LOCATION
-                tax
-                lda CURRENT_LINE_CALC_LO
-                ldy #OFFSET_SYSTEM_SCREEN_LOCATION
-                jsr setVariableWord
 
                 jsr setCurrentLinePosition
 
@@ -599,7 +519,7 @@ songlengths     .binclude 'songlengths.asm'
 colorCodes      .byte $90, $05, $1c, $9f, $9c, $1e, $1f, $9e, $81, $95, $96, $97, $98, $99, $9a, $9b;
 
                 .enc 'screen'
-screenData1     .text '  *** THE ULTIMATE C-64 MUS PLAYER ***  '
+screenData1     .text '*** THE ULTIMATE C-64 MUS PLAYER 3.0 ***'
                 .byte $ff, $40, 40  ; line
                 .byte $ff, $20, 40  ; empty line
                 .byte $00 ;end
@@ -615,22 +535,11 @@ screenData2     .text 'TITLE :'
                 .byte $ff, $20, 33
                 .byte $00 ;end
 
-screenData4     .text 'SYSTEM: $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData5     .text 'SID   : $D400 :'
-                .byte $ff, $20, 25
-                .byte $00 ;end
-
-screenData6     .byte $ff, $20, 40  ; empty line
-
-                .text 'SONG  :'
-                .byte $ff, $20, 33
-                .byte $00 ;end
-
 screenData7     .byte $ff, $62, 40  ; time bar
                 .byte $00 ;end
                 .enc 'none'
 
 zpAddressesUsed .null ZERO_PAGE_ADDRESSES_MAIN, ZERO_PAGE_ADDRESSES_MUS, relocator.ZERO_PAGE_ADDRESSES_RELOC
+
+; the BASIC ROM is copied to $A000-$BFFF of the cartridge by the firmware
+                .cerror * > $a000, "cartridge code must not exceed $A000"

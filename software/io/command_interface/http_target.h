@@ -262,7 +262,8 @@ class HttpBodySlot {
     StreamRamFile *binary_blob;
 
     bool read_encoded_key(const uint8_t *data, int length, int *pos, mstring& key, char *error);
-    JSON *read_encoded_value(const uint8_t *data, int length, int *pos, char *error);
+    // `depth` is the number of lists and objects around the value.
+    JSON *read_encoded_value(const uint8_t *data, int length, int *pos, int depth, char *error);
     bool add_value_to_current(const char *key, JSON *value, char *error);
 public:
     HttpBodySlot(uint8_t fmt) : format(fmt)
@@ -291,13 +292,8 @@ public:
     {
         binary_blob = NULL;
         root_object = current = j;
-        if (j) {
-            if (j->type() == eObject) {
-                format = HTTP_TYPE_JSON_OBJ;
-            } else if (j->type() == eList) {
-                format = HTTP_TYPE_JSON_ARRAY;
-            }
-        }
+        // A reply may also be a plain value, which is a JSON body like an object.
+        format = (j && j->type() == eList) ? HTTP_TYPE_JSON_ARRAY : HTTP_TYPE_JSON_OBJ;
     }
 
     ~HttpBodySlot()
@@ -312,6 +308,15 @@ public:
 
     uint8_t get_format(void) {
         return format;
+    }
+
+    // The number of lists and objects from the root to the editing position.
+    int get_depth(void) {
+        int depth = 0;
+        for (JSON *j = current ? current : root_object; j; j = j->parent) {
+            depth++;
+        }
+        return depth;
     }
 
     void render(StreamRamFile *s)

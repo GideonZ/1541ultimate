@@ -5,12 +5,14 @@ Two ways out, two pieces of code: closing the menu runs `C64::unfreeze`,
 launching from the menu runs `C64::start_cartridge`. Only the first restored
 the audio until 35023e32, reported as #887.
 
-The launch must be a SID play with "SID Player Autoconfig" off, which is the
-reporter's configuration and the only combination that leaves the mixer closed:
-`SidAutoConfig` sets `skipReset`, so the reset the launch causes does not
-re-effectuate the settings, and with autoconfig on `SetMixerAutoSid` reopens
-the SID channels anyway. Measured with the fix reverted, a relaunched PRG is
-audible either way.
+The launch is a SID play with "SID Player Autoconfig" off, which is the
+reporter's configuration; with autoconfig on `SetMixerAutoSid` reopens the SID
+channels anyway. When the fix was made, `SidAutoConfig` set `skipReset`, so the
+reset the launch causes did not re-effectuate the settings and only
+`start_cartridge` could reopen the mixer. The SID player no longer skips that
+reset, so the reset handler now reprograms the mixer from the settings as well
+and the relaunch check guards the two together. Measured with the fix reverted,
+a relaunched PRG was audible either way.
 
 Only the FPGA mixer mutes silently. The SID master volume write it replaced
 steps the DC offset and clicks, so the two entry checks skip where the "Audio
@@ -217,8 +219,8 @@ def serves_store(device: UltimateApi, store: str) -> bool:
 def refresh_mixer(device: UltimateApi) -> None:
     """Reprogram the FPGA mixer by rewriting one of the items that programs it.
 
-    With `skipReset` set a closed mixer survives a reset, so this is both the
-    known starting point and the one handed to the next suite.
+    A known starting point, and the one handed to the next suite, whatever the
+    mixer was left at.
     """
     volume = config_value(device, MIXER_STORE, MIXER_ITEM)
     if volume:

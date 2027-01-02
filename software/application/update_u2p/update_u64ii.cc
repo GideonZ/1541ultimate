@@ -208,15 +208,15 @@ void do_update(void)
         switch(fpgatype_id) {
 #if UPDATE_FPGA_TYPE != 3
         case 2:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            write_image_at(flash2, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA");
+            write_image_at(flash2, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096);
             break;
 #endif
 #if UPDATE_FPGA_TYPE != 2
         case 3:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            write_image_at(flash2, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA");
+            write_image_at(flash2, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096); // cannot protect just 5.5 MB... :-(
             break;
 #endif
@@ -232,9 +232,6 @@ void do_update(void)
     reset_config(flash2);
 
 off:
-    esp32.EnableRunMode();
-    vTaskDelay(200);
-    wifi_command_init();
     turn_off();
 }
 

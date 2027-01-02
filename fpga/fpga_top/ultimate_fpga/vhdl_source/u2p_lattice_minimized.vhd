@@ -15,8 +15,6 @@ library ECP5U;
 use ECP5U.components.all;
 
 entity u2p_lattice_minimized is
-generic (
-    g_jtag_debug     : boolean := true );
 port (
     -- (Optional) Oscillator
     CLOCK_50         : in    std_logic := '0';
@@ -259,23 +257,15 @@ begin
         clock_24      => clock_24
     );
 
-    i_riscv: entity work.neorv32_wrapper
+    i_riscv: entity work.rvlite_wrapper
     generic map (
-        g_jtag_debug=> g_jtag_debug,
-        g_frequency => 50_000_000,
-        g_tag       => X"20"
+        g_mult        => false,
+        g_line_icache => true
     )
     port map (
         clock       => sys_clock,
         reset       => sys_reset,
-        cpu_reset   => '0',
-        jtag_trst_i => '1', -- DEBUG_TRSTn,
-        jtag_tck_i  => DEBUG_TCK,
-        jtag_tdi_i  => DEBUG_TDI,
-        jtag_tdo_o  => DEBUG_TDO,
-        jtag_tms_i  => DEBUG_TMS,
         irq_i       => io_irq,
-        irq_o       => open,
         io_req      => io_req_riscv,
         io_resp     => io_resp_riscv,
         io_busy     => open,
@@ -510,6 +500,7 @@ begin
     SLOT_ADDR_OEn    <= '1';
     SLOT_ADDR_DIR    <= DEBUG_TRSTn and RMII_RX_ER and UART_RXD and SLOT_DOTCLK and IEC_RESET_I and CAS_SENSE and CAS_MOTOR when rising_edge(CLOCK_50);
     DEBUG_SPARE      <= '0';
+    DEBUG_TDO        <= '0';
     flash_sck_t      <= sys_reset; -- 0 when not in reset = enabled
     
     process(ctrl_clock)

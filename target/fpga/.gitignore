@@ -1,6 +1,3 @@
-ecp5_dut/build.log
-ecp5_tester/ecp5_tester.ccl
-
 testdut/testdut_assignment_defaults.qdf
 testexec/testexec_assignment_defaults.qdf
 testtest/

@@ -1326,7 +1326,7 @@ bool FileSystemD71::get_next_free_sector(int &track, int &sector)
     }
 
     // Then last try Side 0 again, from outer track back to directory
-    for (int i = 35; i > root_track; i++) {
+    for (int i = 35; i > root_track; i--) {
         if (allocate_sector_on_track(i, sector)) {
             track = i;
             return true;

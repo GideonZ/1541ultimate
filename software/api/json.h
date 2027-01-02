@@ -412,4 +412,8 @@ int convert_text_to_json_objects(char *text, size_t text_size, size_t max_values
 #define JSON_EXACT_INTEGERS 2   // with the above: a null, or a number that is not a 32 bit integer, has the type eBase
 #define JSON_RAW_STRINGS    4   // do not decode the escapes in strings
 
+// Lists and objects may be nested this deep, counted from the root. Task stacks are
+// small, and rendering and deleting them recurses.
+#define JSON_MAX_DEPTH 31
+
 #endif

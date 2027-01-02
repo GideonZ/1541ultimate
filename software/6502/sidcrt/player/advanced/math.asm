@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2018 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   Math routines used by the advanced player.
@@ -14,13 +14,32 @@
 ; Use 64tass version 1.53.1515 or higher to assemble the code
 ;-----------------------------------------------------------------------
 
+; multiply60, multiply6, multiply5
+;   input:
+;   - 16-bit number in inOut
+;   output:
+;   - 16-bit number in inOut
+;   - XR, YR: destroyed
+multiply60      ; 60x = 2 * 5 * 6
+                asl inOut
+                rol inOut+1
+                jsr multiply5
+
+multiply6       ; 6x = 2 * (2 + 1)
+                asl inOut
+                rol inOut+1
+                ldy #1
+                bne +               ; always; no bit $xxxx trick, the relocator
+                                    ; would see it as an address and relocate it
+
 multiply5       ; 5x = 4 + 1
-                ldx inOut+1
+                ldy #2
++               ldx inOut+1
                 lda inOut
-                asl
+-               asl
                 rol inOut+1
-multiply        asl
-                rol inOut+1
+                dey
+                bne -
 
                 clc
                 adc inOut
@@ -30,82 +49,43 @@ multiply        asl
                 sta inOut+1
                 rts
 
-multiply6       ; 6x = 2 * 2 + 2
-                asl inOut
-                rol inOut+1
-
-                ldx inOut+1
-                lda inOut
-                jmp multiply
-
-multiply60      ; 60x = 2 * 5 * 6
-                asl inOut
-                rol inOut+1
-                jsr multiply5
-                jmp multiply6
-
-;------------------------------
-
-; div16
+; convertNumToDecDigit
 ;   input:
-;   - 16-bit number in dividend
-;   - 8-bit in divisor
+;   - AC: number n (0 - 255)
 ;   output:
-;   - 16-bit number in dividend
-;   - AC: remainder
-;   - XR: 0
-;   - YR: unchanged
-div16           ldx #16
-                lda #0
--               asl dividend
-                rol dividend+1
-                rol a
-                cmp divisor
-                bcc +
-                sbc divisor
-                inc dividend
-+               dex
-                bne -
-                rts
-
+;   - AC, XR, YR: digits (PETSCII) of n + 1 (001 - 256)
+;   this routine is also called from outside the player at its
+;   unrelocated address, so it must stay position independent
 convertNumToDecDigit
-                ldx #$ff
+                ldx #'0'
                 sec
+                sbc #99             ; (n + 1) - 100, without the overflow of n + 1
+                bcc +
 -               inx
                 sbc #100
                 bcs -
-                adc #100
++               adc #100            ; AC = (n + 1) mod 100, C = 1
                 tay
                 txa
-                adc #'0' - 1
-                pha
-                tya
+                pha                 ; hundreds digit
 
-                ldx #$ff
-                sec
+                tya
+                ldx #'0' - 1
 -               inx
                 sbc #10
                 bcs -
                 adc #10 + '0'
-                tay
-
-                txa
-                adc #'0' - 1
-                tax
-
+                tay                 ; ones digit
                 pla
-                ; now increase by one since song number is in range 1 - 256
-                cpy #'9'
-                bne ++
-                ldy #'0' - 1
-                cpx #'9'
-                bne +
-                adc #0
-                ldx #'0' - 1
-+               inx
-+               iny
                 rts
 
+; bcdToBin
+;   input:
+;   - AC: BCD number
+;   output:
+;   - AC: binary number
+;   - C = 0
+;   - XR, YR: destroyed
 bcdToBin        tax
                 and #$0f
                 tay
@@ -122,10 +102,6 @@ bcdToBin        tax
 
                 .section data
 inOut           .byte 0, 0
-
-divisor         .byte 0
-dividend        .byte 0, 0
-remainder       .byte 0
 
 bcdConvert10    .byte 0, 10, 20, 30, 40, 50, 60, 70, 80, 90
                 .send

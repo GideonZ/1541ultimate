@@ -376,6 +376,8 @@ e2e:
   reu-turbo                         .      .      x      x      x
   runner-policy                     .      x      x      x      x
   save-c64-memory                   .      .      x      x      x
+  sid-header                        .      .      x      x      x
+  sid-player-keys                   .      .      x      x      x
   sid-top-of-memory                 .      .      x      x      x
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
@@ -439,8 +441,8 @@ soak:
   usb-keyboard-repeat               .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           10     39    105    138    138
-  suite runs                       10     39    105    276    414
+  suites                           10     39    107    140    140
+  suite runs                       10     39    107    280    420
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

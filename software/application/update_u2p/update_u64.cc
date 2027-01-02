@@ -158,8 +158,8 @@ void do_update(void)
         write_api_files(_rest_api_openapi_u64_yaml_start, _rest_api_openapi_u64_yaml_end);
 
         flash2->protect_disable();
-        flash_buffer_at(flash2, screen, 0x000000, false, &_u64_rbf_start, &_u64_rbf_end,   "V1.0", "Runtime FPGA");
-        flash_buffer_at(flash2, screen, 0x290000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+        write_image_at(flash2, 0x000000, false, &_u64_rbf_start, &_u64_rbf_end,   "V1.0", "Runtime FPGA");
+        write_image_at(flash2, 0x290000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
 
         write_protect(flash2, 4096);
 

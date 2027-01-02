@@ -113,6 +113,32 @@ void SidDeviceFpgaSid :: SetSidType(int type)
     post();
 }
 
+// In stereo mode the second SID is selected by the extra address pin. With the
+// Dukestah adapter, the two SIDs are in the two sockets instead.
+bool SidDeviceFpgaSid :: HasSecondSid(void)
+{
+    return (config->getConfigStore()->get_value(CFG_FPGASID_MODE) == 1) && !FpgaSidConfig :: isDukestahAdapterPresent();
+}
+
+void SidDeviceFpgaSid :: SetSecondSidType(int type)
+{
+    volatile uint8_t *base = pre();
+    pre_mode = C64_MODE;
+    C64_MODE = MODE_ULTIMAX; // force I/O range on
+
+    type--; // receive 1 = 6581, 2 = 8580 => map to 0 and 1
+    base[25] = 0x82; // config swap mode: configure SID2
+    base[26] = 0x65;
+
+    base[31] = (type) ? 0xFF : 0x40; // same as SID1, see SetSidType
+
+    base[25] = 0x00;
+    base[26] = 0x00;
+
+    C64_MODE = pre_mode;
+    post();
+}
+
 
 bool SidDeviceFpgaSid :: FpgaSidConfig :: dukestahAdapterPresent;
 

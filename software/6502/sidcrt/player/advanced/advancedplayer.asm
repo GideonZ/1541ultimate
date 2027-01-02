@@ -3,7 +3,7 @@
 ;
 ; Written by Wilfred Bos
 ;
-; Copyright (c) 2009 - 2019 Wilfred Bos / Gideon Zweijtzer
+; Copyright (c) 2009 - 2026 Wilfred Bos / Gideon Zweijtzer
 ;
 ; DESCRIPTION
 ;   This is the advanced SID player that will display a clock with time bar
@@ -14,6 +14,12 @@
 ;
 ; Use 64tass version 1.53.1515 or higher to assemble the code
 ;-----------------------------------------------------------------------
+
+MAX_SIDS = 15                                       ; the number of SIDs a tune can have at most (SID file format V5)
+UCI_CMD_PAUSE_TUNE = $60                            ; Control Target command: the SID player pauses (parameter not zero)
+                                                    ; or resumes the tune, the firmware mutes it in the mixer
+PAUSE_MIXER = $80                                   ; pauseMode: the firmware mutes the tune in the mixer
+PAUSE_FM_CHIP = $40                                 ; pauseMode: mute the FM OPL chip
 
 headersize      .word headerEnd - headersize
 codeSize        .word codeEnd
@@ -26,11 +32,10 @@ songLenLoc2     .word songLengthDigit2 + 2          ; offset of address of scree
 
 songNumLoc      .word songDigit + 1                 ; offset of address of screen location for song number
 
-sidModelLoc     .word sidModelWrite + 1             ; offset of address of screen location for system SID model
+sidModelLoc     .word sidModelWrite + 1             ; offset of address of screen location for the name and SID model of SID 1
 c64ModelLoc     .word c64ModelWrite + 1             ; offset of address of screen location for system C64 model
 
-sid2Vol         .word keyboard.sid2 + 1             ; offset of address where SID volume of SID 2 is set
-sid3Vol         .word keyboard.sid3 + 1             ; offset of address where SID volume of SID 3 is set
+sidBases        .word sidBase2 + 1                  ; offset of address where the base address of SID 2 is set, followed by SID 3 and up every 3 bytes
 
 songNumSet      .word setSubTune + 1                ; offset of address where the sub tune number must be set
 
@@ -60,6 +65,7 @@ numColorsLoc    .word numOfColors + 1               ; offset of number of colors
 
 sidFxFound      .word sidFxDetected + 1             ; offset of address of flag that indicated if SIDFX was found
 sidModelFound   .word sidModel                      ; offset of address of detected SID model
+pauseModeLoc    .word pauseMode                     ; offset of address of how the tune is muted during a pause (PAUSE_xxx)
 headerEnd
 
 codeStart
@@ -71,19 +77,18 @@ player          jsr $0006           ; init player
 
 loop            jsr extraPlayer
 
-                bit $d011
-                bmi +
--               bit $d011
-                bpl -
--               bit $d011
-                bmi -
-                bpl loop
-+
--               bit $d011
-                bmi -
--               bit $d011
-                bpl -
-                bmi loop
+                ; wait for the next frame by detecting that the raster line wraps around
+-               ldx $d012
+                lda $d011
+                cpx $d012
+                bne -
+                asl
+                txa
+                ror
+                cmp lastLine
+                sta lastLine
+                bcs -
+                bcc loop
 
 init            sei
                 lda @w *+2
@@ -109,6 +114,7 @@ musTune         lda #$00
                 jsr detectSidModel
                 sta sidModel
                 jsr displaySysInfo
+                jsr resetSids
 
                 jsr fixTimer
                 jmp resetVariables
@@ -151,7 +157,8 @@ extraPlayer     lda afterInitDone
 selectSubTune   sei
                 lda #$00
                 sta $d01a
-                sta $d418
+                ldx #$18            ; volume off
+                jsr storeSids
 
                 lda #$7f
                 sta $dc0d
@@ -174,6 +181,7 @@ selectSubTune   sei
                 jsr detectSidModel
                 sta sidModel
                 jsr displaySysInfo
+                jsr resetSids
 
                 lda currentSong
 setSubTune      sta @w $0000
@@ -186,6 +194,33 @@ speedFlag3      sta @w $0000
                 ldx sp
                 txs                 ; reset stack pointer to its original state
                 jmp player
+
+; Reset all SIDs of the tune: silence them, set and clear the test bit, then clear all
+; registers. Afterwards the volume is turned on, for tunes that don't set it.
+resetSids       ldy #$13
+resetSidStep    tya
+                tax                 ; X = highest register to write
+                and #$04
+                asl                 ; A = $08 when Y = $14..$17, otherwise $00
+-               jsr storeSids
+                dex
+                bpl -
+-               bit $d011           ; wait for next frame
+                bpl -
+-               bit $d011
+                bmi -
+                iny
+                cpy #$1c
+                bne resetSidStep
+                lda #$0f            ; volume on
+                ldx #$18
+
+; Write AC to register XR of all SIDs of the tune.
+storeSids       sta $d400,x
+sidBase2        .rept MAX_SIDS - 1  ; SID 2 and up, set by the cartridge (the SIDs that the tune doesn't have stay at $d400)
+                sta $d400,x
+                .next
+                rts
 
 ; speed flag of tune 32 is also used for tunes 33 - 256
 ; (old implementation is not supported since current SID collections don't have them anymore)
@@ -305,8 +340,8 @@ sidModelWrite   sta $0570,y
                 lda palntsc
                 and #$03
                 beq +
-                ldx #$07
-+
+                ldx #$04
++               ldy #$00            ; the clock has its own location
 -               lda c64ModelDesc,x
                 beq +
 c64ModelWrite   sta $0570,y
@@ -378,20 +413,22 @@ sidModel        .byte ?   ; 0 = 8580, 1 = 6581, 2 = unknown
 sidC64Model     .byte 0   ; 0 = PAL, 1 = NTSC
 
                 .enc 'screen'
-c64ModelDesc    .text ' / PAL', 0, ' / NTSC', 0
-sidModelDesc    .text '8580', 0, '6581', 0, 'UNKNOWN'  ; not needed to end with zero, since sidModelIndex starts with a zero
+c64ModelDesc    .text 'PAL', 0, 'NTSC', 0
+                ; the name and the model of a detected SID 1 in the USES table of sidcommon.asm,
+                ; with the model in its MODEL column
+sidModelDesc    .text 'MOS     8580', 0, 'MOS     6581', 0, 'SID     ????'  ; not needed to end with zero, since sidModelIndex starts with a zero
                 .enc 'none'
-sidModelIndex   .byte 0, 5, 10
+sidModelIndex   .byte 0, 13, 26
 
 extraPlayLoc    .byte 0
 
-speedUpFrame    .byte 0
-delayFrame      .byte 0
+frameAdjust     .byte 0   ; set by clock.countClock, cleared by timebar.countTimeBar: 1 = skip a frame, 2 = extra frame
 
 currentSong     .byte 0
 maxSong         .byte 0
 pauseTune       .byte 0
 cantPause       .byte 0
+pauseMode       .byte 0   ; PAUSE_MIXER, PAUSE_FM_CHIP
 
 curSongDigit1   .byte 0
 curSongDigit2   .byte 0
@@ -404,10 +441,8 @@ maxSongDigit3   .byte 0
 
 speedFlags      .byte 0, 0, 0, 0
 
-songLengthBin   .byte 0, 0
-songLengthFrm   .byte 0, 0
-
 afterInitDone   .byte 0
+lastLine        .byte 0   ; raster line / 2 at the last check, used for detecting a new frame
 
 sp              .byte 0  ; used for storing the stackpointer
 songLength      .byte $00, $00

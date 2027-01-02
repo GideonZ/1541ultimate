@@ -89,6 +89,32 @@ test-path-limits:
 	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
 	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/path-limits/$(PRJ) --path-limits
 
+# Bodies and replies nested deeper than the task stack allows.
+.PHONY: test-nesting-depth
+test-nesting-depth:
+	@$(MAKE) OUTPUT=output/nesting-depth RESULT=result/nesting-depth \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/nesting-depth/$(PRJ) --nesting-depth
+
+# BODY_QUERY replies that take more than one part.
+.PHONY: test-query-continuation
+test-query-continuation:
+	@$(MAKE) OUTPUT=output/query-continuation RESULT=result/query-continuation \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/query-continuation/$(PRJ) --query-continuation
+
+# The body made from a reply, above all from one whose JSON is a plain value. New memory
+# is filled with the byte that stands for a binary body, so that a format that is not set
+# is seen.
+.PHONY: test-scalar-root
+test-scalar-root:
+	@$(MAKE) OUTPUT=output/scalar-root RESULT=result/scalar-root \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env ASAN_OPTIONS=malloc_fill_byte=1 LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/scalar-root/$(PRJ) --scalar-root
+
 # Exercise real refused connections on loopback without an external service.
 .PHONY: test-connect-cleanup
 test-connect-cleanup:
