@@ -583,12 +583,15 @@ class Browser:
                 return labels
         raise Failure(f"no context menu appeared; screen was:\n{self.screen()}")
 
-    def choose_overlay_item(self, labels: list[str], label: str) -> None:
+    def choose_overlay_item(self, labels: list[str], label: str, *, seek: bool = True) -> None:
         """Select `label` in an open overlay, by the shortest key sequence.
 
         Both the context menu and the task menu are ContextMenu objects, and
         both reach this, so every overlay in the tree navigates the same way.
         See plan_overlay_navigation for what the firmware does with the keys.
+
+        `seek`: False for entries that begin with spaces or a marker, such as those
+        of the streams. A letter never finds them, and `labels` do not show it.
         """
         if label not in labels:
             # Some entries carry a right-hand value column, which overlay_items
@@ -599,7 +602,10 @@ class Browser:
             if len(matches) != 1:
                 raise Failure(f"overlay has no {label!r}; it offers {labels}")
             label = matches[0]
-        prefix, delta = plan_overlay_navigation(labels, label)
+        # A menu that the firmware opens again begins at the entry used last.
+        start = self._overlay_cursor(labels) or 0
+        prefix, delta = (plan_overlay_navigation(labels, label, start) if seek
+                         else ("", labels.index(label) - start))
         for character in prefix:
             self.type_menu_char(character)
         if delta:
@@ -615,6 +621,29 @@ class Browser:
         raise Failure(f"ENTER on {label!r} changed nothing after {EDIT_FIELD_ATTEMPTS} "
                       f"presses; screen was:\n{self.screen()}")
 
+    def _overlay_cursor(self, labels: list[str]) -> int | None:
+        """Index of the highlighted entry, or None where it cannot be read."""
+        try:
+            # The frame is what tells a submenu from the menu that it overlaps,
+            # whose own highlight shows beside it.
+            for at, _text, entries in self.backend.framed_selections().values():
+                if len(entries) == len(labels) and all(
+                        entry.startswith(label.split("||", 1)[0].strip())
+                        for entry, label in zip(entries, labels)):
+                    return at
+        except Failure:
+            pass  # a transport without colours
+        try:
+            shown = self.selected_text()
+        except Failure:
+            # A transport that cannot find one marked row inside a framed
+            # overlay says so by raising, as Telnet does; that is a highlight
+            # this cannot read, not a failure of the action.
+            return None
+        shown = shown.split("  ")[0].strip()
+        return next((index for index, item in enumerate(labels)
+                     if shown and item.split("||", 1)[0].strip() == shown), None)
+
     def _settle_overlay_selection(self, labels: list[str], label: str) -> None:
         """Make sure `label` is the highlighted item before it is activated.
 
@@ -625,23 +654,14 @@ class Browser:
         """
         wanted = labels.index(label)
         for attempt in range(EDIT_FIELD_ATTEMPTS):
-            try:
-                shown = self.selected_text()
-            except Failure:
-                # A transport that cannot find one marked row inside a framed
-                # overlay says so by raising, as Telnet does; that is a highlight
-                # this cannot read, not a failure of the action.
-                return
-            at = next((index for index, item in enumerate(labels)
-                       if shown and item.split("||", 1)[0].strip() == shown.split("  ")[0].strip()),
-                      None)
+            at = self._overlay_cursor(labels)
             if at == wanted:
                 return
             if at is None:
                 # The highlight cannot be read here; leave the navigation as it
                 # was sent.
                 return
-            warn(f"{shown!r} was highlighted where {label!r} was navigated to, so a "
+            warn(f"{labels[at]!r} was highlighted where {label!r} was navigated to, so a "
                  f"key was lost; moving the cursor again (attempt {attempt + 2})")
             self.press_many("DOWN" if wanted > at else "UP", abs(wanted - at))
         raise Failure(f"could not highlight {label!r} in the overlay; it shows "

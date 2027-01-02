@@ -41,6 +41,10 @@ extern "C" {
 #endif
 #include "acia.h"
 
+#if U64
+void stop_wifi_stream(); // data_streamer.cc
+#endif
+
 // tester instance
 FactoryRegistrator<BrowsableDirEntry *, FileType *> tester_u2p(FileType :: getFileTypeFactory(), FileTypeUpdate :: test_type);
 
@@ -137,6 +141,9 @@ SubsysResultCode_e FileTypeUpdate :: execute(SubsysCommand *cmd)
     acia.deinit();
 #endif
     if (start) {
+#if U64
+        stop_wifi_stream();
+#endif
         jump_run(start);
     }
     return SSRET_OK;

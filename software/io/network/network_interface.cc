@@ -89,6 +89,7 @@ void initLwip(void *a, void *b)
 
 InitFunction lwIP_initializer("LwIP Networking", initLwip, NULL, NULL, 50);
 IndexedList<NetworkInterface *> NetworkInterface :: netInterfaces(4, NULL);
+void (*NetworkInterface :: state_observer)(void) = NULL;
 /**
  * Callbacks
  */
@@ -275,6 +276,11 @@ void NetworkInterface :: statusUpdate(void)
 	FileManager :: getFileManager() -> sendEventToObservers(eRefreshDirectory, "/", "");
 
     start_sntp();
+
+    // lwIP calls this for netif_set_up, netif_set_down and every change of the address.
+    if (state_observer) {
+        state_observer();
+    }
 }
 
 

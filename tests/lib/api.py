@@ -913,10 +913,17 @@ class RunnersApi:
 
 
 class StreamsApi:
-    """/v1/streams/<stream>:start|stop - the device's video and audio streams."""
+    """/v1/streams and /v1/streams/<stream>:start|stop - the device's video and audio streams."""
 
     def __init__(self, rest: RestClient) -> None:
         self._rest = rest
+
+    def running(self) -> list[dict]:
+        """The running streams, as the device reports them."""
+        code, _, body = self._rest.request("GET", "/v1/streams")
+        if code != 200:
+            raise Failure(f"GET /v1/streams returned HTTP {code}: {body[:160]!r}")
+        return json.loads(body)["streams"]
 
     def start(self, stream: str, timeout: float | None = None,
               retries: int | None = None, **params: object) -> None:

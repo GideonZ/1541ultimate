@@ -1117,7 +1117,8 @@ void U64Config :: effectuate_settings()
     }
 
     bool doPll = false;
-    if (cfg->get_value(CFG_SYSTEM_MODE) != (int)systemMode) {
+    const bool standardChanged = (cfg->get_value(CFG_SYSTEM_MODE) != (int)systemMode);
+    if (standardChanged) {
         systemMode = (t_video_mode)cfg->get_value(CFG_SYSTEM_MODE);
         doPll = true;
     }
@@ -1164,6 +1165,9 @@ void U64Config :: effectuate_settings()
         SetResampleFilter(systemMode);
     }
 #endif
+    if (standardChanged && dataStreamer) {
+        dataStreamer->videoStandardChanged();
+    }
 
 #if DEVELOPER
     C64_VIC_TEST = cfg->get_value(CFG_VIC_TEST);

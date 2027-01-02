@@ -142,6 +142,9 @@ class OverlayBackend:
             raise Failure("expected exactly one selected row")
         return self.ITEMS[self.cursor] if self.readable else ""
 
+    def framed_selections(self) -> dict:
+        return {}
+
     def send_char(self, character: str) -> None:
         if self._arrives():
             self.cursor = next(index for index, item in enumerate(self.ITEMS)
@@ -157,14 +160,37 @@ class OverlayBackend:
             self.activated.append(self.ITEMS[self.cursor])
 
 
-def choose(backend: OverlayBackend, label: str) -> list[str]:
+class SubmenuBackend(OverlayBackend):
+    """A submenu over another menu, whose entries begin with two spaces.
+
+    Only the frame tells its highlight from that of the menu underneath, and a letter
+    finds no entry, because the firmware compares it with the first character of the
+    entry. The highlight begins at `cursor`, as
+    in a menu that the firmware opens again.
+    """
+
+    def __init__(self, lost: list[bool], cursor: int = 0) -> None:
+        super().__init__(lost)
+        self.cursor = cursor
+
+    def selected_text(self, _entry_rows=None) -> str:
+        return "Built-|  Printer"
+
+    def framed_selections(self) -> dict:
+        return {(0, 7, 0, 20): (self.cursor, self.ITEMS[self.cursor], list(self.ITEMS))}
+
+    def send_char(self, character: str) -> None:
+        self._arrives()
+
+
+def choose(backend: OverlayBackend, label: str, **options) -> list[str]:
     """Run choose_overlay_item on `backend`, and the detail lines it reported."""
     reported: list[str] = []
     real_detail = browser.warn
     browser.warn = reported.append
     try:
         menu = browser.Browser(backend, entry_rows=range(0, 6), status_row=6)
-        menu.choose_overlay_item(list(OverlayBackend.ITEMS), label)
+        menu.choose_overlay_item(list(OverlayBackend.ITEMS), label, **options)
     finally:
         browser.warn = real_detail
     return reported
@@ -187,6 +213,20 @@ def run_checks() -> None:
     # needs the full allowance, a scripted backend answers at once.
     browser.EDIT_FIELD_ECHO_SECONDS = 0.05
     browser.ACTION_ECHO_SECONDS = 0.05
+
+    with check("an indented entry of a submenu is chosen, from any first highlight"):
+        for cursor in range(len(OverlayBackend.ITEMS)):
+            for label in OverlayBackend.ITEMS:
+                backend = SubmenuBackend([], cursor)
+                reported = choose(backend, label, seek=False)
+                if (backend.activated, reported) != ([label], []):
+                    raise Failure(f"{label!r} from {cursor}: ran {backend.activated}, reporting {reported}")
+
+    with check("a letter that finds nothing in a submenu is corrected and reported"):
+        backend = SubmenuBackend([])
+        reported = choose(backend, "Delete")
+        if backend.activated != ["Delete"] or len(reported) != 1:
+            raise Failure(f"ran {backend.activated}, reporting {reported}")
 
     with check("a field that shows the text is accepted after one typing"):
         backend = LossyBackend([None])

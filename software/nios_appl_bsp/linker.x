@@ -197,8 +197,8 @@ SECTIONS
         *(.gcc_except_table .gcc_except_table.*)
         *(.dynamic)
         PROVIDE (__CTOR_LIST__ = ABSOLUTE(.));
-        KEEP (*(.ctors))
         KEEP (*(SORT(.ctors.*)))
+        KEEP (*(.ctors))
         PROVIDE (__CTOR_END__ = ABSOLUTE(.));
         PROVIDE (__DTOR_LIST__ = ABSOLUTE(.));
         KEEP (*(.dtors))

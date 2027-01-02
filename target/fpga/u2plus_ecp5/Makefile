@@ -3,7 +3,7 @@
 # what the below shell commands accomplish.
 
 all:
-	diamondc make.tcl > build.log.new
+	diamondc make.tcl > build.log.new || { status=$$?; tail -n 80 build.log.new; exit "$$status"; }
 	@if [ -s build.log.new ]; then cp -a build.log.new build.log; else [ ! -e build.log ] && touch build.log || true; fi
 	@cat build.log | grep 'Semantic error in "PROHIBIT PRIMARY NET' || true
 	@cat build.log | grep -A 25 "WARNING - par: The following .* data signals have to use primary clock resources" | grep -v '^[^ W]' | grep -v '^$$' || true

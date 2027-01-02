@@ -235,11 +235,6 @@ bool SocketDMA :: performCommand(int socket, void *load_buffer, int length, uint
 
 #ifdef U64
     case SOCKET_CMD_VICSTREAM_ON:
-        // First DEBUG stream off
-        sys_command = new SubsysCommand(NULL, -1, (int)dataStreamer, 2, "", "");
-        sys_command->direct_call = DataStreamer :: S_stopStream;
-        sys_command->execute();
-
         buf[len] = 0;
         if (len > 2) {
             name = (const char *)&buf[2];
@@ -268,11 +263,6 @@ bool SocketDMA :: performCommand(int socket, void *load_buffer, int length, uint
         break;
 
     case SOCKET_CMD_DEBUGSTREAM_ON:
-        // First VIC stream off
-        sys_command = new SubsysCommand(NULL, -1, (int)dataStreamer, 0, "", "");
-        sys_command->direct_call = DataStreamer :: S_stopStream;
-        sys_command->execute();
-
         buf[len] = 0;
         if (len > 2) {
             name = (const char *)&buf[2];

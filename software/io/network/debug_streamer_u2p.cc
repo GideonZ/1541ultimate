@@ -10,6 +10,7 @@
 #include "netdb.h"
 #include "userinterface.h"
 #include "profiler.h"
+#include "stream_setup.h"
 
 extern "C" {
 #include "dump_hex.h"
@@ -96,7 +97,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         if (cmd->user_interface) cmd->user_interface->popup("Invalid Stream ID", BUTTON_OK);
         return SSRET_INVALID_PARAMETER;
     }
-    stream_config_t *stream = &streams[streamID];
+    // Resolved into a copy, so a start that fails leaves the running stream as it is.
+    stream_config_t next = streams[streamID];
+    stream_config_t *stream = &next;
 
     union {
         uint32_t ipaddr32[3];
@@ -122,6 +125,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     char dest_host[40] = {0};
 
     if ((cmd->path.length() > 0) && (cmd->user_interface == NULL)) { // we were not called from the menu, and a destination name is given in the path.
+        if (cmd->path.length() > STREAM_DEST_LENGTH) {
+            return SSRET_INVALID_PARAMETER;
+        }
         strncpy(dest_host, cmd->path.c_str(), 36);
     } else {
         const char *default_host = cfg->get_string(CFG_STREAM_DEST0 + streamID);
@@ -138,10 +144,6 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
     }
 
     int len = strlen(dest_host);
-    if (!len) {
-        return SSRET_INVALID_PARAMETER;
-    }
-
     char *behind_colon = NULL;
     for(int i=0;i<len;i++) {
         if (dest_host[i] == ':') {
@@ -149,6 +151,11 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             dest_host[i] = 0;
             break;
         }
+    }
+
+    if (!*dest_host) {
+        if (cmd->user_interface) cmd->user_interface->popup("No destination address.", BUTTON_OK);
+        return SSRET_INVALID_PARAMETER;
     }
 
     int error;
@@ -165,10 +172,9 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 
     stream->dest_ip = addrs[0];
 
-    uint32_t query_ip = stream->dest_ip;
-    if ((stream->dest_ip & ip.ipaddr32[1]) != (ip.ipaddr32[2] & ip.ipaddr32[1])) {
+    const uint32_t query_ip = stream_query_ip(stream->dest_ip, ip.ipaddr32);
+    if (query_ip != stream->dest_ip) {
         printf("You requested an external IP address (%08X)\n", stream->dest_ip);
-        query_ip = ip.ipaddr32[2];
     }
 
 /*
@@ -179,19 +185,23 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
 
     stream->dest_port = 11000 + streamID;
     if (behind_colon) {
-        sscanf(behind_colon, "%d", &stream->dest_port);
+        stream->dest_port = stream_port(behind_colon);
     }
     if (!stream->dest_port) {
-        if (cmd->user_interface) cmd->user_interface->popup("Destination Port cannot be 0.", BUTTON_OK);
+        if (cmd->user_interface) cmd->user_interface->popup("Invalid destination port.", BUTTON_OK);
         return SSRET_INVALID_PARAMETER;
     }
 
     // destination mac
-    if ((stream->dest_ip & 0x000000F8) == 0x000000E8) {
+    if ((stream->dest_ip & 0x000000F0) == 0x000000E0) {
         printf("** User requested Multicast stream\n");
     } else if (stream->dest_ip == 0xFFFFFFFF) {
         printf("** User requested Broadcast stream\n");
     } else {
+        if (!query_ip) {
+            if (cmd->user_interface) cmd->user_interface->popup("Cannot find MAC of specified host.", BUTTON_OK);
+            return SSRET_NETWORK_RESOLVE_ERROR;
+        }
         bool ok = false;
         for(int i=0;i<10;i++) {
             send_udp_packet(query_ip, stream->dest_port);
@@ -209,7 +219,11 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
             return SSRET_NETWORK_RESOLVE_ERROR;
         }
     }
-    stream->enable = 1;
+    if (timers[streamID]) {
+        xTimerStop(timers[streamID], 50); // the time limit of an earlier start must not end this one
+    }
+    next.enable = 1;
+    streams[streamID] = next;
 
     // start stream!
     calculate_udp_headers(streamID);
@@ -218,13 +232,13 @@ SubsysResultCode_e DataStreamer :: startStream(SubsysCommand *cmd)
         int stopAfter = cmd->bufferSize;
         cmd->bufferSize = 0;
 
-        if (xTimerChangePeriod(timers[streamID], stopAfter, 50) == pdTRUE) {
-            if (xTimerStart(timers[streamID], 50) != pdTRUE) {
-                return SSRET_INTERNAL_ERROR;
-            }
-            printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
-
+        // This starts the timer too. Without its time limit, the stream does not run at all.
+        if (!timers[streamID] || (xTimerChangePeriod(timers[streamID], stopAfter, 50) != pdTRUE)) {
+            streams[streamID].enable = 0;
+            calculate_udp_headers(streamID);
+            return SSRET_INTERNAL_ERROR;
         }
+        printf("Timer started to stop stream %d after %d ticks.\n", streamID, stopAfter);
     }
 
     return SSRET_OK;
@@ -364,7 +378,7 @@ void DataStreamer :: calculate_udp_headers(int id)
     header[30] = (uint8_t)(stream->dest_ip >> 0);
 
     // destination mac
-    if ((stream->dest_ip & 0x000000F8) == 0x000000E8) {
+    if ((stream->dest_ip & 0x000000F0) == 0x000000E0) {
         header[3] = header[31] & 0x7F;
         header[4] = header[32];
         header[5] = header[33];

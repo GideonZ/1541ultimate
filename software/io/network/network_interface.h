@@ -78,6 +78,10 @@ public:
     }
     static void set_default_interface(void);
 
+    // Called after an interface went up or down or changed its address, from the task that
+    // changed it. It must not block.
+    static void (*state_observer)(void);
+
     static void write_pcap(UserInterface *intf, ConfigItem *it);
 protected:
 	struct pbuf_custom pbuf_array[PBUF_FIFO_SIZE];

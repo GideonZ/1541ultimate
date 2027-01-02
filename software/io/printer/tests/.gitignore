@@ -5,5 +5,7 @@ plotterTest
 plotterTest.dSYM/
 cmdTest.dSYM/
 build/
+pngTest
+pngTest.dSYM/
 drawingTest
 drawingTest.dSYM/

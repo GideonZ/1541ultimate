@@ -59,6 +59,7 @@ runs
 software/api/tests/inputApiValidationTest
 software/api/tests/inputApiStateTest
 software/api/tests/jsonParserTest
+software/api/tests/streamRamFileTest
 software/io/usb/tests/keyboardC64ClearTest
 software/io/usb/tests/usbHidKeyboardTest
 software/io/usb/tests/usbHidMouseTest

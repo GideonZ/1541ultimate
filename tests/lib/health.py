@@ -66,7 +66,7 @@ import ftp as ftp_lib
 import interactions
 import targets
 from api import UltimateApi
-from report import Failure
+from report import Failure, warn
 
 # States a single check can end in. A skipped check never makes the device
 # unhealthy: it means the answer could not be obtained, not that it was bad.
@@ -83,9 +83,12 @@ DMA_CMD_IDENTIFY = 0xFF0E
 # The ninth check, named here because Check.render treats it differently.
 HEAP = "heap"
 
-# Every check is bounded well below a second, because this runs before each of
-# seventeen suites and a slow sweep would be paid seventeen times.
+# A healthy device answers each check in milliseconds. The bounds are for one that does not: this runs before
+# every suite, and a slow sweep is paid every time.
 SOCKET_TIMEOUT_SECONDS = 2.0
+# The control port serves one client at a time. Another one on a bad Wi-Fi link was measured to hold it for 2.2 s.
+DMA_ANSWER_SECONDS = 6.0
+DMA_SLOW_SECONDS = 2.0      # an answer slower than this is reported, and does not fail the sweep
 REST_TIMEOUT_SECONDS = 5.0
 PING_TIMEOUT_SECONDS = 2
 # The jiffy clock advances every 20ms at 50Hz; the raster line moves every
@@ -320,7 +323,7 @@ def _ftp(host: str, port: int, password: str = "") -> str:
 def _dma_identify(host: str, port: int) -> str:
     started = time.monotonic()
     with socket.create_connection((host, port), timeout=SOCKET_TIMEOUT_SECONDS) as sock:
-        sock.settimeout(SOCKET_TIMEOUT_SECONDS)
+        sock.settimeout(DMA_ANSWER_SECONDS)
         sock.sendall(struct.pack("<HH", DMA_CMD_IDENTIFY, 0))
         length = sock.recv(1)
         if not length or not length[0]:
@@ -328,9 +331,11 @@ def _dma_identify(host: str, port: int) -> str:
         title = sock.recv(length[0])
         if not title:
             raise RuntimeError("empty identify title")
+    seconds = time.monotonic() - started
     interactions.record("socket", f"dma identify {port}", host=host,
-                        ms=round((time.monotonic() - started) * 1000.0, 1),
-                        body=title)
+                        ms=round(seconds * 1000.0, 1), body=title)
+    if seconds > DMA_SLOW_SECONDS:
+        warn(f"the control port took {seconds:.1f} s to answer")
     return title.decode("utf-8", "replace").strip()
 
 

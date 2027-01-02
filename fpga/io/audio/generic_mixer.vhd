@@ -13,7 +13,8 @@ use work.io_bus_pkg.all;
 
 entity generic_mixer is
     generic (
-        g_num_sources   : natural := 8 );
+        g_num_sources   : natural := 8;
+        g_inputs_change_on_start : boolean := false ); -- true: a source may put out its new sample in the clock of 'start'
 	port  (
         clock       : in  std_logic;
         reset       : in  std_logic;
@@ -42,7 +43,7 @@ architecture arch of generic_mixer is
     -- conclusion: one byte volume control is enough
     -- Multiplication is such that 0dB yields the same value
 
-    type t_state is (idle, accumulate, collect, collect2, collect3);
+    type t_state is (idle, first, accumulate, collect, collect2, collect3);
     signal state    : t_state;
     signal pointer  : natural range 0 to 2*g_num_sources;
 
@@ -103,10 +104,19 @@ begin
             when idle =>
                 pointer <= 0;
                 if start = '1' then
-                    clear <= '1';
-                    pointer <= 1;
-                    state <= accumulate;
+                    if g_inputs_change_on_start then
+                        state <= first;
+                    else
+                        clear <= '1';
+                        pointer <= 1;
+                        state <= accumulate;
+                    end if;
                 end if;
+
+            when first => -- read the first source only now, so that left and right use the same sample
+                clear <= '1';
+                pointer <= 1;
+                state <= accumulate;
 
             when accumulate =>
                 if pointer = (2*g_num_sources)-1 then

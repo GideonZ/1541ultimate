@@ -321,6 +321,50 @@ class MultiplePathTest(unittest.TestCase):
         )
 
 
+class ScopedParameterTest(unittest.TestCase):
+    """A PARAM_FOR reaches only the path whose operation it names."""
+
+    PATHS = (
+        '    PATH("/v1/demo/{slot}:poke", "pokeDemo", "")\n',
+        '    PATH("/v1/demo/{slot}:poke", "pokeDemo", "")\n'
+        '    PATH("/v1/demo/fast:poke", "pokeFast", "")\n',
+    )
+    VALUE = '    PARAM("value", "integer(0..255)", "Byte to write.", "0", "64")\n'
+    SCOPED = (
+        '    PARAM_FOR("pokeDemo", "value", "string", "A name.", "low", "")\n'
+        '    PARAM_ENUM_FOR("pokeDemo", "value", "low,high")\n'
+        '    PARAM_FOR("pokeFast", "value", "integer", "A speed.", "2", "")\n'
+        '    PARAM_ENUM_FOR("pokeFast", "value", "1,2")\n'
+    )
+
+    def query(self, declared, template):
+        built = build("large", replacements=[self.PATHS, (self.VALUE, declared)])
+        return [p for p in built["paths"][template]["put"].get("parameters", []) if p["in"] == "query"]
+
+    def test_each_path_has_its_own_type_values_and_default(self):
+        slot, = self.query(self.SCOPED, "/v1/demo/{slot}:poke")
+        fast, = self.query(self.SCOPED, "/v1/demo/fast:poke")
+        self.assertEqual(slot["schema"], {"type": "string", "enum": ["low", "high"], "default": "low"})
+        self.assertEqual(fast["schema"], {"type": "integer", "enum": [1, 2], "default": 2})
+
+    def test_a_path_without_the_parameter_does_not_show_it(self):
+        only = '    PARAM_FOR("pokeFast", "value", "integer", "A speed.", "2", "")\n'
+        self.assertEqual(self.query(only, "/v1/demo/{slot}:poke"), [])
+        self.assertEqual(len(self.query(only, "/v1/demo/fast:poke")), 1)
+
+    def test_mistakes_are_refused(self):
+        first = '    PARAM_FOR("pokeDemo", "value", "string", "A name.", "low", "")\n'
+        for message, declared in (
+            ("which is not an operationId", first.replace("pokeDemo", "nowhere")),
+            ("declared by both PARAM and PARAM_FOR", self.VALUE + first),
+            ("two PARAM_FOR directives", first + first),
+            ("has no PARAM_FOR", first + '    PARAM_ENUM_FOR("pokeFast", "value", "1,2")\n'),
+            ("two PARAM_ENUM_FOR directives", first + 2 * '    PARAM_ENUM_FOR("pokeDemo", "value", "low")\n'),
+        ):
+            with self.subTest(message):
+                refuses(self, message, profile="large", replacements=[self.PATHS, (self.VALUE, declared)])
+
+
 class DuplicateDeclarationTest(unittest.TestCase):
     """A second declaration is refused rather than replacing the first.
 
@@ -363,6 +407,22 @@ class DuplicateDeclarationTest(unittest.TestCase):
             '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n'
             '    RESPONSE("200", "application/json", "ErrorResponse", "Something else.", "")\n',
         )])
+
+    def test_one_code_may_answer_with_two_content_types(self):
+        built = build(replacements=[(
+            '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n',
+            '    RESPONSE("200", "application/json", "DemoResponse", "The demos.", "")\n'
+            '    RESPONSE("200", "image/bmp", "", "", "")\n',
+        )])
+        response = built["paths"]["/v1/demo"]["get"]["responses"]["200"]
+        self.assertEqual(response["description"], "The demos.")
+        self.assertEqual(sorted(response["content"]), ["application/json", "image/bmp"])
+
+    def test_the_enum_of_an_integer_holds_integers(self):
+        declared = '    PARAM("value", "integer(0..255)", "Byte to write.", "0", "64")\n'
+        built = build("large", replacements=[(declared, declared + '    PARAM_ENUM("value", "64,128")\n')])
+        value = built["paths"]["/v1/demo/{slot}:poke"]["put"]["parameters"][1]
+        self.assertEqual(value["schema"]["enum"], [64, 128])
 
     def test_two_response_examples_of_one_name_are_refused(self):
         refuses(self, "two RESPONSE_EXAMPLE directives named 'one' for 200", replacements=[(

@@ -175,6 +175,8 @@ SRCS_CC	 =  u2p_init.cc \
 			listener_socket.cc \
 			led_strip.cc \
 			data_streamer.cc \
+			stream_setup.cc \
+			wifi_streamer.cc \
 			configio.cc \
 			sid_editor.cc \
 			sid_device.cc \
