@@ -384,18 +384,18 @@ e2e:
   softiec-log                       .      x      x      x      x
   softiec-log-lines                 .      .      x      x      x
   stale-gates                       .      x      x      x      x
-  stream-compare                    x      x      x      x      x
+  stream-compare                    .      x      x      x      x
   stream-core                       .      x      x      x      x
   stream-list                       .      .      x      x      x
   stream-live-changes               .      .      x      x      x
   stream-menu-rest                  .      .      x      x      x
-  stream-model                      x      x      x      x      x
+  stream-model                      .      x      x      x      x
   stream-races                      .      .      x      x      x
-  stream-receiver                   x      x      x      x      x
+  stream-receiver                   .      x      x      x      x
   stream-routing                    x      x      x      x      x
   stream-start-options              .      .      x      x      x
   stream-states                     .      .      x      x      x
-  stream-suites                     x      x      x      x      x
+  stream-suites                     .      x      x      x      x
   stream-wired-link                 .      .      .      x      x
   tape-playback                     .      .      x      x      x
   tcp-port-reuse                    .      .      x      x      x
@@ -467,8 +467,8 @@ soak:
   wifi-stream-soak                  .      .      .      x      x
 
                                ------ ------ ------ ------ ------
-  suites                           14     44    130    166    166
-  suite runs                       14     44    130    332    498
+  suites                           10     44    130    166    166
+  suite runs                       10     44    130    332    498
 
 Scenario and check counts, and durations, are not shown here:
 the registry does not know them. They depend on the machine and are

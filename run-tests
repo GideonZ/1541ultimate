@@ -573,14 +573,14 @@ SUITES: Sequence[Suite] = (
     Suite("e2e", "av-stream", "tests/e2e/av/stream_test.py", "-H @HOST@"),
     # Needs no device: the Wi-Fi and wired stream receivers (picture and sound decoders, palette packets, loss
     # counting, screenshot decoding) against synthetic packets, each property also against a defective variant.
-    Suite("e2e", "stream-receiver", "tests/lib/stream_receiver_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "stream-receiver", "tests/lib/stream_receiver_test.py", "", profile=profiles.QUICK),
     # Needs no device: the comparison of Wi-Fi with wired recordings finds one planted wrong pixel or sample.
-    Suite("e2e", "stream-compare", "tests/lib/stream_compare_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "stream-compare", "tests/lib/stream_compare_test.py", "", profile=profiles.QUICK),
     # Needs no device: the menu entries and keys of the stream suites, and that the menu suite restores the settings.
-    Suite("e2e", "stream-suites", "tests/lib/stream_suites_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "stream-suites", "tests/lib/stream_suites_test.py", "", profile=profiles.QUICK),
     # Needs no device: the stream state, screenshot, race, option, menu and live change suites pass on a simulated
     # device and fail on it with each planted defect.
-    Suite("e2e", "stream-model", "tests/lib/e2e_streams_sim_test.py", "", profile=profiles.SMOKE),
+    Suite("e2e", "stream-model", "tests/lib/e2e_streams_sim_test.py", "", profile=profiles.QUICK),
     # The wifi-stream-* and screenshot* suites skip, never pass, on a device without Wi-Fi streams or screenshots.
     # Each runs on PAL and NTSC where the device switches.
     # Wi-Fi audio alone, every mode in PAL and auto in NTSC, at 48 and 24 kHz: no packet missing, the tone ladder at the right pitch.
