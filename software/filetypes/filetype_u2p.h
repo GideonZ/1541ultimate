@@ -19,6 +19,14 @@ public:
     static FileType *test_type(BrowsableDirEntry *inf);
 
     static SubsysResultCode_e execute(SubsysCommand *);
+
+    // See update_start_unattended() in update_unattended.h.
+    static SubsysResultCode_e start_unattended(const char *pathname, uint32_t flags, const char **error);
+private:
+    static const char *check_unattended(File *file, uint32_t remain, int format, uint32_t *body, uint32_t *options);
+    static uint32_t load_checked(File *file, uint32_t remain);
+    static void unattended_task(void *context);
+public:
 };
 
 #endif

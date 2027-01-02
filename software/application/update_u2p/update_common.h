@@ -23,9 +23,52 @@
 #if U64 == 2
     #include "wifi_cmd.h"
 #endif
+#include "update_options.h"
 
 static Screen *screen;
 static UserInterface *user_interface;
+
+// What the application asked for, when it started this updater for an
+// unattended update; see update_options.h. Nothing is set when a user started
+// it, or an application that does not know about the options.
+static volatile t_update_options update_options __attribute__((used)) =
+    { UPDATE_OPTIONS_MARKER_INIT, UPDATE_OPTIONS_UNSET_INIT };
+
+static uint32_t update_flags()
+{
+    uint32_t flags = update_options.flags;
+    if (!update_options_valid(flags, update_options.flags_inverted) || !(flags & UPDATE_UNATTENDED)) {
+        return 0;
+    }
+    return flags;
+}
+
+static bool unattended()
+{
+    return update_flags() != 0;
+}
+
+// A question that takes Yes or No. Unattended, nobody is asked and the answer
+// is `unattended_answer`.
+static bool ask(const char *question, bool unattended_answer)
+{
+    if (unattended()) {
+        console_print(screen, "%s %s\n", question, unattended_answer ? "Yes" : "No");
+        return unattended_answer;
+    }
+    return user_interface->popup(question, BUTTON_YES | BUTTON_NO) == BUTTON_YES;
+}
+
+// A message that waits for a key. Unattended, it goes to the screen and the
+// update carries on.
+static void notify(const char *message)
+{
+    if (unattended()) {
+        console_print(screen, "%s\n", message);
+    } else {
+        user_interface->popup(message, BUTTON_OK);
+    }
+}
 
 #ifndef HTML_DIRECTORY
 #define HTML_DIRECTORY "/flash/html"
@@ -76,11 +119,48 @@ static void turn_off()
         ;
 }
 
+// Ends an update that cannot go on. With a user, the message waits for a key
+// and the machine turns off. Unattended, the machine stays on with the message
+// on the screen, because that is all there is to tell anyone what happened.
+static void fail(const char *message)
+{
+    if (unattended()) {
+        console_print(screen, "\n\033\022%s\nThe update has stopped here.\n", message);
+        while(1)
+            ;
+    }
+    user_interface->popup(message, BUTTON_OK);
+    turn_off();
+}
+
+// The end of an update that ran through. The Ultimate 64-II restarts, which
+// also leaves "on" behind as the last power state in its control module. The
+// other products have no way to restart themselves and end as they did.
+static void finish()
+{
+#if U64 == 2
+    console_print(screen, "\n\033\022Restarting machine in 5 seconds....\n");
+    wait_ms(5000);
+    if (wifi_machine_reboot() == 0) {
+        wait_ms(8000); // off after one second, on again two seconds later
+    }
+    console_print(screen, "The machine did not restart.\n");
+#endif
+    turn_off();
+}
+
+// Unattended, the configuration is reset only when that was asked for, also by
+// an updater that is built to ask nothing: with it go the network settings and
+// the network password.
 static void reset_config(Flash *fl)
 {
+    if (unattended() && !(update_flags() & UPDATE_RESET_CONFIG)) {
+        console_print(screen, "Reset Configuration? No\n");
+        return;
+    }
 #if SILENT
 #else
-    if(user_interface->popup("Reset Configuration? (Recommended)", BUTTON_YES | BUTTON_NO) == BUTTON_YES)
+    if (ask("Reset Configuration? (Recommended)", true))
 #endif
     {
         int num = fl->get_number_of_config_pages();
@@ -116,8 +196,7 @@ static FRESULT write_flash_file(const char *name, uint8_t *data, int length)
         fm->fclose(f);
     }
     if (fres != FR_OK) {
-        user_interface->popup("Failed to write essentials. Abort!", BUTTON_OK);
-        turn_off();
+        fail("Failed to write essentials. Abort!");
     }
     return fres;
 }
@@ -255,22 +334,23 @@ static void check_flash_disk()
         case FR_NO_FILE: // the only case we don't need to do anything
             break;
         case FR_DIR_NOT_EMPTY: // it may be OKAY, but we can ask the user if they want to reformat it
-            if(user_interface->popup("Reformat Flash Disk?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+            if (ask("Reformat Flash Disk?", (update_flags() & UPDATE_REFORMAT_FLASH) != 0)) {
                 console_print(screen, "\e7Formatting...\n");
                 reformat_flash_disk();
                 free = print_free_flash_blocks();
             }
             break;
         default:
-            if(user_interface->popup("Error reading Flash Disk. Format?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+            if (ask("Error reading Flash Disk. Format?", (update_flags() & UPDATE_REFORMAT_FLASH) != 0)) {
                 console_print(screen, "\e7Formatting...\n");
                 reformat_flash_disk();
                 free = print_free_flash_blocks();
+            } else if (unattended()) {
+                fail("Error reading Flash Disk, and it was to be kept.");
             }
     }
     if (free == 0) {
-        user_interface->popup("Problem with Flash.. Abort!", BUTTON_OK);
-        turn_off();
+        fail("Problem with Flash.. Abort!");
     }
 }
 

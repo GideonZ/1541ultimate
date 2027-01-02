@@ -84,13 +84,13 @@ void update_esp32_impl(void)
         user_interface->hide_progress();
         printf("Flashing ESP32 Status: %d.\n", status);
         if (status == 0) {
-            user_interface->popup("Flashing ESP32 Success!", BUTTON_OK);
+            notify("Flashing ESP32 Success!");
         } else {
-            user_interface->popup("Flashing ESP32 Failed!", BUTTON_OK);
+            notify("Flashing ESP32 Failed!");
         }
         esp32.EnableRunMode();
     } else {
-        user_interface->popup("Could not set ESP32 to download mode", BUTTON_OK);
+        notify("Could not set ESP32 to download mode");
     }
 }
 
@@ -130,6 +130,8 @@ void do_update(void)
 #endif
     setup("\033\025** Ultimate 64 Elite-II Updater **\n\033\037");
     usb2.initHardware();
+    bool updated = false;
+    bool flashed = false;
 
     Flash *flash2 = get_flash();
     console_print(screen, "\033\024Detected Flash: %s\n", flash2->get_type_string());
@@ -170,7 +172,7 @@ void do_update(void)
         break;
 #endif
     default:
-        user_interface->popup("FPGA Type not supported.", BUTTON_OK);
+        notify("FPGA Type not supported.");
         goto off;
     }
     console_print(screen, "\033\037Checksum of Application:  ");
@@ -185,7 +187,7 @@ void do_update(void)
 
 #if SILENT
 #else
-    if(user_interface->popup("About to update. Continue?", BUTTON_YES | BUTTON_NO) == BUTTON_YES)
+    if (ask("About to update. Continue?", true))
 #endif
     {
         clear_field();
@@ -208,25 +210,30 @@ void do_update(void)
         switch(fpgatype_id) {
 #if UPDATE_FPGA_TYPE != 3
         case 2:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            flashed = flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_50t_swp_start, &_u64e2_50t_swp_end,   "V1.0", "Runtime FPGA")
+                   && flash_buffer_at(flash2, screen, 0x220000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096);
             break;
 #endif
 #if UPDATE_FPGA_TYPE != 2
         case 3:
-            flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA");
-            flash_buffer_at(flash2, screen, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
+            flashed = flash_buffer_at(flash2, screen, 0x000000, false, &_u64e2_100t_swp_start, &_u64e2_100t_swp_end,   "V1.0", "Runtime FPGA")
+                   && flash_buffer_at(flash2, screen, 0x3C0000, false, &_ultimate_app_start,  &_ultimate_app_end,  "V1.0", "Ultimate Application");
             write_protect(flash2, 4096); // cannot protect just 5.5 MB... :-(
             break;
 #endif
         default:
-            user_interface->popup("FPGA Type not supported.", BUTTON_OK);
+            notify("FPGA Type not supported.");
             goto off;
+        }
+        if (!flashed) {
+            // No restart into what is now in the flash.
+            fail("Flashing failed: the firmware in the flash is incomplete.");
         }
 #ifndef NO_ESP
         update_esp32();
 #endif
+        updated = true;
     }
 
     reset_config(flash2);
@@ -235,6 +242,12 @@ off:
     esp32.EnableRunMode();
     vTaskDelay(200);
     wifi_command_init();
+    if (updated) {
+        finish();
+    }
+    if (unattended()) {
+        fail("Nothing was flashed.");
+    }
     turn_off();
 }
 

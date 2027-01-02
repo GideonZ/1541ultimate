@@ -41,6 +41,9 @@ int wifi_wifi_autoconnect();
 int wifi_wifi_disconnect();
 int wifi_machine_off();
 int wifi_machine_reboot();
+// Ultimate-II+L: the ID code its module reads on the JTAG port of the FPGA.
+// 0 when an ECP5 answered there.
+int wifi_get_fpga_id(uint32_t *idcode);
 void wifi_rx_packet();
 
 // The radio switch: 0 when the module queued the request, its error otherwise, or -1

@@ -37,15 +37,44 @@ static void status_callback(void *user)
     ui->update_progress(NULL, 1);
 }
 
+// The WiFi module restarts the cartridge: it has the FPGA load itself again
+// from the flash, and with it the firmware that was just written. The C64
+// stays on. A module firmware from before this does not know how, and says so;
+// then, and without a module, the update ends as it always did.
+static void restart_by_module(void)
+{
+    uint16_t major, minor;
+    char name[32];
+    BaseType_t detected = pdFALSE;
+    // The module has just been started and takes a moment to answer.
+    for (int i = 0; (i < 10) && (detected != pdTRUE); i++) {
+        wait_ms(500);
+        wifi_command_init();
+        detected = wifi_detect(&major, &minor, name, 32);
+    }
+    uint32_t idcode = 0;
+    if ((detected != pdTRUE) || (wifi_get_fpga_id(&idcode) != 0)) {
+        return;
+    }
+    console_print(screen, "\n\033\022Restarting the cartridge in 5 seconds....\n");
+    wait_ms(5000);
+    if (wifi_machine_reboot() == 0) {
+        wait_ms(3000);
+    }
+    console_print(screen, "The cartridge did not restart.\n");
+}
+
 void do_update(void)
 {
+    bool updated = false;
+    bool module_runs = false;
     setup("\033\025** Ultimate II+L Updater **\n\033\037");
 
     Flash *flash2 = get_flash();
     flash2->protect_disable();
     check_flash_disk();
 
-    if(user_interface->popup("Flash " APPL_VERSION "?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+    if (ask("Flash " APPL_VERSION "?", true)) {
         clear_field();
         create_dir(ROMS_DIRECTORY);
         create_dir(CARTS_DIRECTORY);
@@ -60,10 +89,15 @@ void do_update(void)
         write_tokenizer_files();
         write_api_files(_rest_api_openapi_u2_yaml_start, _rest_api_openapi_u2_yaml_end);
 
-        flash_buffer(flash2, screen, FLASH_ID_BOOTFPGA, &_u2p_ecp5_impl1_bit_start, &_u2p_ecp5_impl1_bit_end, "", "Runtime FPGA");
-        flash_buffer(flash2, screen, FLASH_ID_APPL,     &_ultimate_app_start,     &_ultimate_app_end,  APPL_VERSION, "Ultimate Application");
+        bool flashed = flash_buffer(flash2, screen, FLASH_ID_BOOTFPGA, &_u2p_ecp5_impl1_bit_start, &_u2p_ecp5_impl1_bit_end, "", "Runtime FPGA")
+                    && flash_buffer(flash2, screen, FLASH_ID_APPL,     &_ultimate_app_start,     &_ultimate_app_end,  APPL_VERSION, "Ultimate Application");
 
         write_protect(flash2, 2048);
+        if (!flashed) {
+            // No restart into what is now in the flash.
+            fail("Flashing failed: the firmware in the flash is incomplete.");
+        }
+        updated = true;
     }
     reset_config(flash2);
 
@@ -84,7 +118,7 @@ void do_update(void)
     }
 
     if (esp32.Download() == 0) {
-        if(user_interface->popup("Want to update the WiFi Module?", BUTTON_YES | BUTTON_NO) == BUTTON_YES) {
+        if (ask("Want to update the WiFi Module?", (update_flags() & UPDATE_WIFI_MODULE) != 0)) {
             uint32_t total_size = (uint32_t)&_bootloader_bin_size + (uint32_t)&_partition_table_bin_size + (uint32_t)&_bridge_bin_size;
             user_interface->show_progress("Flashing ESP32", total_size / 1024);
             int status = 0;
@@ -98,16 +132,23 @@ void do_update(void)
             user_interface->hide_progress();
             printf("Flashing ESP32 Status: %d.\n", status);
             if (status == 0) {
-                user_interface->popup("Flashing ESP32 Success!", BUTTON_OK);
+                notify("Flashing ESP32 Success!");
             } else {
-                user_interface->popup("Flashing ESP32 Failed!", BUTTON_OK);
+                notify("Flashing ESP32 Failed!");
             }
-            esp32.EnableRunMode();
         }
+        esp32.EnableRunMode();
+        module_runs = true;
     } else {
         console_print(screen, "WiFi module not detected.\n");
     }
 
+    if (updated && module_runs) {
+        restart_by_module();
+    }
+    if (unattended() && !updated) {
+        fail("Nothing was flashed.");
+    }
     turn_off();
 }
 

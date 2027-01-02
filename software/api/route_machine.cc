@@ -5,6 +5,9 @@
 #include "c64.h"
 #include "c64_subsys.h"
 #include "userinterface.h"
+#include "update_unattended.h"
+#include "product.h"
+#include "itu.h"
 #if U64
 #include "keyboard_usb.h"
 #include "joystick_output.h"
@@ -12,6 +15,8 @@ extern "C" void route_input_note_menu_button(void);
 extern "C" void route_input_release_rest_mouse(void);
 extern "C" bool push_active_menu_button(void) __attribute__((weak));
 #endif
+// Only in builds with the WiFi driver.
+extern "C" const char *wifi_cannot_restart_machine(void) __attribute__((weak));
 
 #define MENU_C64_PAUSE      0x640B
 #define MENU_C64_RESUME     0x640C
@@ -136,6 +141,107 @@ API_CALL(PUT, machine, reboot, NULL, ARRAY( {  }))
     }
     resp->error(SubsysCommand::error_string(retval.status));
     resp->json_response(SubsysCommand::http_response_map(retval.status));
+}
+
+static bool update_choice(const char *given, const char *no, const char *yes, uint32_t flag, uint32_t &flags)
+{
+    if (strcasecmp(given, yes) == 0) {
+        flags |= flag;
+        return true;
+    }
+    return strcasecmp(given, no) == 0;
+}
+
+API_DOC(PUT, machine, update,
+    TAG("Machine")
+    SUMMARY("Install a firmware update file")
+    CAUTION("destructive,persistent,machine-state,power", "Replaces the firmware with the one in the file. Whatever the machine was running is lost, and the update cannot be stopped once it has started.")
+    DESCRIPTION("Starts the updater in an update file that is on the device, the way Run Update "
+                "in the menu does, and has it run without asking anything. Upload the file "
+                "first, over FTP.\n"
+                "\n"
+                "Only a machine that can restart itself when the update is done takes this "
+                "call; the others answer 501. It is the WiFi module that restarts the "
+                "machine. An Ultimate 64 Elite-II and a C64 Ultimate are turned off and on "
+                "again by their control module. An Ultimate-II+L is restarted by its WiFi "
+                "module, which has the cartridge's FPGA load itself again while the C64 "
+                "stays on; a cartridge without the module, or with a module firmware from "
+                "before this call, answers 501. The Ultimate-II, the Ultimate-II+ and the "
+                "first Ultimate 64 have no such way.\n"
+                "\n"
+                "The parameters are the answers to the questions the updater asks on the "
+                "screen. Left out, the Flash Disk and the configuration are kept. With "
+                "`config` set to `reset`, every setting goes back to its default, the network "
+                "settings and the network password among them: the device may then come up "
+                "with another address, and it takes calls without a password. \"Power On After "
+                "Power Loss\" is then back at Off as well. The updater "
+                "stops with a message on the screen, and leaves the machine on, when it cannot "
+                "go on: the Flash Disk is unreadable and was to be kept, for one.\n"
+                "\n"
+                "The file is read through once before the answer, which takes some seconds "
+                "for a file on a USB stick; no other call is answered meanwhile. The updater "
+                "starts a second after the answer, and from then on the device does not answer "
+                "until the new firmware runs. While a menu is open on the "
+                "machine the call is refused with 423; close it first, with "
+                "`PUT /v1/machine:menu_button` for one.\n"
+                "\n"
+                "Only an update file whose updater knows how to run unattended is started. "
+                "Older files are refused with 415 and nothing is changed; install those from "
+                "the menu.")
+    PATH("/v1/machine:update", "updateFirmware", "")
+    PARAM("file", "string", "Path of the update file on the device. It is the file for this product, which its extension says: an update file for another product is refused with 415.", "", "/Usb0/update.ue2")
+    PARAM("flash_disk", "string", "What happens to the Flash Disk, which holds the ROMs and the other files under /Flash.", "keep", "keep")
+    PARAM_ENUM("flash_disk", "keep,reformat")
+    PARAM("config", "string", "What happens to the configuration.", "keep", "keep")
+    PARAM_ENUM("config", "keep,reset")
+    PARAM("wifi_module", "string", "Ultimate-II+L only: whether the WiFi module is flashed as well. The Ultimate 64 Elite-II and the C64 Ultimate decide that themselves.", "keep", "keep")
+    PARAM_ENUM("wifi_module", "keep,update")
+    RESPONSE("200", "application/json", "ErrorResponse", "The updater starts in a second.", "")
+    RESPONSE_ERROR("400", "Invalid value for flash_disk", "")
+    RESPONSE_ERROR("404", "Cannot open file", "")
+    RESPONSE_ERROR("415", "The updater in this file cannot run unattended", "")
+    RESPONSE_ERROR("423", "A menu is open on the machine", "")
+    RESPONSE_ERROR("501", "This product cannot restart itself after an update", "")
+    RESPONSE_ERROR("507", "Out of memory", "")
+)
+API_CALL(PUT, machine, update, NULL, ARRAY( { {"file", P_REQUIRED}, {"flash_disk", P_OPTIONAL}, {"config", P_OPTIONAL}, {"wifi_module", P_OPTIONAL} }))
+{
+    uint32_t flags = 0;
+    const char *invalid = NULL;
+    if (!update_choice(args.get_or("flash_disk", "keep"), "keep", "reformat", UPDATE_REFORMAT_FLASH, flags)) {
+        invalid = "Invalid value for flash_disk";
+    } else if (!update_choice(args.get_or("config", "keep"), "keep", "reset", UPDATE_RESET_CONFIG, flags)) {
+        invalid = "Invalid value for config";
+    } else if (!update_choice(args.get_or("wifi_module", "keep"), "keep", "update", UPDATE_WIFI_MODULE, flags)) {
+        invalid = "Invalid value for wifi_module";
+    } else if ((flags & UPDATE_WIFI_MODULE) && (getProductId() != PRODUCT_ULTIMATE_II_PLUS_L)) {
+        // The other updaters do not ask, so the answer would go nowhere.
+        invalid = "wifi_module is for the Ultimate-II+L only";
+    }
+    if (invalid) {
+        resp->error(invalid);
+        resp->json_response(HTTP_BAD_REQUEST);
+        return;
+    }
+
+    // An update that ends with the machine waiting for somebody to turn it off
+    // and on is of no use to a caller who is not there.
+    const char *no_restart = "This product cannot restart itself after an update";
+    if (update_start_unattended && wifi_cannot_restart_machine) {
+        no_restart = wifi_cannot_restart_machine();
+    }
+    if (no_restart) {
+        resp->error(no_restart);
+        resp->json_response(HTTP_NOT_IMPLEMENTED);
+        return;
+    }
+
+    const char *error = NULL;
+    SubsysResultCode_e result = update_start_unattended(args["file"], flags, &error);
+    if (result != SSRET_OK) {
+        resp->error(error ? error : SubsysCommand::error_string(result));
+    }
+    resp->json_response(SubsysCommand::http_response_map(result));
 }
 
 API_DOC(PUT, machine, pause,
