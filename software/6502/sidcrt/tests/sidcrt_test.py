@@ -168,6 +168,7 @@ class Cartridge:
             steps += 1
             if steps > MAX_STEPS:
                 raise AssertionError("%s did not return within %d instructions" % (name, MAX_STEPS))
+        self.cpu = cpu      # the registers after the routine
         return steps
 
 
@@ -623,6 +624,76 @@ class UsesTest(unittest.TestCase):
             self.assertEqual(expected[t[width:]], t[:width].rstrip())
             self.assertLessEqual(len(t), ADDRESS_COLUMN - NAME_COLUMN)
             self.assertLessEqual(HIDDEN + len(t), SCREEN + 0x03F8, "over the sprite pointers")
+
+
+# --------------------------------------------------------------------------------------------
+# the NEEDS line of the screen: the clock, the SID models and the FM OPL chip
+
+PAL_6581 = 0x14             # flags +77: PAL (bits 2-3 = 01) and a 6581 (bits 4-5 = 01)
+FM_OPL = 0x08               # flags +76: bit 11, the tune also plays on the FM OPL chip
+PAUSE_MIXER = 0x80          # advancedplayer.asm
+PAUSE_FM_CHIP = 0x40
+
+
+def screen_text(data):
+    """Screen codes as text, with the vertical line as |."""
+    return "".join("|" if c == 0x5D else chr(c + 0x40) if 1 <= c <= 0x1A else chr(c) for c in data)
+
+
+def print_needs(header):
+    cart = Cartridge(header)
+    start, end = LABELS["screenWriteBegin"], LABELS["screenWriteEnd"]
+    cart.mem[0x0100:0x0100 + end - start] = cart.mem[start:end]
+    cart.mem[LABELS["screenWriteAddress"] + 1] = 0xFE
+    cart.mem[LABELS["SCREEN_LOCATION"]] = SCREEN >> 8
+    cart.mem[SCREEN:SCREEN + 1000] = bytes([0x20]) * 1000
+    cart["CURRENT_LINE"] = USES_LINE
+    cart.call("printNeeds")
+    at = SCREEN + USES_LINE * 40 + NAME_COLUMN
+    return screen_text(cart.mem[at:at + 40 - NAME_COLUMN]).rstrip()
+
+
+def pause_mode(header, info=None):
+    """getPauseMode, with the information of the firmware as (version, pause mode)."""
+    cart = Cartridge(header)
+    if info:
+        cart.mem[LABELS["SID_INFO_VERSION"]] = info[0]
+        cart.mem[LABELS["SID_INFO_PAUSE"]] = info[1]
+    cart.call("getPauseMode")
+    return cart.cpu.a
+
+
+class NeedsTest(unittest.TestCase):
+
+    def test_a_v5_tune_with_the_fm_flag_needs_fm(self):
+        self.assertEqual("PAL | 6581 | FM", print_needs({0x04: 5, 0x76: FM_OPL, 0x77: PAL_6581}))
+
+    def test_a_v5_tune_without_the_fm_flag_needs_no_fm(self):
+        self.assertEqual("PAL | 6581", print_needs({0x04: 5, 0x77: PAL_6581}))
+
+    def test_only_v5_defines_the_fm_flag(self):
+        # the firmware clears it for the older versions, the player doesn't read it either
+        self.assertEqual("PAL | 6581", print_needs({0x04: 4, 0x76: FM_OPL, 0x77: PAL_6581}))
+
+    def test_fm_follows_an_unknown_sid_model(self):
+        self.assertEqual("PAL | SID UNKNOWN | FM", print_needs({0x04: 5, 0x76: FM_OPL, 0x77: 0x04}))
+
+    def test_fm_follows_the_model_of_each_sid(self):
+        # SID 2 at $D420 needs an 8580 (flags bits 6-7 = 10)
+        header = {0x04: 5, 0x76: FM_OPL, 0x77: PAL_6581 | 0x80, 0x7A: 0x42}
+        self.assertEqual("PAL | 6581 8580 | FM", print_needs(header))
+
+    def test_the_player_mutes_the_fm_chip_of_a_v5_fm_tune_in_a_pause(self):
+        self.assertEqual(PAUSE_FM_CHIP, pause_mode({0x04: 5, 0x76: FM_OPL}))
+        self.assertEqual(0, pause_mode({0x04: 5}))
+        self.assertEqual(0, pause_mode({0x04: 4, 0x76: FM_OPL}))
+
+    def test_the_firmware_tells_what_its_mixer_mutes_in_a_pause(self):
+        # the firmware sets PAUSE_FM_CHIP for an FM tune when its mixer mutes the FM sound too
+        self.assertEqual(PAUSE_MIXER, pause_mode({0x04: 5, 0x76: FM_OPL}, (1, PAUSE_MIXER | PAUSE_FM_CHIP)))
+        self.assertEqual(PAUSE_MIXER | PAUSE_FM_CHIP, pause_mode({0x04: 5, 0x76: FM_OPL}, (1, PAUSE_MIXER)))
+        self.assertEqual(PAUSE_MIXER, pause_mode({0x04: 5}, (1, PAUSE_MIXER)))
+        self.assertEqual(0, pause_mode({0x04: 5}, (1, 0)))
 
 
 # --------------------------------------------------------------------------------------------

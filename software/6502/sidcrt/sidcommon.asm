@@ -927,7 +927,8 @@ printSidInfo    jsr detection.detectSystem
 
 ; NEEDS: the clock and the SID models that the tune needs, separated by a vertical line. The
 ; model is shown once when all SIDs need the same model, otherwise the model of each SID is
-; shown (an unknown model as ????).
+; shown (an unknown model as ????). FM follows, after another vertical line, when the tune also
+; needs the FM OPL chip.
 printNeeds      lda #LBL_NEEDS
                 jsr startInfoLine
                 ldy #$04
@@ -984,7 +985,7 @@ modelsRead      lda $a5
                 lda #LBL_SID        ; unknown model
                 jsr writeLabelSpace
                 lda #LBL_UNKNOWN
-                jsr writeLabel
+                jsr writeLabelSpace
                 jmp needsDone
 
 showModels      stx TEMP            ; number of models to show
@@ -997,7 +998,13 @@ showModels      stx TEMP            ; number of models to show
                 lda $a8
                 cmp TEMP
                 bne -
-needsDone       inc CURRENT_LINE
+needsDone       jsr isFmTune
+                beq +
+                lda #LBL_SEPARATOR  ; separates the FM OPL chip from the SID models
+                jsr writeLabelSpace
+                lda #LBL_FM
+                jsr writeLabel
++               inc CURRENT_LINE
                 rts
 
 ; Collect the address of each SID and the chip that plays it in SIDS_ADDRESS and SIDS_CHIP,
@@ -1325,22 +1332,27 @@ setupSldb       ldy #$0e            ; get number of songs
 ; output: AC - PAUSE_MIXER when the firmware mutes it in the mixer, PAUSE_FM_CHIP when the
 ;         tune uses the FM OPL chip (SID file format V5 flags bit 11) and the mixer doesn't
 ;         mute its sound
-getPauseMode    ldx #$00
-                ldy #$04
+getPauseMode    jsr isFmTune
+                beq +               ; AC = 0
+                lda #extraPlayer.PAUSE_FM_CHIP
++               ldy SID_INFO_VERSION
+                dey
+                bne +               ; no information from the firmware
+                eor SID_INFO_PAUSE  ; the firmware sets PAUSE_FM_CHIP only for such a tune
++               rts
+
+; Does the tune also play on the FM OPL chip at $DF00-$DFFF (SID file format V5 flags bit 11)?
+; output: ZF - clear when it does, otherwise set with AC = 0
+isFmTune        ldy #$04
                 jsr readHeader      ; version, converted to little endian
                 cmp #$05
                 bne +
                 ldy #$76
                 jsr readHeader
-                and #$08            ; flags bit 11: $DF00-$DFFF is used by the FM OPL chip
-                beq +
-                ldx #extraPlayer.PAUSE_FM_CHIP
-+               txa
-                ldy SID_INFO_VERSION
-                dey
-                bne +               ; no information from the firmware
-                eor SID_INFO_PAUSE  ; the firmware sets PAUSE_FM_CHIP only for such a tune
-+               rts
+                and #$08            ; flags bit 11, in the high byte of the flags
+                rts
++               lda #$00
+                rts
 
 ; output: AC - 1 when the SID header specifies NTSC, 0 for PAL, PAL / NTSC or an unknown clock
 getClockFlag    ldy #$77
@@ -1583,6 +1595,7 @@ PALLbl          .text 'PAL', 0
 S6581Lbl        .text '6581', 0
 SIDLbl          .text 'SID', 0
 MOSLbl          .text 'MOS', 0
+FMLbl           .text 'FM', 0
 SeparatorLbl    .byte $5d, 0        ; vertical line
 UsesHeaderLbl   .text 'NAME    MODEL ADDRESSES', 0
 SystemLbl       .text 'SYSTEM:', 0
@@ -1601,11 +1614,12 @@ LBL_UNKNOWN = 13
 LBL_SEPARATOR = 14
 LBL_USES_HEADER = 15
 LBL_MOS = 16
+LBL_FM = 17
 labelOffsets    .byte QuestionLbl - labels, S6581Lbl - labels, S8580Lbl - labels, S65818580Lbl - labels
                 .byte ClockUnknownLbl - labels, PALLbl - labels, NTSCLbl - labels, PALNTSCLbl - labels
                 .byte SystemLbl - labels, NeedsLbl - labels, UsesLbl - labels, SongLbl - labels
                 .byte SIDLbl - labels, UnknownLbl - labels, SeparatorLbl - labels, UsesHeaderLbl - labels
-                .byte MOSLbl - labels
+                .byte MOSLbl - labels, FMLbl - labels
 
                 ; Replacement of accented characters (Windows-1252), indexed by the low five
                 ; bits so upper and lower case share one entry:
