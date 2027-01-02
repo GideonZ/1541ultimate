@@ -26,8 +26,9 @@ void start_dispatch(QueueHandle_t queue);
 void send_button_event(uint8_t button);
 void send_keepalive();
 
-#define IDENT_STRING "ESP32 WiFi Bridge V1.26"
+#define IDENT_STRING "ESP32 WiFi Bridge V1.27"
 #define IDENT_MAJOR   1
+// 1.27: built with ESP-IDF 6.1.1.
 // 1.26: a request shorter than what its command reads is answered ESP_ERR_INVALID_ARG (or dropped, when it has no
 // header), not run from the stale rest of its buffer.
 // 1.25: preserve UART reception and retry WiFi transmission during short radio stalls.
@@ -51,7 +52,7 @@ void send_keepalive();
 // Disconnected forever. The Ultimate's updater only reflashes the module
 // when this differs from what the module reports, so a module change that
 // does not bump it is silently never installed.
-#define IDENT_MINOR   26
+#define IDENT_MINOR   27
 #define MULTITHREADED 0
 #define DISPATCHER_STACK 3072
 
