@@ -1450,6 +1450,11 @@ Screen *C64::getScreen(void)
     return screen;
 }
 
+uint32_t C64::get_reu_size(void)
+{
+    return 0x20000 << cfg->get_value(CFG_C64_REU_SIZE); // from 128 KB to 16 MB
+}
+
 bool C64::is_accessible(void)
 {
     return isFrozen;

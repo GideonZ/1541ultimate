@@ -434,6 +434,7 @@ public:
 
     bool exists(void);
     bool is_accessible(void);
+    uint32_t get_reu_size(void); // as configured, whether the REU is enabled or not
     bool is_stopped(void);
     bool keyboard_scan_allowed(void);
     bool keyboard_scan_deferred(void);

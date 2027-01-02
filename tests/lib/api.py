@@ -37,6 +37,8 @@ from rest import DEFAULT_TIMEOUT, RestClient, Response, multipart_body
 DRIVE_SLOTS = ("a", "b")
 MAX_ADDRESS = 0xFFFF
 MAX_READ_LENGTH = 65536
+# The largest REU there is; the device answers 400 above the size in its settings
+MAX_REU_LENGTH = 16 * 1024 * 1024
 # One request may carry 64 events, which is the API's own limit
 # (INPUT_API_MAX_EVENTS, software/api/input_api.h:10). A batch of exactly 64
 # used to lose its last key with the on-device menu up: the ring those keys
@@ -179,9 +181,10 @@ def input_batches(events: Sequence[dict[str, object]]) -> list[list[dict[str, ob
     return batches
 
 
-def _hex_address(address: int) -> str:
-    if not 0 <= address <= MAX_ADDRESS:
-        raise Failure(f"address ${address:X} is outside $0000-$FFFF")
+def _hex_address(address: int, space: str | None = None) -> str:
+    limit = MAX_REU_LENGTH - 1 if space == "reu" else MAX_ADDRESS
+    if not 0 <= address <= limit:
+        raise Failure(f"address ${address:X} is outside $0000-${limit:X}")
     return f"{address:04X}"
 
 
@@ -340,16 +343,21 @@ class MachineApi:
     def menu_button(self) -> None:
         self._act("menu_button")
 
-    def readmem(self, address: int, length: int = 256, mode: str | None = None) -> bytes:
-        if not 0 < length <= MAX_READ_LENGTH:
-            raise Failure(f"length {length} is outside 1..{MAX_READ_LENGTH}")
-        params = {"address": _hex_address(address), "length": length}
+    def readmem(self, address: int, length: int = 256, mode: str | None = None,
+                space: str | None = None) -> bytes:
+        limit = MAX_REU_LENGTH if space == "reu" else MAX_READ_LENGTH
+        if not 0 < length <= limit:
+            raise Failure(f"length {length} is outside 1..{limit}")
+        params = {"address": _hex_address(address, space), "length": length}
+        if space is not None:
+            params["space"] = space
         if mode is not None:
             params["mode"] = mode
         return self._rest.expect("GET", "/v1/machine:readmem", params=params)
 
-    def writemem(self, address: int, data: bytes, idempotent: bool = False) -> None:
-        """Write `data` at `address`.
+    def writemem(self, address: int, data: bytes, idempotent: bool = False,
+                 space: str | None = None) -> None:
+        """Write `data` at `address`, in the REU with space="reu".
 
         The API offers two forms and they are not interchangeable: PUT carries
         the bytes as a hex query string and takes at most
@@ -375,15 +383,18 @@ class MachineApi:
         """
         if not data:
             return
+        params = {"address": _hex_address(address, space)}
+        if space is not None:
+            params["space"] = space
         if len(data) <= MAX_WRITEMEM_HEX_BYTES:
             code, _, body = self._rest.request(
                 "PUT", "/v1/machine:writemem", idempotent=idempotent,
-                params={"address": _hex_address(address), "data": data.hex()})
+                params={**params, "data": data.hex()})
         else:
             payload, content_type = multipart_body("file", "data.bin", data)
             code, _, body = self._rest.request(
                 "POST", "/v1/machine:writemem", idempotent=idempotent,
-                params={"address": _hex_address(address)}, body=payload,
+                params=params, body=payload,
                 headers={"Content-Type": content_type})
         if code != 200:
             raise Failure(f"writemem ${address:04X} ({len(data)} bytes) returned "

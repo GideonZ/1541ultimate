@@ -98,6 +98,9 @@ SCRATCH_ADDRESS = 0x0334
 # Longer than MAX_WRITEMEM_HEX_BYTES, so api.writemem takes the POST form. That
 # is what gives POST machine:writemem a happy case.
 POST_WRITE_LENGTH = 256
+# In the smallest REU, across a 64 KB bank, and more than space=c64 can take in one call
+REU_SCRATCH_ADDRESS = 0x8001
+REU_POST_LENGTH = 70001
 
 LIVENESS_TIMEOUT_SECONDS = 10.0
 # How long the menu may take to appear or go after the button is pressed. The
@@ -625,6 +628,94 @@ def _machine_writes_cases() -> list[Case]:
             ctx.api.machine.writemem(SCRATCH_ADDRESS, before)
     case(("POST", "/v1/machine:writemem"), "the uploaded block reads back",
          "happy", _writemem_post, exclusive=True)
+
+    def _writemem_reu(ctx: Ctx, length: int) -> None:
+        before = ctx.api.machine.readmem(REU_SCRATCH_ADDRESS, length, space="reu")
+        probe = bytes((b ^ 0x96) for b in before)
+        ctx.api.machine.writemem(REU_SCRATCH_ADDRESS, probe, space="reu")
+        try:
+            after = ctx.api.machine.readmem(REU_SCRATCH_ADDRESS, length, space="reu")
+            if after != probe:
+                raise Failure("the REU does not read back what was written")
+        finally:
+            ctx.api.machine.writemem(REU_SCRATCH_ADDRESS, before, space="reu")
+    case(("PUT", "/v1/machine:writemem"), "space=reu reads back", "happy",
+         lambda ctx: _writemem_reu(ctx, 16), exclusive=True)
+    case(("POST", "/v1/machine:writemem"), "space=reu reads back", "happy",
+         lambda ctx: _writemem_reu(ctx, REU_POST_LENGTH), exclusive=True)
+
+    def _reu_size(ctx: Ctx) -> int:
+        # From 128 KB to 16 MB: the last byte of the REU is the last one that can be read
+        for shift in range(7, -1, -1):
+            size = 0x20000 << shift
+            code, _, _ = ctx.api.rest.request("GET", "/v1/machine:readmem", params={
+                "address": f"{size - 1:X}", "length": "1", "space": "reu"})
+            if code == 200:
+                return size
+        raise Failure("no size of the REU can be read")
+
+    def _refused(ctx: Ctx, method: str, call: str, error: str, body: bytes | None = None,
+                 **params: str) -> None:
+        # The message too: firmware without space= answers 400 to these as well
+        code, _, answer = ctx.api.rest.request(method, f"/v1/machine:{call}", params=params,
+                                               body=body)
+        if code != 400 or error.encode() not in answer:
+            raise Failure(f"{method} {call} {params} answered HTTP {code}, {answer[:160]!r}; "
+                          f"expected 400 with {error!r}")
+
+    def _reu_bounds(ctx: Ctx) -> None:
+        size = _reu_size(ctx)
+        for address in (f"{size:X}", "1000000", "-1", "12G4"):
+            _refused(ctx, "GET", "readmem", "Invalid address", address=address, space="reu")
+            _refused(ctx, "PUT", "writemem", "Invalid address", address=address, data="00",
+                     space="reu")
+        _refused(ctx, "GET", "readmem", "exceeds the size of the REU",
+                 address=f"{size - 2:X}", length="3", space="reu")
+        _refused(ctx, "PUT", "writemem", "exceeds the size of the REU",
+                 address=f"{size - 2:X}", data="000000", space="reu")
+    case(("GET", "/v1/machine:readmem"), "space=reu ends at the size in the settings",
+         "negative", _reu_bounds)
+
+    def _space_bad(ctx: Ctx) -> None:
+        _refused(ctx, "GET", "readmem", "Invalid space", address="0", space="rom")
+        _refused(ctx, "PUT", "writemem", "Invalid space", address="0", data="00", space="rom")
+        _refused(ctx, "POST", "writemem", "Invalid space", address="0", space="rom", body=b"x")
+    case(("PUT", "/v1/machine:writemem"), "refuses an unknown space", "negative", _space_bad)
+
+    def _reu_post_refused(ctx: Ctx) -> None:
+        # Data is written while it comes in, so a refusal must come before that
+        before = ctx.api.machine.readmem(0, 512, space="reu")
+        probe = bytes((b ^ 0x69) for b in before)
+        try:
+            _refused(ctx, "POST", "writemem", "mode", body=probe, address="0", space="reu",
+                     mode="stop")
+            _refused(ctx, "POST", "writemem", "Invalid address", body=probe, address="G",
+                     space="reu")
+            if ctx.api.machine.readmem(0, 512, space="reu") != before:
+                raise Failure("a refused upload changed the REU")
+        finally:
+            ctx.api.machine.writemem(0, before, space="reu")
+    case(("POST", "/v1/machine:writemem"), "a refused space=reu upload writes nothing",
+         "negative", _reu_post_refused, exclusive=True)
+
+    def _reu_post_too_long(ctx: Ctx) -> None:
+        # As documented: the part that fits is written, and nothing at the start of the REU
+        size = _reu_size(ctx)
+        first = ctx.api.machine.readmem(0, 512, space="reu")
+        last = ctx.api.machine.readmem(size - 256, 256, space="reu")
+        probe = bytes((b ^ 0x5A) for b in last) + bytes((b ^ 0x5A) for b in first[:256])
+        try:
+            _refused(ctx, "POST", "writemem", "exceeds the size of the REU", body=probe,
+                     address=f"{size - 256:X}", space="reu")
+            if ctx.api.machine.readmem(size - 256, 256, space="reu") != probe[:256]:
+                raise Failure("the part that fits was not written")
+            if ctx.api.machine.readmem(0, 512, space="reu") != first:
+                raise Failure("the rest was written to the start of the REU")
+        finally:
+            ctx.api.machine.writemem(size - 256, last, space="reu")
+            ctx.api.machine.writemem(0, first, space="reu")
+    case(("POST", "/v1/machine:writemem"), "a space=reu upload stops at the end of the REU",
+         "negative", _reu_post_too_long, exclusive=True)
 
     def _writemem_bad(ctx: Ctx) -> None:
         ctx.refuse_status("PUT", "/v1/machine:writemem",

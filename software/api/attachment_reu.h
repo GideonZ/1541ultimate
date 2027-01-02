@@ -13,7 +13,10 @@ extern "C" {
 
 class REUWriter
 {
-    size_t file_size;    
+    size_t file_size;
+    bool complete;   // one file is in; what other parts of the form hold is ignored
+    uint32_t offset; // where in the REU the data goes
+    uint32_t limit;  // how much fits there; the rest is counted, but not written
     HTTPReqMessage *req;
     HTTPRespMessage *resp;
     ArgsURI *args;
@@ -25,6 +28,9 @@ public:
         args = NULL;
         func = NULL;
         file_size = 0;
+        complete = false;
+        offset = 0;
+        limit = REU_MAX_SIZE;
     }
 
     ~REUWriter()
@@ -38,6 +44,14 @@ public:
         this->args = args;
         this->func = func;
     }
+
+    void set_range(uint32_t offset, uint32_t limit)
+    {
+        this->offset = offset;
+        this->limit = limit;
+    }
+
+    size_t get_size(void) { return file_size; }
 
     static void collect_wrapper(BodyDataBlock_t *block)
     {
@@ -55,22 +69,21 @@ public:
             case eStart:
                 break;
             case eDataStart:
-                file_size = 0;
-                break;
             case eSubHeader:
-                file_size = 0;
                 break;
             case eDataBlock:
+                if (complete) {
+                    break;
+                }
                 len = block->length;
-                if (file_size + len > REU_MAX_SIZE) {
-                    len = REU_MAX_SIZE - file_size;
+                if (file_size < limit) {
+                    int fits = (len > (int)(limit - file_size)) ? (int)(limit - file_size) : len;
+                    memcpy((uint8_t *)(REU_MEMORY_BASE) + offset + file_size, block->data, fits);
                 }
-                if (len > 0) {
-                    memcpy((uint8_t *)(REU_MEMORY_BASE) + file_size, block->data, len);
-                    file_size += len;
-                }
+                file_size += len;
                 break;
             case eDataEnd:
+                complete = true;
                 break;
             case eTerminate:
                 printf("Uploaded data to REU has size %d:\n", (int)file_size);
