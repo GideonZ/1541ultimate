@@ -1597,7 +1597,7 @@ SIDLbl          .text 'SID', 0
 MOSLbl          .text 'MOS', 0
 FMLbl           .text 'FM', 0
 SeparatorLbl    .byte $5d, 0        ; vertical line
-UsesHeaderLbl   .text 'NAME    MODEL ADDRESSES', 0
+UsesHeaderLbl   .text 'CHIP    MODEL ADDRESSES', 0
 SystemLbl       .text 'SYSTEM:', 0
 NeedsLbl        .text 'NEEDS :', 0
 UsesLbl         .text 'USES  :', 0

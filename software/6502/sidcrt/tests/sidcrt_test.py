@@ -544,7 +544,7 @@ class MetadataTest(unittest.TestCase):
 # the USES table of the screen: the chips that play the tune
 
 USES_LINE = 12      # the USES label and the header of the table, the chips from 2 lines below
-NAME_COLUMN = 8
+CHIP_COLUMN = 8
 MODEL_COLUMN = 16   # USES_MODEL_COLUMN
 ADDRESS_COLUMN = 22 # USES_ADDRESS_COLUMN
 HIDDEN = SCREEN + 0x03E8    # where the extra player writes SID 1 when it is no detected chip
@@ -579,17 +579,22 @@ def print_uses(sids, records=()):
     rows = []
     for line in range(USES_LINE + 2, cart["CURRENT_LINE"]):
         at = SCREEN + line * 40
-        rows.append((text(at + NAME_COLUMN, MODEL_COLUMN - NAME_COLUMN),
+        rows.append((text(at + CHIP_COLUMN, MODEL_COLUMN - CHIP_COLUMN),
                      text(at + MODEL_COLUMN, ADDRESS_COLUMN - MODEL_COLUMN),
                      text(at + ADDRESS_COLUMN, 5)))
+    print_uses.header = text(SCREEN + USES_LINE * 40, 40)
     return rows, cart.mem[variable] | cart.mem[variable + 1] << 8
 
 
 def row_address(row):
-    return SCREEN + (USES_LINE + 2 + row) * 40 + NAME_COLUMN
+    return SCREEN + (USES_LINE + 2 + row) * 40 + CHIP_COLUMN
 
 
 class UsesTest(unittest.TestCase):
+
+    def test_the_header_names_the_columns(self):
+        print_uses([(0x40, 0x81)])
+        self.assertEqual("USES  : CHIP    MODEL ADDRESSES", print_uses.header)
 
     def test_a_detected_6581_or_8580_is_a_mos_chip(self):
         rows, _ = print_uses([(0x40, 0x81), (0x42, 0x82)])
@@ -612,17 +617,17 @@ class UsesTest(unittest.TestCase):
         self.assertEqual(HIDDEN, location)
 
     def test_the_texts_of_the_extra_player_fit_the_columns_of_the_table(self):
-        # the extra player writes them from the name column of SID 1 when it detects the SID
+        # the extra player writes them from the CHIP column of SID 1 when it detects the SID
         # model again, as printUses shows a detected chip
         with open(os.path.join(SIDCRT, "player", "advanced", "advancedplayer.asm")) as f:
             line = next(l for l in f if l.startswith("sidModelDesc"))
         texts = re.findall(r"'([^']*)'", line.split(";")[0])
-        width = MODEL_COLUMN - NAME_COLUMN
+        width = MODEL_COLUMN - CHIP_COLUMN
         expected = {"8580": "MOS", "6581": "MOS", "????": "SID"}
         self.assertEqual(sorted(expected), sorted(t[width:] for t in texts))
         for t in texts:
             self.assertEqual(expected[t[width:]], t[:width].rstrip())
-            self.assertLessEqual(len(t), ADDRESS_COLUMN - NAME_COLUMN)
+            self.assertLessEqual(len(t), ADDRESS_COLUMN - CHIP_COLUMN)
             self.assertLessEqual(HIDDEN + len(t), SCREEN + 0x03F8, "over the sprite pointers")
 
 
@@ -649,8 +654,8 @@ def print_needs(header):
     cart.mem[SCREEN:SCREEN + 1000] = bytes([0x20]) * 1000
     cart["CURRENT_LINE"] = USES_LINE
     cart.call("printNeeds")
-    at = SCREEN + USES_LINE * 40 + NAME_COLUMN
-    return screen_text(cart.mem[at:at + 40 - NAME_COLUMN]).rstrip()
+    at = SCREEN + USES_LINE * 40 + CHIP_COLUMN
+    return screen_text(cart.mem[at:at + 40 - CHIP_COLUMN]).rstrip()
 
 
 def pause_mode(header, info=None):
