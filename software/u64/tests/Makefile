@@ -10,9 +10,12 @@
 # through the mixer settings (U64Config :: setMixer), and the drive and tape channels of both
 # mixers that stay closed while the SID player starts and plays a tune (U64Config :: SidTuneState,
 # tuneReset and setSpeakerMixer).
-# sid_device_test.cpp: what the SID chip drivers tell about a dual-SID chip and how they set the
-# model of its second SID (HasSecondSid, SetSecondSidType of sid_device_sidkick.cc and
-# sid_device_fpgasid.cc), and the version check of the SIDKick Pico firmware (isU64Build).
+# sid_device_test.cpp: what the SID chip drivers tell about a dual-SID chip (HasSecondSid of
+# sid_device_sidkick.cc and sid_device_fpgasid.cc), how the FPGASID driver sets the model of its
+# second SID (SetSecondSidType), and the version check of the SIDKick Pico firmware (isU64Build).
+# sidkick_mode_test.cpp: the emulation mode and the SID2 type of a SIDKick (Pico and Teensy),
+# with all of sid_device_sidkick.cc against a model of the chip's configuration registers and
+# the stand-ins in stub/.
 #
 # The code is cut out of u64_config.cc as it is, with the constants and tables it uses, and built
 # against the stand-ins of sid_plan_env.h: a U64Config with only the members that code uses, the
@@ -123,7 +126,7 @@ $(OUT)/sid_device_code.inc: Makefile $(SIDKICK) $(FPGASID) $(EXTRACT)
 	   grep -E '^#define CFG_FPGASID_MODE' $(FPGASID) | tr -d '\r'; \
 	   $(call extract_in,isU64Build,$(SIDKICK)); \
 	   $(call extract_in,SidDeviceSidKick~::~HasSecondSid,$(SIDKICK)); \
-	   $(call extract_in,SidDeviceSidKick~::~SetSecondSidType,$(SIDKICK)) | $(REGISTER_LOG); \
+\
 	   $(call extract_in,SidDeviceFpgaSid~::~HasSecondSid,$(FPGASID)); \
 	   $(call extract_in,SidDeviceFpgaSid~::~SetSecondSidType,$(FPGASID)) | $(REGISTER_LOG); } > $@.tmp
 	@mv $@.tmp $@
@@ -131,9 +134,14 @@ $(OUT)/sid_device_code.inc: Makefile $(SIDKICK) $(FPGASID) $(EXTRACT)
 $(OUT)/sid_device_test: sid_device_test.cpp sid_device_env.h $(OUT)/sid_device_code.inc $(HOST_TEST)/host_test_main.cpp
 	$(CXX) $(CXXFLAGS) -o $@ sid_device_test.cpp $(HOST_TEST)/host_test_main.cpp
 
-run: $(OUT)/sid_plan_test $(OUT)/sid_device_test
+$(OUT)/sidkick_mode_test: sidkick_mode_test.cpp $(SIDKICK) ../sid_device_sidkick.h $(wildcard stub/*.h)
+	@mkdir -p $(OUT)
+	$(CXX) -std=c++14 -g -Wall -Istub -I.. -o $@ sidkick_mode_test.cpp
+
+run: $(OUT)/sid_plan_test $(OUT)/sid_device_test $(OUT)/sidkick_mode_test
 	@echo "sid_plan_test:"; $(OUT)/sid_plan_test > $(OUT)/sid_plan_test.log && tail -1 $(OUT)/sid_plan_test.log
 	@echo "sid_device_test:"; $(OUT)/sid_device_test > $(OUT)/sid_device_test.log && tail -1 $(OUT)/sid_device_test.log
+	@echo "sidkick_mode_test:"; $(OUT)/sidkick_mode_test > $(OUT)/sidkick_mode_test.log && tail -1 $(OUT)/sidkick_mode_test.log
 
 clean:
 	@rm -rf $(OUT)

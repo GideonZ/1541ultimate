@@ -67,7 +67,6 @@ public:
     uint8_t sid2Type;
     bool u64Build;
     bool HasSecondSid(void);
-    void SetSecondSidType(int type);
 };
 
 struct FpgaSidSettings {

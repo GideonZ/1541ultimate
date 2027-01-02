@@ -101,6 +101,7 @@ host_tests:
 	@$(MAKE) -C target/pc/linux/confighook test
 	@$(MAKE) -C target/pc/linux/ucitargets test
 	@$(MAKE) -C target/pc/linux/httpdbody test
+	@$(MAKE) -C target/pc/linux/ax88772rx test
 	@$(MAKE) -C target/pc/linux/caseled test
 	@$(MAKE) -C software/io/acia/tests
 	@$(MAKE) -C software/userinterface/tests
@@ -127,24 +128,6 @@ esp32_u64ctrl:
 
 esp32_u64ctrl_clean:
 	@cd software/u64ctrl && idf.py clean
-
-u2:
-	@$(MAKE) -C tools
-	@$(MAKE) -C target/fpga/mb700
-	@$(MAKE) -C target/fpga/mb700dd
-	@$(MAKE) -C target/fpga/mb700gm
-	@$(MAKE) -C target/u2/microblaze/mb_lwip
-	@$(MAKE) -C target/u2/microblaze/mb_boot
-	@$(MAKE) -C target/u2/microblaze/mb_boot_dd
-	@$(MAKE) -C target/u2/microblaze/mb_boot_gm
-	@$(MAKE) -C target/u2/microblaze/mb_boot2
-	@$(MAKE) -C target/u2/microblaze/mb_ultimate
-	@$(MAKE) -C target/u2/microblaze/mb_update
-	@$(MAKE) -C target/u2/microblaze/mb_update_dd
-	@$(MAKE) -C target/u2/microblaze/mb_update_gm
-	@cp target/u2/microblaze/mb_update/result/update.u2u ./update_audio.u2u
-	@cp target/u2/microblaze/mb_update_dd/result/update.u2u ./update_dual_drive_acia.u2u
-	@cp target/u2/microblaze/mb_update_gm/result/update.u2u ./update_dual_drive_gmod2.u2u
 
 u2_rv_loader:
 	@$(MAKE) -C tools
@@ -188,33 +171,6 @@ u2_rv_swonly: app_space_test openapi_check
 	@$(APP_SPACE) measure u2
 	@$(MAKE) -C target/u2/riscv/updater
 	@cp target/u2/riscv/updater/result/update.u2r ./update.u2r
-
-u2_mb_to_rv:
-	@$(MAKE) u2_rv
-	@$(MAKE) -C target/u2/microblaze/mb_lwip
-	@$(MAKE) -C target/u2/microblaze/mb_update_to_rv
-	@cp target/u2/microblaze/mb_update_to_rv/result/update.u2u ./update_to_rv.u2u
-
-u2_rv_revert:
-	@$(MAKE) u2
-	@$(MAKE) u2_rv
-	@$(MAKE) -C target/u2/riscv/reverter
-	@cp target/u2/riscv/reverter/result/revert.u2r ./revert_to_mb.u2r
-
-mb:
-	@$(MAKE) -C tools
-	@$(MAKE) -C target/u2/microblaze/mb_lwip
-	@$(MAKE) -C target/u2/microblaze/mb_boot
-	@$(MAKE) -C target/u2/microblaze/mb_boot_dd
-	@$(MAKE) -C target/u2/microblaze/mb_boot_gm
-	@$(MAKE) -C target/u2/microblaze/mb_boot2
-	@$(MAKE) -C target/u2/microblaze/mb_ultimate
-	@$(MAKE) -C target/u2/microblaze/mb_update
-	@$(MAKE) -C target/u2/microblaze/mb_update_dd
-	@$(MAKE) -C target/u2/microblaze/mb_update_gm
-	@cp target/u2/microblaze/mb_update/result/update.u2u ./update_audio.u2u
-	@cp target/u2/microblaze/mb_update_dd/result/update.u2u ./update_dual_drive_acia.u2u
-	@cp target/u2/microblaze/mb_update_gm/result/update.u2u ./update_dual_drive_gmod2.u2u
 
 niosclean:
 	@$(MAKE) -C target/libs/nios2/lwip clean
@@ -297,9 +253,6 @@ clean: esp32_clean
 	@$(MAKE) -C tools clean
 	@rm -f ./update*.u2*
 	@rm -f ./update.u64
-	@rm -rf target/fpga/mb700/work
-	@rm -rf target/fpga/mb700dd/work
-	@rm -rf target/fpga/mb700gm/work
 	@rm -rf target/fpga/rv700dd/rv700dd
 	@rm -rf target/fpga/rv700au/work
 	@rm -rf target/fpga/rv700_loader/work
@@ -314,11 +267,6 @@ sw_clean:
 	@rm -f ./update.u64
 	@rm -rf `find target -name result`
 	@rm -rf `find target -name output`
-
-mb_clean:
-	@rm -f ./update*.u2u
-	@rm -rf `find target/u2/microblaze/mb* -name result`
-	@rm -rf `find target/u2/microblaze/mb* -name output`
 
 u2plus_swonly: app_space_test openapi_check
 	@touch software/nios_solo_bsp/Makefile
@@ -343,15 +291,6 @@ u2plus_swapply:
 	@$(MAKE) -C target/u2plus/nios/ultimate
 	nios2-download -g target/u2plus/nios/ultimate/result/ultimate.elf
 
-u2_swonly:
-	@$(MAKE) -C tools
-	@$(MAKE) -C target/u2/microblaze/mb_lwip
-	@$(MAKE) -C target/u2/microblaze/mb_boot
-	@$(MAKE) -C target/u2/microblaze/mb_boot_dd
-	@$(MAKE) -C target/u2/microblaze/mb_boot_gm
-	@$(MAKE) -C target/u2/microblaze/mb_boot2
-	@$(MAKE) -C target/u2/microblaze/mb_ultimate
-	
 nios_bsps:
 	@touch software/nios_solo_bsp/Makefile
 	@touch software/nios_solo_bsp/public.mk

@@ -1,9 +1,10 @@
 /*
  * Host test of what the SID chip drivers tell the SID player auto configuration about a
- * dual-SID chip (HasSecondSid), how they set the model of its second SID (SetSecondSidType),
- * and how the SIDKick Pico driver recognizes the firmware for the Ultimate 64 adapter board
- * (isU64Build). The code is cut out of sid_device_sidkick.cc and sid_device_fpgasid.cc as it
- * is (see the Makefile).
+ * dual-SID chip (HasSecondSid), how the FPGASID driver sets the model of its second SID
+ * (SetSecondSidType), and how the SIDKick Pico driver recognizes the firmware for the Ultimate
+ * 64 adapter board (isU64Build). The code is cut out of sid_device_sidkick.cc and
+ * sid_device_fpgasid.cc as it is (see the Makefile). How the SIDKick driver sets the SID2 type
+ * is tested in sidkick_mode_test.cpp, against a model of the chip.
  */
 #include "sid_device_env.h"
 
@@ -45,7 +46,6 @@ std::string set_second_sid(SidDevice &device, void (*set)(SidDevice &, int), int
     return chip_log;
 }
 
-void sidkick_set(SidDevice &d, int type) { static_cast<SidDeviceSidKick &>(d).SetSecondSidType(type); }
 void fpgasid_set(SidDevice &d, int type) { static_cast<SidDeviceFpgaSid &>(d).SetSecondSidType(type); }
 
 } // namespace
@@ -99,15 +99,6 @@ TEST(SidKickSecondSid, the_u64_build_plays_sid2_unless_it_is_none)
         d.sid2Type = type;
         EXPECT_EQ(d.HasSecondSid(), expected[type]);
     }
-}
-
-TEST(SidKickSecondSid, sets_the_model_of_sid2_in_the_configuration)
-{
-    SidDeviceSidKick d;
-    // enter the configuration mode, select SID2 type (byte 8), write the model, leave it
-    EXPECT_EQ(set_second_sid(d, sidkick_set, 1), std::string("pre 1f=ff 1e=08 1d=00 1f=fd wait 5 post"));
-    EXPECT_EQ(set_second_sid(d, sidkick_set, 2), std::string("pre 1f=ff 1e=08 1d=02 1f=fd wait 5 post"));
-    EXPECT_EQ(set_second_sid(d, sidkick_set, 3), std::string("pre 1f=ff 1e=08 1d=02 1f=fd wait 5 post"));
 }
 
 // ==== FPGASID ==============================================================================

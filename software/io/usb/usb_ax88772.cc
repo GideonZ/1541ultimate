@@ -94,12 +94,13 @@ err_t UsbAx88772Driver_output(void *drv, void *b, int len) {
 FactoryRegistrator<UsbInterface *, UsbDriver *> ax88772_tester(UsbInterface :: getUsbDriverFactory(), UsbAx88772Driver :: test_driver);
 
 
-UsbAx88772Driver :: UsbAx88772Driver(UsbInterface *intf, uint16_t prodID) : UsbDriver(intf), freeBuffers(NUM_AX_BUFFERS, NULL)
+UsbAx88772Driver :: UsbAx88772Driver(UsbInterface *intf, uint16_t prodID) : UsbDriver(intf), freeBuffers(NUM_AX_BUFFERS, NULL), rx(this)
 {
     device = NULL;
     host = NULL;
     netstack = NULL;
     link_up = false;
+    rx_stalled = false;
     this->prodID = prodID;
 
     dataBuffersBlock = new uint8_t[1536 * NUM_AX_BUFFERS];
@@ -385,7 +386,8 @@ void UsbAx88772Driver :: interrupt_handler()
         if(irq_data[2] & 0x01) {
             if(!link_up) {
                 printf("Bringing link up.\n");
-                host->resume_input_pipe(bulk_transaction);
+                rx.reset();
+                resume_receive();
                 if (netstack)
                     netstack->link_up();
                 link_up = true;
@@ -412,65 +414,49 @@ void UsbAx88772Driver :: bulk_handler()
 	PROFILER_SUB = 6;
 
 	if (!link_up) {
-	    free_buffer(usb_buffer);
 		PROFILER_SUB = 0;
-		return;
+		return; // the link that comes up receives into the same buffer
 	}
 
-	uint16_t pkt_size  = uint16_t(usb_buffer[0]) | (uint16_t(usb_buffer[1])) << 8;
-	uint16_t pkt_size2 = (uint16_t(usb_buffer[2]) | (uint16_t(usb_buffer[3])) << 8) ^ 0xFFFF;
-
-	pkt_size &= 0x7FF;
-	pkt_size2 &= 0x7FF;
-
-	//printf("Packet_sizes: %d %d\n", pkt_size, pkt_size2);
-
-	if (pkt_size != pkt_size2) {
-		printf("ERROR: Corrupted packet %4x %4x\n", pkt_size, pkt_size2);
-        volatile t_usb_descriptor *descr = &USB2_DESCRIPTORS[bulk_transaction];
-        dump_hex(usb_buffer, 64);
-        dump_hex((void *)descr, 24);
-		free_buffer(usb_buffer);
-        //LINK_STATS_INC(link.drop);
-		PROFILER_SUB = 0;
-		return;
+	// Reception goes on whatever came: nothing else starts it again before the link goes down
+	uint32_t errors = rx.errors;
+	bool taken = rx.transfer(usb_buffer, data_len);
+	if (errors != rx.errors) {
+		printf("ERROR: Corrupted packet, %d bytes\n", data_len);
 	}
-
-	if (int(pkt_size) > (data_len - 4)) {
-		printf("ERROR: Not enough data? %d %d\n", pkt_size, data_len);
-	    volatile t_usb_descriptor *descr = &USB2_DESCRIPTORS[bulk_transaction];
-		dump_hex(usb_buffer, 64);
-		dump_hex((void *)descr, 24);
-
-		free_buffer(usb_buffer);
-        //LINK_STATS_INC(link.drop);
-		PROFILER_SUB = 0;
-		return;
+	PROFILER_SUB = 0;
+	if (taken) {
+		bpipe.buffer = getBuffer();
 	}
-
-	//LINK_STATS_INC(link.recv);
-
-	if(netstack) {
-		if (!netstack->input(usb_buffer, usb_buffer+4, pkt_size)) {
-		    free_buffer(usb_buffer);
-		} /*else { // this else is to free immediately. this is temporary in order to test. free from lwip is not performed
-			host->free_input_buffer(bulk_transaction, usb_buffer);
-		}*/
-	} else {
-	    free_buffer(usb_buffer);
-	}
-	bpipe.buffer = getBuffer();
-	if (bpipe.buffer) {
-	    host->resume_input_pipe(bulk_transaction);
-	} else {
-	    printf("ERROR: No free buffers.");
-	}
+	resume_receive();
 }
- 	
+
+// Without a buffer, free_buffer() goes on when it gets one
+void UsbAx88772Driver :: resume_receive(void)
+{
+	taskENTER_CRITICAL();
+	if (!bpipe.buffer) {
+		bpipe.buffer = getBuffer();
+	}
+	rx_stalled = !bpipe.buffer;
+	if (!rx_stalled) {
+		host->resume_input_pipe(bulk_transaction);
+	}
+	taskEXIT_CRITICAL();
+}
+
+bool UsbAx88772Driver :: ax_frame(uint8_t *buffer, int length)
+{
+	return netstack && netstack->input(buffer, buffer + AX_HEADER_LEN, length);
+}
+
 void UsbAx88772Driver :: free_buffer(uint8_t *buffer)
 {
 //	printf("FREE PBUF CALLED %p!\n", buffer);
     freeBuffers.push(buffer);
+    if (rx_stalled) {
+        resume_receive();
+    }
 }
 
 void UsbAx88772Driver :: read_srom()

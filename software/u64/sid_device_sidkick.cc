@@ -41,8 +41,20 @@ static struct t_cfg_definition sidkick_config[] = {
     { CFG_TYPE_END,     CFG_TYPE_END,  "",                           "",   NULL,       0,  0, 0 } };
 
 
+// On the Pico any write to $1F ends config mode once it is in it. The Teensy version leaves it by itself after
+// 25000 cycles; 0xFD would make it deaf to further configuration until the next reset.
+static void leave_config_mode(volatile uint8_t *base)
+{
+    base[0x1f] = 0x00;
+}
+
+// The time until the Teensy version has left config mode: 25000 cycles after the last access. Before that the C64
+// must not run: what it writes to $D41D would go into the configuration, and 0xFF there writes the EEPROM.
+#define TEENSY_CONFIG_TIMEOUT_MS 30
+
 SidDeviceSidKick::SidDeviceSidKick(int socket, volatile uint8_t *base, int subtype) : SidDevice(socket)
 {
+    pico = (subtype == 1);
     char name[40];
     sprintf(name, "SID Socket %d: SidKick%s", socket + 1, subtype ? " Pico" : "");
     sid2Type = SID_TYPE_NONE;
@@ -60,26 +72,54 @@ SidDeviceSidKick::SidDeviceSidKick(int socket, volatile uint8_t *base, int subty
     config->set_effectuated();
 }
 
+// Enters config mode at the first byte of the active configuration. The Teensy version has ten
+// profiles, and the number of the active one is the first byte after them.
+void SidDeviceSidKick :: select_config(volatile uint8_t *base)
+{
+    uint8_t profile = 0;
+    base[0x1f] = 0xFF; // enter config mode
+    if (!pico) {
+        base[0x1e] = 10;
+        profile = base[0x1d];
+        if (profile > 9) {
+            profile = 0;
+        }
+    }
+    base[0x1e] = profile;
+}
+
+// Sets a byte of the active configuration until the chip restarts. A byte can't be selected on its
+// own: $1E selects a profile (the Pico has only one), and each read of $1D steps to the next byte.
+// 0xFE applies the configuration and leaves config mode; 0xFF would also write it to the chip's flash.
+void SidDeviceSidKick :: write_config(volatile uint8_t *base, int index, uint8_t value)
+{
+    select_config(base);
+    for (int n = 0; n < index; n++) {
+        int skipped = base[0x1d];
+        (void)skipped;
+    }
+    base[0x1d] = value;
+    base[0x1d] = 0xFE;
+    // The Pico applies it within the write, the Teensy version in its main loop.
+    wait_ms(pico ? 5 : 20);
+}
+
+// Sets the type of the first SID until the chip restarts.
+void SidDeviceSidKick :: write_mode(volatile uint8_t *base, uint8_t mode)
+{
+    write_config(base, CFG_SID1_TYPE, mode);
+}
+
 void SidDeviceSidKick :: SetSidType(int type)
 {
     volatile uint8_t *base = pre();
     pre_mode = C64_MODE;
     C64_MODE = MODE_ULTIMAX; // force I/O range on
 
-    base[0x1f] = 0xFF; // enter config mode
-    base[0x1e] = 0x00; // choose profile to update
-//     base[0x1d] = 0xFC; // update and afterwards leave config mode
-
     type--; // receive 1 = 6581, 2 = 8580 => map to 0 and 1
 
     // Set sid#2 to none for now
-    if (type) { // 8580
-        base[0x1d] = SID_TYPE_8580_BOOST;
-    } else {
-        base[0x1d] = SID_TYPE_6581;
-    }
-    base[0x1f] = 0xfd; // leave config mode
-    wait_ms(5);
+    write_mode(base, type ? SID_TYPE_8580_BOOST : SID_TYPE_6581);
 
     // Restore C64 mode
     C64_MODE = pre_mode;
@@ -112,12 +152,7 @@ void SidDeviceSidKick::SidKickConfig :: effectuate(void)
     parent->pre_mode = C64_MODE;
     C64_MODE = MODE_ULTIMAX; // force I/O range on
 
-    base[0x1f] = 0xFF; // enter config mode
-    base[0x1e] = 0x00; // choose profile to update
-    base[0x1d] = i->getValue() & 3;
-    base[0x1f] = 0xfd; // leave config mode
-
-    wait_ms(5);
+    parent->write_mode(base, i->getValue() & 3);
 
     // Restore C64 mode
     C64_MODE = parent->pre_mode;
@@ -154,11 +189,7 @@ void SidDeviceSidKick :: SetSecondSidType(int type)
     pre_mode = C64_MODE;
     C64_MODE = MODE_ULTIMAX; // force I/O range on
 
-    base[0x1f] = 0xFF; // enter config mode
-    base[0x1e] = CFG_SID2_TYPE; // the configuration byte to update
-    base[0x1d] = (type != 1) ? SID_TYPE_8580_BOOST : SID_TYPE_6581; // same as SID1, see SetSidType
-    base[0x1f] = 0xfd; // leave config mode
-    wait_ms(5);
+    write_config(base, CFG_SID2_TYPE, (type != 1) ? SID_TYPE_8580_BOOST : SID_TYPE_6581); // same as SID1, see SetSidType
 
     // Restore C64 mode
     C64_MODE = pre_mode;
@@ -179,8 +210,7 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
     uint8_t config[64];
     uint8_t version[32];
     if (i) {
-        base[0x1f] = 0xFF; // enter config mode
-        base[0x1e] = 0x00; // choose profile to update
+        parent->select_config(base);
         for(int i=0; i<64; i++) {
             config[i] = base[0x1d];
         }
@@ -188,7 +218,10 @@ void SidDeviceSidKick::SidKickConfig :: at_open_config(void)
             base[0x1e] = 224 + n;
             version[n] = base[0x1d];
         }
-        base[0x1f] = 0xFD; // Leave config mode
+        leave_config_mode(base);
+        if (!parent->pico) {
+            wait_ms(TEENSY_CONFIG_TIMEOUT_MS);
+        }
         i->setValueQuietly(config[CFG_SID1_TYPE] & 3);
         parent->sid2Type = config[CFG_SID2_TYPE];
 
@@ -216,8 +249,7 @@ int SidDeviceSidKick::detect(volatile uint8_t *base)
         SIDKickVersion[ i ] = base[0x1d];
     }
 
-    // leave config mode
-    base[0x1f] = 0xfd;
+    leave_config_mode(base);
 
     dump_hex_relative(SIDKickVersion, 32);
 
@@ -231,6 +263,7 @@ int SidDeviceSidKick::detect(volatile uint8_t *base)
     if ( memcmp( SIDKickVersion, teen, 7) == 0) {
         // SIDKick (Teensy-based) detected
         printf( "DETECTED SIDKICK (TEENSY-BASED).\n" );
+        wait_ms(TEENSY_CONFIG_TIMEOUT_MS);
         return 2;
     }
     return 0;

@@ -36,6 +36,11 @@ class SidDeviceSidKick: public SidDevice {
     SidKickConfig *config;
     uint8_t sid2Type; // the SID2 type in the device configuration, 3 = none
     bool u64Build;    // the firmware for the Ultimate 64 / C64 Ultimate adapter board, "/U" in the version
+    bool pico;
+
+    void select_config(volatile uint8_t *base);
+    void write_config(volatile uint8_t *base, int index, uint8_t value);
+    void write_mode(volatile uint8_t *base, uint8_t mode);
 public:
     SidDeviceSidKick(int socket, volatile uint8_t *base, int subtype);
     virtual ~SidDeviceSidKick();
