@@ -2415,6 +2415,497 @@ static void test_path_limits(HttpTarget *target)
     }
 }
 
+// Lists and objects may be nested this deep, counted from the root of a body. The UCI task
+// has a small stack, and reading, rendering and deleting a body recurse once per level.
+#define NESTING_LIMIT 31
+static const char status_too_deep[] = "400 BAD FORMAT: NESTING TOO DEEP";
+
+// The number of nested lists and objects in a BODY_QUERY reply, from `p`.
+static int reply_depth(const uint8_t *&p, const uint8_t *end)
+{
+    if (p >= end) {
+        return -1000;
+    }
+    uint8_t type = *p++;
+    if (type == HTTP_DATA_INTEGER) {
+        p += 4;
+        return 0;
+    }
+    if (type == HTTP_DATA_BOOL) {
+        p += 1;
+        return 0;
+    }
+    if (type == HTTP_DATA_STRING) {
+        p += 1 + *p;
+        return 0;
+    }
+    int entries = *p++;
+    int deepest = 0;
+    for (int i = 0; i < entries; i++) {
+        if (type == HTTP_DATA_OBJECT) {
+            p += 1 + *p;
+        }
+        int depth = reply_depth(p, end);
+        deepest = (depth > deepest) ? depth : deepest;
+    }
+    return deepest + 1;
+}
+
+static void expect_depth(HttpTarget *target, const char *label, uint8_t handle, int expected)
+{
+    const char query[] = { 0x06, HTTP_CMD_BODY_QUERY, (char)handle };
+    Message *reply;
+    Message *status;
+
+    send_bytes(target, query, sizeof(query), &reply, &status);
+    const uint8_t *p = reply->message;
+    int depth = reply_depth(p, reply->message + reply->length);
+    checks++;
+    if (depth != expected) {
+        failures++;
+        printf("FAIL %s: body is %d deep, expected %d\n", label, depth, expected);
+    }
+}
+
+static void expect_command(HttpTarget *target, const char *label, const char *bytes, int length,
+                           const char *expected_status)
+{
+    Message *reply;
+    Message *status;
+
+    send_bytes(target, bytes, length, &reply, &status);
+    expect_text(label, "status", status, expected_status);
+}
+
+static void new_body(HttpTarget *target, uint8_t format)
+{
+    const char create[] = { 0x06, HTTP_CMD_BODY_CREATE, (char)format };
+    Message *reply;
+    Message *status;
+
+    send_bytes(target, "\x06\x10", 2, &reply, &status);
+    send_bytes(target, create, sizeof(create), &reply, &status);
+}
+
+// Appends an encoded value of `levels` nested lists or objects, the innermost one empty.
+static int put_nested(uint8_t *out, uint8_t type, int levels)
+{
+    int used = 0;
+    for (int i = 0; i < levels; i++) {
+        out[used++] = type;
+        out[used++] = (i == levels - 1) ? 0 : 1;
+        if ((type == HTTP_DATA_OBJECT) && (i < levels - 1)) {
+            out[used++] = 1;
+            out[used++] = 'k';
+        }
+    }
+    return used;
+}
+
+// BODY_ADD of one such value to body 0, in an object (with a key) or in a list.
+static void add_nested(HttpTarget *target, const char *label, bool keyed, uint8_t type, int levels,
+                       const char *expected_status)
+{
+    uint8_t command[CMD_MAX_COMMAND_LEN] = { 0x06, HTTP_CMD_BODY_ADD, 0x00 };
+    int used = 3;
+
+    if (keyed) {
+        command[used++] = 1;
+        command[used++] = 'n';
+    }
+    used += put_nested(command + used, type, levels);
+    expect_command(target, label, (const char *)command, used, expected_status);
+}
+
+static void test_nesting_encoded(HttpTarget *target)
+{
+    static const uint8_t types[] = { HTTP_DATA_ARRAY, HTTP_DATA_OBJECT };
+    static const int levels[] = { 1, NESTING_LIMIT - 2, NESTING_LIMIT - 1, NESTING_LIMIT,
+                                  NESTING_LIMIT + 1, 100, 200 };
+
+    for (unsigned t = 0; t < sizeof(types); t++) {
+        for (unsigned i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+            for (int list = 0; list <= 1; list++) {
+                // The root is one level.
+                bool fits = 1 + levels[i] <= NESTING_LIMIT;
+                new_body(target, list ? HTTP_TYPE_JSON_ARRAY : HTTP_TYPE_JSON_OBJ);
+                add_nested(target, "add a nested value", !list, types[t], levels[i],
+                           fits ? status_ok : status_too_deep);
+                expect_depth(target, "add a nested value", 0, fits ? 1 + levels[i] : 1);
+            }
+        }
+    }
+
+    // A refused command adds none of its values.
+    new_body(target, HTTP_TYPE_JSON_ARRAY);
+    uint8_t command[CMD_MAX_COMMAND_LEN] = { 0x06, HTTP_CMD_BODY_ADD, 0x00, HTTP_DATA_ARRAY, 0 };
+    int used = 5 + put_nested(command + 5, HTTP_DATA_ARRAY, NESTING_LIMIT);
+    expect_command(target, "a value after a good one", (const char *)command, used, status_too_deep);
+    expect_depth(target, "a value after a good one", 0, 1);
+}
+
+static void test_nesting_commands(HttpTarget *target)
+{
+    static const char add_array[] = "\x06\x27\x00\x01""a";
+    static const char add_object[] = "\x06\x26\x00\x01""o";
+    static const char add_int[] = "\x06\x23\x00\x01""i\x05";
+    static const char up[] = "\x06\x28\x00";
+
+    for (int object = 0; object <= 1; object++) {
+        const char *add = object ? add_object : add_array;
+
+        new_body(target, HTTP_TYPE_JSON_OBJ);
+        for (int depth = 2; depth <= NESTING_LIMIT; depth++) {
+            expect_command(target, "add a level", add, 5, status_ok);
+        }
+        expect_depth(target, "add up to the limit", 0, NESTING_LIMIT);
+        expect_command(target, "add a list at the limit", add_array, 5, status_too_deep);
+        expect_command(target, "add an object at the limit", add_object, 5, status_too_deep);
+        for (int i = 0; i < 100; i++) {
+            Message *reply;
+            Message *status;
+            send_bytes(target, add, 5, &reply, &status);
+        }
+        expect_depth(target, "add beyond the limit", 0, NESTING_LIMIT);
+        add_nested(target, "encoded list at the limit", object, HTTP_DATA_ARRAY, 1, status_too_deep);
+        expect_command(target, "add a value at the limit", add_int, 6, status_ok);
+        expect_command(target, "up from the limit", up, 3, status_ok);
+        expect_command(target, "add a level again", add, 5, status_ok);
+    }
+
+    // An encoded value counts the levels above the editing position.
+    const int above = 20;
+    for (int extra = 0; extra <= 1; extra++) {
+        new_body(target, HTTP_TYPE_JSON_ARRAY);
+        for (int depth = 2; depth <= above; depth++) {
+            expect_command(target, "go down", add_array, 5, status_ok);
+        }
+        add_nested(target, "encoded below the editing position", false, HTTP_DATA_ARRAY,
+                   NESTING_LIMIT - above + extra, extra ? status_too_deep : status_ok);
+        expect_depth(target, "encoded below the editing position", 0, extra ? above : NESTING_LIMIT);
+    }
+}
+
+// `levels` nested lists or objects as text.
+static int nested_text(char *text, bool object, int levels)
+{
+    char *p = text;
+    for (int i = 0; i < levels; i++) {
+        p += sprintf(p, object ? (i == levels - 1 ? "{" : "{\"k\":") : "[");
+    }
+    for (int i = 0; i < levels; i++) {
+        *p++ = object ? '}' : ']';
+    }
+    *p = 0;
+    return p - text;
+}
+
+// The JSON of a server, as the parser reads it for a reply and for create_body_from_json.
+static void test_nesting_parser(HttpTarget *target)
+{
+    static const int levels[] = { NESTING_LIMIT - 1, NESTING_LIMIT, NESTING_LIMIT + 1, 100, 990 };
+    static char text[8192];
+
+    for (int object = 0; object <= 1; object++) {
+        for (unsigned i = 0; i < sizeof(levels) / sizeof(levels[0]); i++) {
+            Message *reply;
+            Message *status;
+            send_bytes(target, "\x06\x10", 2, &reply, &status);
+            int size = nested_text(text, object, levels[i]);
+            uint8_t handle = 0xFF;
+            quiet_begin();
+            int tokens = target->create_body_from_json(text, size, &handle);
+            quiet_end();
+            checks++;
+            if ((tokens > 0) != (levels[i] <= NESTING_LIMIT)) {
+                failures++;
+                printf("FAIL parse %d nested %s: %d\n", levels[i], object ? "objects" : "lists", tokens);
+            }
+        }
+    }
+}
+
+static void test_nesting_reply(HttpTarget *target)
+{
+    for (int levels = NESTING_LIMIT; levels <= NESTING_LIMIT + 1; levels++) {
+        char text[256], response[512];
+        int size = nested_text(text, false, levels);
+        snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", size, text);
+
+        ResponsePeer peer(response);
+        checks++;
+        if (!peer.port()) {
+            failures++;
+            printf("FAIL nesting peer setup\n");
+            return;
+        }
+        run_expect_empty(target, "reset nesting fixture", &c_cmd_free_all, status_ok);
+        uint8_t create[128] = { 6, HTTP_CMD_HEADER_CREATE, 1 };
+        int length = snprintf((char *)create + 3, sizeof(create) - 3, "http://127.0.0.1:%u/", peer.port());
+        Message command = make_msg(create, length + 3);
+        const uint8_t handle[] = { 0 };
+        run_expect(target, "create nesting header", &command, handle, 1, status_ok);
+        Message *reply;
+        Message *status;
+        quiet_begin();
+        run_command(target, &c_exchange, &reply, &status);
+        quiet_end();
+        if (levels <= NESTING_LIMIT) {
+            const uint8_t handles[] = { 1, 0 };
+            expect_bytes("reply at the limit", "handles", reply, handles, sizeof(handles));
+            expect_text("reply at the limit", "status", status, "200 OK");
+        } else {
+            expect_empty("reply beyond the limit", "reply", reply);
+            expect_text("reply beyond the limit", "status", status, "400 NO VALID JSON");
+        }
+        checks++;
+        if (!peer.completed()) {
+            failures++;
+            printf("FAIL nesting peer did not finish\n");
+        }
+        run_expect_empty(target, "release nesting fixture", &c_cmd_free_all, status_ok);
+    }
+}
+
+// A list of strings whose BODY_QUERY reply is `total` bytes long. Writes that reply.
+static void long_list(HttpTarget *target, int total, uint8_t *expected)
+{
+    int used = 0;
+    int items = 0;
+
+    new_body(target, HTTP_TYPE_JSON_ARRAY);
+    expected[used++] = HTTP_DATA_ARRAY;
+    used++; // the number of items
+    while (used < total) {
+        int rest = total - used;
+        int length = (rest > 204) ? 200 : (rest > 202) ? 100 : rest - 2;
+        uint8_t command[5 + 200] = { 0x06, HTTP_CMD_BODY_ADD_STRING, 0x00, 0x00, (uint8_t)length };
+        expected[used++] = HTTP_DATA_STRING;
+        expected[used++] = (uint8_t)length;
+        for (int i = 0; i < length; i++) {
+            command[5 + i] = expected[used++] = 'a' + (items + i) % 26;
+        }
+        Message *reply;
+        Message *status;
+        send_bytes(target, (const char *)command, 5 + length, &reply, &status);
+        items++;
+    }
+    expected[1] = (uint8_t)items;
+}
+
+// A reply that does not fit in one part: every part but the last one is full, and together
+// they are the whole reply.
+static void test_query_continuation(HttpTarget *target)
+{
+    static const int totals[] = { 100, 894, 895, 896, 897, 1000, 1789, 1790, 1791, 2000, 5000 };
+    static uint8_t expected[8192];
+    static uint8_t received[8192];
+
+    for (unsigned i = 0; i < sizeof(totals) / sizeof(totals[0]); i++) {
+        long_list(target, totals[i], expected);
+
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        int used = 0;
+        bool full_parts = true;
+        bool statuses = true;
+        for (;;) {
+            statuses = statuses && same_bytes(status->message, status->length,
+                                              (const uint8_t *)status_ok, strlen(status_ok));
+            if (used + reply->length > (int)sizeof(received)) {
+                break;
+            }
+            memcpy(received + used, reply->message, reply->length);
+            used += reply->length;
+            if (reply->last_part) {
+                break;
+            }
+            full_parts = full_parts && (reply->length == HTTP_MAX_REPLY_BYTES);
+            quiet_begin();
+            target->get_more_data(&reply, &status);
+            quiet_end();
+        }
+        checks += 3;
+        if (!same_bytes(received, used, expected, totals[i])) {
+            failures++;
+            printf("FAIL query of %d bytes returned %d\n", totals[i], used);
+        }
+        if (!full_parts) {
+            failures++;
+            printf("FAIL query of %d bytes: a part before the last one was not full\n", totals[i]);
+        }
+        if (!statuses) {
+            failures++;
+            printf("FAIL query of %d bytes: status\n", totals[i]);
+        }
+        run_more_expect(target, "after the last part", (const uint8_t *)"", 0, status_no_more);
+    }
+}
+
+// Answers one request with its body, so that a raw exchange returns what was sent.
+// The request has to say that the body is JSON.
+static void echo_request_body(LoopbackEndpoint& endpoint)
+{
+    int client = endpoint.accept_connection();
+    char request[1024] = {};
+    int used = 0;
+
+    while (client >= 0 && used < (int)sizeof(request) - 1) {
+        const char *body = strstr(request, "\r\n\r\n");
+        const char *length = strstr(request, "Content-Length: ");
+        if (body && (!length || (int)strlen(body + 4) >= atoi(length + 16))) {
+            if (!strstr(request, "\r\nContent-Type: application/json\r\n")) {
+                _exit(5);
+            }
+            char response[1200];
+            int size = snprintf(response, sizeof(response), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s",
+                                (int)strlen(body + 4), body + 4);
+            if (send(client, response, size, MSG_NOSIGNAL) != size) {
+                _exit(3);
+            }
+            shutdown(client, SHUT_WR);
+            close(client);
+            _exit(0);
+        }
+        int n = recv(client, request + used, sizeof(request) - 1 - used, 0);
+        if (n <= 0) {
+            _exit(2);
+        }
+        used += n;
+    }
+    _exit(4);
+}
+
+// A server may reply with a plain value. The body that holds it is a JSON body: its value
+// can be queried, binary data is refused, and an exchange sends it back.
+// Sends the body in an exchange, and checks what the server received.
+static void send_scalar_body(HttpTarget *target, const char *expected)
+{
+    Message *reply;
+    Message *status;
+    LoopbackEndpoint endpoint;
+
+    checks++;
+    if (!endpoint.port() || !endpoint.start_listening()) {
+        failures++;
+        printf("FAIL scalar peer setup\n");
+        return;
+    }
+    // The body of a request that carries it.
+    fflush(stdout);
+    pid_t peer = fork();
+    if (peer == 0) {
+        alarm(10);
+        echo_request_body(endpoint);
+    }
+    uint8_t create[128] = { 6, HTTP_CMD_HEADER_CREATE, 3 };
+    int length = snprintf((char *)create + 3, sizeof(create) - 3, "http://127.0.0.1:%u/", endpoint.port());
+    send_bytes(target, (const char *)create, length + 3, &reply, &status);
+    send_bytes(target, "\x06\x32\x00\x00", 4, &reply, &status);
+    expect_text("send a plain value", "body", reply, expected);
+    int result = 0;
+    checks++;
+    if (peer < 0 || waitpid(peer, &result, 0) != peer || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL scalar peer did not finish\n");
+    }
+}
+
+static void test_scalar_root(HttpTarget *target)
+{
+    // The parser reads a null as 0. A number at the end of a text needs a byte behind it.
+    static const struct {
+        const char *text;
+        const char *sent;
+        const char *reply;
+        int reply_length;
+    } values[] = {
+        { "\"abc\"", "\"abc\"\n", "\x03\x03""abc", 5 },
+        { "-7\n",    "-7\n",      "\x01\xF9\xFF\xFF\xFF", 5 },
+        { "true\n",  "true\n",    "\x02\x01", 2 },
+        { "false\n", "false\n",   "\x02\x00", 2 },
+        { "null\n",  "0\n",       "\x01\x00\x00\x00\x00", 5 },
+    };
+
+    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x10", 2, &reply, &status);
+
+        char text[16];
+        strcpy(text, values[i].text);
+        uint8_t handle = 0xFF;
+        quiet_begin();
+        int tokens = target->create_body_from_json(text, strlen(text), &handle);
+        quiet_end();
+        checks++;
+        if ((tokens != 1) || (handle != 0)) {
+            failures++;
+            printf("FAIL scalar %u: create body %d\n", i, tokens);
+            continue;
+        }
+
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        expect_bytes("query a plain value", "reply", reply, (const uint8_t *)values[i].reply,
+                     values[i].reply_length);
+        expect_text("query a plain value", "status", status, status_ok);
+
+        // Each in a child, so that a memory error fails that check only.
+        for (int sending = 0; sending <= 1; sending++) {
+            checks++;
+            fflush(stdout);
+            pid_t pid = fork();
+            if (pid == 0) {
+                alarm(10);
+                failures = 0;
+                if (sending) {
+                    send_scalar_body(target, values[i].sent);
+                } else {
+                    expect_command(target, "binary data for a plain value", "\x06\x2C\x00zz", 5, status_bad_req);
+                }
+                fflush(stdout);
+                _exit(failures ? 1 : 0);
+            }
+            int result = 0;
+            if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+                failures++;
+                printf("FAIL %s, value %u\n", sending ? "send" : "binary data", i);
+            }
+        }
+    }
+}
+
+// Clearing the body of a reply leaves an empty object or list, as the reply was.
+static void test_reply_clear(HttpTarget *target)
+{
+    static const struct {
+        const char *text;
+        uint8_t empty[2];
+    } replies[] = {
+        { "{\"a\":1}", { HTTP_DATA_OBJECT, 0 } },
+        { "[1]",       { HTTP_DATA_ARRAY, 0 } },
+    };
+
+    for (unsigned i = 0; i < sizeof(replies) / sizeof(replies[0]); i++) {
+        Message *reply;
+        Message *status;
+        send_bytes(target, "\x06\x10", 2, &reply, &status);
+
+        char text[16];
+        strcpy(text, replies[i].text);
+        uint8_t handle = 0xFF;
+        quiet_begin();
+        target->create_body_from_json(text, strlen(text), &handle);
+        quiet_end();
+
+        expect_command(target, "clear a reply body", "\x06\x2E\x00", 3, status_ok);
+        send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+        expect_bytes("query a cleared reply body", "reply", reply, replies[i].empty, 2);
+        expect_text("query a cleared reply body", "status", status, status_ok);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2474,6 +2965,28 @@ int main(int argc, char **argv)
     if ((argc > 1) && (strcmp(argv[1], "--path-limits") == 0)) {
         test_path_limits(target);
         printf("Path limits: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--nesting-depth") == 0)) {
+        test_nesting_encoded(target);
+        test_nesting_commands(target);
+        test_nesting_parser(target);
+        test_nesting_reply(target);
+        printf("Nesting depth: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--query-continuation") == 0)) {
+        test_query_continuation(target);
+        printf("Query continuation: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--scalar-root") == 0)) {
+        test_scalar_root(target);
+        test_reply_clear(target);
+        printf("Scalar root: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 
