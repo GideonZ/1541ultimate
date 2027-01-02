@@ -747,6 +747,17 @@ SUITES: Sequence[Suite] = (
     # below the last page as the control.
     Suite("e2e", "sid-top-of-memory", "tests/e2e/io/c64/sid_top_of_memory_test.py",
           "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # The SID player plays the headers of every SID file version: a load address in
+    # the header (where the player reads it), a v1 header whose data starts at +7C,
+    # and the V5 metadata, song length table, multi-SID and FM OPL fields. Invalid V5
+    # multi-SID configurations are refused. Eight synthetic PSIDs.
+    Suite("e2e", "sid-header", "tests/e2e/io/c64/sid_header_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
+    # The keys of the SID player while a tune plays, through the C64's keyboard matrix:
+    # a number key and +/- select a song (and wrap around), space pauses and resumes,
+    # song keys wait while paused, holding <- fast forwards.
+    Suite("e2e", "sid-player-keys", "tests/e2e/io/c64/sid_player_keys_test.py",
+          "-H @HOST@ -p @PASS@ -t @TIMEOUT@"),
     # A Compute's Sidplayer file started over REST by its path plays on the MUS
     # player whatever the case of its extension, the .mus or its .str, in
     # stereo, and is titled by its name, not by the path. It copies two

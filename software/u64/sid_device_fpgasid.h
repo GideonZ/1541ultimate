@@ -24,6 +24,7 @@ class SidDeviceFpgaSid: public SidDevice {
         using ConfigurableObject::effectuate_registered_settings;
 
         static void setDukestahAdapterPresent() {dukestahAdapterPresent = true;}
+        static bool isDukestahAdapterPresent() {return dukestahAdapterPresent;}
 
         FpgaSidConfig(SidDeviceFpgaSid *parent);
         void effectuate_settings();
@@ -61,6 +62,8 @@ public:
     virtual ~SidDeviceFpgaSid();
 
     void SetSidType(int type);
+    bool HasSecondSid(void);
+    void SetSecondSidType(int type);
 };
 
 #endif /* SID_DEVICE_FPGASID_H_ */

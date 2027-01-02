@@ -81,6 +81,33 @@ static uint16_t shown_palette_generation = 0;
 
 // static pointer
 U64Config *u64_configurator = NULL;
+
+// The SID player pauses the tune (CTRL_CMD_PAUSE_TUNE): the SID channels of the mixer are
+// closed, so the SIDs keep their registers. A reset ends the pause.
+static bool u64_tune_paused = false;
+
+// Where the SID player is with a tune (SidTuneState, SID_TUNE_xxx). From the start until the
+// reset that ends the tune, the drive and tape channels of both mixers are closed: the emulated
+// drives and the tape react to the reset that starts the player and are heard into the tune.
+static int u64_tune_state = SID_TUNE_STOPPED;
+
+#define MIXER_DRIVE_CHANNEL 6 // Drive 1, Drive 2, Tape Read and Tape Write are the channels 6 to 9
+#define MIXER_TAPE_WRITE_CHANNEL 9
+
+static bool tune_closes_drive_or_tape_channel(int channel)
+{
+    return (u64_tune_state != SID_TUNE_STOPPED) && (channel >= MIXER_DRIVE_CHANNEL) && (channel <= MIXER_TAPE_WRITE_CHANNEL);
+}
+
+// The SID channels of both mixers are closed while the SID player pauses the tune, and while a
+// tune starts until the handshake with the player: the reset that starts the player drops the
+// volume of the SIDs, which steps the DC offset of their output and clicks. The mixer comes
+// after the point where that offset is removed, so closing and opening it is silent.
+static bool tune_closes_sid_channels(void)
+{
+    return u64_tune_paused || (u64_tune_state == SID_TUNE_STARTING);
+}
+
 static volatile uint32_t u64_usb_hid_status_generation = 0;
 static volatile uint32_t u64_usb_hid_status_handled_generation = 0;
 
@@ -175,7 +202,7 @@ static SemaphoreHandle_t resetSemaphore;
 #define CFG_PALETTE           0x4E
 #define CFG_IEC_BUS_MODE      0x4F
 #define CFG_USERPORT_EN       0x50
-
+#define CFG_PAUSE_MUTE        0x51
 #define CFG_SPEED_PREF        0x52
 #define CFG_BADLINES_EN       0x53
 #define CFG_SUPERCPU_DET      0x54
@@ -278,6 +305,7 @@ static const char *en_dis5[] = { "Disabled", "Enabled", "Transp. Border" };
 static const char *digi_levels[] = { "Off", "Low", "Medium", "High" };
 static const char *burst_modes[] = { "Off", "CIA1", "CIA2" };
 static const char *yes_no[] = { "No", "Yes" };
+static const char *pause_mutes[] = { "Mixer", "Sound Chips" };
 static const char *dvi_hdmi[] = { "Auto", "HDMI", "DVI" };
 static const char *video_sel[] = { "CVBS + SVideo", "RGB" };
 static const char *color_sel[] = { "PAL", "NTSC", "PAL-60", "NTSC-50", "PAL-60/L", "NTSC-50/L" };
@@ -304,6 +332,11 @@ static const char *volumes[] = { "OFF", "-42 dB", "-36 dB", "-30 dB", "-27 dB", 
 
 static const char *pannings[] = { "Left 5", "Left 4", "Left 3", "Left 2", "Left 1", "Center",
                                   "Right 1", "Right 2", "Right 3", "Right 4", "Right 5" }; // 11 settings
+
+// the pan settings (index in pannings) of the SID panning of a SID file format V5 tune
+static const int PAN_V5_LEFT = 3;   // Left 2
+static const int PAN_V5_CENTER = 5; // Center
+static const int PAN_V5_RIGHT = 7;  // Right 2
 
 static const uint8_t volume_ctrl[] = {
     0x00, 0x01, 0x02, 0x04, 0x06, 0x08, 0x10, 0x12, 0x14, 0x17, 0x1a, 0x1d, 0x20, 0x24, 0x28, 0x2d,
@@ -389,6 +422,7 @@ struct t_cfg_definition u64_cfg[] = {
 #endif
     { CFG_PLAYER_AUTOCONFIG,    CFG_TYPE_ENUM, "SID Player Autoconfig",        "%s", en_dis,       0,  1, 1 },
     { CFG_ALLOW_EMUSID,         CFG_TYPE_ENUM, "Allow Autoconfig uses UltiSid","%s", yes_no,       0,  1, 1 },
+    { CFG_PAUSE_MUTE,           CFG_TYPE_ENUM, "Pause Mutes Via",              "%s", pause_mutes,  0,  1, 0 },
 #if DEVELOPER
     { CFG_VIC_TEST,             CFG_TYPE_ENUM, "VIC Test Colors",              "%s", en_dis5,      0,  2, 0 },
 #endif
@@ -891,7 +925,7 @@ void U64Config :: U64SidAddressing :: effectuate_settings()
 
     printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s) SlotSplit: %02X.  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %02X\n",
             C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
-            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK], C64_STEREO_ADDRSEL,
+            C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK], C64_STEREO_ADDRSEL_BAK,
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
             C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, C64_EMUSID_SPLIT_BAK );
 }
@@ -905,7 +939,10 @@ U64Config :: U64Config() : SubSystem(SUBSYSID_U64)
     edid_size = 0;
 
     U64_ETHSTREAM_ENA = 0;
-	skipReset = false;
+    memset(&tuneMixer, 0, sizeof(tuneMixer));
+    memset(autoSocketModel, 0, sizeof(autoSocketModel));
+    memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
+    memset(autoLedMirror, 0, sizeof(autoLedMirror));
 
     fm = FileManager::getFileManager();
     resetSemaphore = xSemaphoreCreateBinary();
@@ -1047,18 +1084,13 @@ void U64Config :: run_reset_task()
     while(1) {
         xSemaphoreTake(resetSemaphore, portMAX_DELAY);
 
-        printf("U64 reset handler. ");
-        if (! skipReset) {
-            printf("Resetting Settings\n");
-            effectuate_registered_settings();
-            sockets.effectuate_registered_settings();
-            mixercfg.effectuate_registered_settings();
-            ultisids.effectuate_registered_settings();
-            sidaddressing.effectuate_registered_settings();
-        } else {
-            printf("SKIP\n");
-        }
-        skipReset = false;
+        printf("U64 reset handler. Resetting Settings\n");
+        tuneReset();
+        effectuate_registered_settings();
+        sockets.effectuate_registered_settings();
+        mixercfg.effectuate_registered_settings();
+        ultisids.effectuate_registered_settings();
+        sidaddressing.effectuate_registered_settings();
     }
 }
 
@@ -1266,16 +1298,25 @@ void U64Config :: fix_splits(uint8_t *base, uint8_t *mask, uint8_t *split)
     }
 }
 
+static void loadUltiSidFilter(int ultiSid, int curve);
+
 int U64Config :: setFilter(ConfigItem *it)
 {
+    loadUltiSidFilter((it->definition->id == CFG_EMUSID2_FILTER) ? 1 : 0, it->getValue());
+    return 0;
+}
+
+// loads a filter curve (index in filter_sel) into UltiSID 1 (0) or 2 (1)
+static void loadUltiSidFilter(int ultiSid, int curve)
+{
     volatile uint8_t *base = (volatile uint8_t *)(C64_SID_BASE + 0x1000);
-    if (it->definition->id == CFG_EMUSID2_FILTER) {
+    if (ultiSid) {
         base += 0x800;
     }
     const uint16_t *coef = sid8580_filter_coefficients;
     int mul = 1;
     int div = 4;
-    switch(it->getValue()) {
+    switch(curve) {
     case 0:
         coef = sid8580_filter_coefficients;
         mul = 7;
@@ -1308,7 +1349,6 @@ int U64Config :: setFilter(ConfigItem *it)
         break;
     }
     set_sid_coefficients(base, coef, mul, div);
-    return 0;
 }
 
 // The freezer silences the SIDs while it owns the machine, by writing the SID
@@ -1325,10 +1365,18 @@ int U64Config :: setFilter(ConfigItem *it)
 // on this hardware it happens where it cannot be heard.
 //
 // The first eight bytes of either mixer are the SID channels: UltiSID 1 and 2,
-// socket 1 and 2, right and left. SetMixerAutoSid zeroes the same eight in the
+// socket 1 and 2, right and left. applyTuneMixer zeroes the same eight in the
 // main mixer while it remaps them.
+//
+// While they are closed, setMixer and setSpeakerMixer leave them alone, so a
+// mixer setting changed in the menu does not open them before the menu closes.
+static bool u64_sids_muted = false;
+
+#define MIXER_SID_CHANNELS 4 // UltiSID 1 and 2, socket 1 and 2: the first eight bytes
+
 void u64_mute_sids(void)
 {
+    u64_sids_muted = true;
     volatile uint8_t *mixer = (volatile uint8_t *)U64_AUDIO_MIXER;
 
     for (int i = 0; i < 8; i++) {
@@ -1343,9 +1391,11 @@ void u64_mute_sids(void)
 }
 
 // From the stored settings, not from what was there before the mute: the mixer
-// registers are write-only and read back as zero.
+// registers are write-only and read back as zero. A playing tune of the SID
+// player gets its own SID channels back (tuneMixer).
 void u64_unmute_sids(void)
 {
+    u64_sids_muted = false;
     if (u64_configurator) {
         u64_configurator->restoreMixer();
     }
@@ -1358,8 +1408,21 @@ int U64Config :: setMixer(ConfigItem *it)
     ConfigStore *cfg = it->store;
     uint8_t master = volume_ctrl[cfg->get_value(CFG_MIXER_MASTER_VOL)];
 
+    // the SID channels stay closed while the freezer holds the machine or the SID player
+    // starts or pauses a tune, and follow the tune of the SID player while it plays
+    bool tune = u64_configurator && (u64_configurator->mixercfg.cfg == cfg) && u64_configurator->tuneMixer.active;
+    bool closeSidChannels = tune_closes_sid_channels();
+    bool skipSidChannels = u64_sids_muted || closeSidChannels || tune;
+
     for(int i=0; i<10; i++) {
+        if (skipSidChannels && (i < MIXER_SID_CHANNELS)) {
+            mixer += 2;
+            continue;
+        }
         uint8_t vol = combine_mixer_gain(volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)], master);
+        if (tune_closes_drive_or_tape_channel(i)) {
+            vol = 0; // the drives and the tape, while the SID player starts or plays a tune
+        }
         uint8_t pan = cfg->get_value(CFG_MIXER0_PAN + i);
         uint16_t panL = pan_ctrl[pan];
         uint16_t panR = pan_ctrl[10 - pan];
@@ -1367,6 +1430,16 @@ int U64Config :: setMixer(ConfigItem *it)
         uint8_t vol_right = (panR * vol) >> 8;
         *(mixer++) = vol_right;
         *(mixer++) = vol_left;
+    }
+    if (!u64_sids_muted) {
+        if (closeSidChannels) {
+            mixer = (volatile uint8_t *)U64_AUDIO_MIXER;
+            for (int i = 0; i < 2 * MIXER_SID_CHANNELS; i++) {
+                mixer[i] = 0;
+            }
+        } else if (tune) {
+            u64_configurator->applyTuneMixer(); // with the volumes just set
+        }
     }
 #if U64 == 2
     if (u64_configurator && u64_configurator->mixercfg.cfg == cfg && u64_configurator->speakercfg.cfg) {
@@ -1406,7 +1479,17 @@ int U64Config :: setSpeakerMixer(ConfigItem *it)
         return 0;
     }
     for(int i=0; i<10; i++) {
+        if (u64_sids_muted && (i < MIXER_SID_CHANNELS)) {
+            mixer += 2; // closed by the freezer, see u64_mute_sids()
+            continue;
+        }
         uint8_t vol = volume_ctrl[cfg->get_value(CFG_MIXER0_VOL + i)];
+        if (tune_closes_sid_channels() && (i < MIXER_SID_CHANNELS)) {
+            vol = 0; // the SID player starts or pauses a tune
+        }
+        if (tune_closes_drive_or_tape_channel(i)) {
+            vol = 0; // the drives and the tape, while the SID player starts or plays a tune
+        }
         *(mixer++) = vol;
         *(mixer++) = vol;
     }
@@ -1924,6 +2007,9 @@ uint8_t U64Config :: GetSidType(int slot)
         case SID_TYPE_ARM2SID:
         case SID_TYPE_SWINSID:
         case SID_TYPE_FPGASID_DUKESTAH:
+        case SID_TYPE_PDSID:
+        case SID_TYPE_SIDKICK:
+        case SID_TYPE_SIDKICK_PICO:
             return 3; // either type, we can TELL the fpgaSID to configure itself in the right mode
         default:
             return 0;
@@ -1947,6 +2033,9 @@ uint8_t U64Config :: GetSidType(int slot)
         case SID_TYPE_ARM2SID:
         case SID_TYPE_SWINSID:
         case SID_TYPE_FPGASID_DUKESTAH:
+        case SID_TYPE_PDSID:
+        case SID_TYPE_SIDKICK:
+        case SID_TYPE_SIDKICK_PICO:
             return 3; // either type, we can TELL the fpgaSID to configure itself in the right mode
         default:
             return 0;
@@ -1981,59 +2070,6 @@ uint8_t U64Config :: GetSidType(int slot)
     return 0;
 }
 
-bool U64Config :: SetSidAddress(int slot, bool single, uint8_t actualType, uint8_t base)
-{
-    uint8_t other = 0x00;
-    if (actualType >= 3) {
-        other = stereo_bits[C64_STEREO_ADDRSEL_BAK];
-    }
-
-    // Kludge: If this is the only SID, just enable all address bits
-    if (single) {
-        other = 0x3F;
-    }
-
-    if (slot < 4) { // for the first four SIDs, we can set the base address
-        // if the base address already has this "other" bit set, we cannot map it.
-        if (base & other) {
-            return false;
-        }
-
-        switch(slot) {
-        case 0: // Socket 1 address
-            C64_SID1_BASE = C64_SID1_BASE_BAK = base;
-            C64_SID1_MASK = C64_SID1_MASK_BAK = 0xFE & ~other;
-            return true;
-        case 1: // Socket 2 address
-            C64_SID2_BASE = C64_SID2_BASE_BAK = base;
-            C64_SID2_MASK = C64_SID2_MASK_BAK = 0xFE & ~other;
-            return true;
-        case 2: // EmuSID 1 address
-            C64_EMUSID1_BASE = C64_EMUSID1_BASE_BAK = base;
-            C64_EMUSID1_MASK = C64_EMUSID1_MASK_BAK = 0xFE & ~other;
-            return true;
-        case 3: // EmuSID 2 address
-            C64_EMUSID2_BASE = C64_EMUSID2_BASE_BAK = base;
-            C64_EMUSID2_MASK = C64_EMUSID2_MASK_BAK = 0xFE & ~other;
-            return true;
-        }
-        return false;
-    }
-    // ok, so now we are ODD.. Let's see if we can use the existing mapping of the other channel
-
-    switch(slot) {
-    case 4:
-        return ((C64_SID1_BASE_BAK | other) == base);
-    case 5:
-        return ((C64_SID2_BASE_BAK | other) == base);
-    case 6:
-        return ((C64_EMUSID1_BASE_BAK | other) == base);
-    case 7:
-        return ((C64_EMUSID2_BASE_BAK | other) == base);
-    }
-    return false;
-}
-
 void U64Config :: SetSidType(int slot, uint8_t sidType)
 {
     printf("Set SID type of logical SID %d to %d.\n", slot, sidType);
@@ -2047,43 +2083,556 @@ void U64Config :: SetSidType(int slot, uint8_t sidType)
     }
 }
 
-bool U64Config :: MapSid(int index, int totalCount, uint16_t& mappedSids, uint8_t *mappedOnSlot, t_sid_definition *requested, bool any)
+void U64Config :: SetSecondSidType(int slot, uint8_t sidType)
 {
-    // definition of SID slots:
-    // 0 : Socket 1
-    // 1 : Socket 2
-    // 2/3: Internally emulated SIDs.
-    // 4...7: "B" (other channel of a socket, addressed with address select pin)
+    printf("Set SID type of the second SID in socket %d to %d.\n", slot + 1, sidType);
+    if ((slot < 2) && sidDevice[slot]) {
+        sidDevice[slot]->SetSecondSidType(sidType);
+    }
+}
 
-    bool found = false;
+// a SID chip in the socket that is configured to play a second SID, which the
+// U64 selects with the extra address pin (Ext DualSID Range Split)
+bool U64Config :: HasSecondSid(int slot)
+{
+    if ((slot > 1) || !GetSidType(slot)) {
+        return false;
+    }
+    int type = sockets.cfg->get_value((slot == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
+    switch (type) {
+    case SID_TYPE_ARM2SID:
+        return true; // the second SID is configured in the ARM2SID itself
+    case SID_TYPE_FPGASID:
+    case SID_TYPE_SIDKICK:
+    case SID_TYPE_SIDKICK_PICO:
+        return sidDevice[slot] && sidDevice[slot]->HasSecondSid();
+    default:
+        return false; // a single SID, or with the Dukestah adapter each socket has one SID of the FPGASID
+    }
+}
 
-    static const char *sidTypes[] = { "None", "6581", "8580", "Either" };
+// A socket whose configured address covers the registers of the FM OPL chip, $DF40 (address)
+// and $DF50 (data) as on the SFX Sound Expander, plays the FM sound, e.g. a SIDKick Pico on an
+// adapter board that brings its FM sound to the socket. Its chip is not detected as a SID, so
+// it is found by its address. The socket doesn't have to be enabled: the chip can get the FM
+// addresses through its own cable ($DF00 I/O). An FM-YAM cartridge has its own audio output
+// and doesn't pass through the mixer.
+bool U64Config :: IsFmSocket(int slot)
+{
+    static const uint8_t FM_OPL_ADDRESS = 0xF4; // $DF40, in the $Dxx0 notation of the SID base
+    static const uint8_t FM_OPL_DATA    = 0xF5; // $DF50
 
-    for (int i=0; i < 8; i++) {
-        if (mappedSids & (1 << i)) {
+    if (slot > 1) {
+        return false;
+    }
+    uint8_t base[4];
+    uint8_t mask[4];
+    uint8_t split[4];
+    get_sid_addresses(sidaddressing.cfg, base, mask, split);
+    fix_splits(base, mask, split);
+    uint8_t b = base[slot] & mask[slot];
+    return ((FM_OPL_ADDRESS & mask[slot]) == b) && ((FM_OPL_DATA & mask[slot]) == b); // never for unmapped (01)
+}
+
+// sets the filter curve and combined waveforms of an UltiSID to the SID model, directly in the
+// hardware. The UltiSID settings are restored at the next reset.
+void U64Config :: SetUltiSidType(int unit, uint8_t sidType)
+{
+    if ((sidType != 1) && (sidType != 2)) {
+        return; // either SID model: keep the settings
+    }
+    ConfigStore *uc = ultisids.cfg;
+    int curve = uc->get_value(unit ? CFG_EMUSID2_FILTER : CFG_EMUSID1_FILTER);
+    bool curveIs6581 = (curve == 2) || (curve == 3); // "6581", "6581 Alt"
+    bool curveIs8580 = (curve == 0) || (curve == 1); // "8580 Lo", "8580 Hi"
+    if ((sidType == 1) && !curveIs6581) {
+        curve = 2;
+    } else if ((sidType == 2) && !curveIs8580) {
+        curve = 0;
+    }
+    printf("Set UltiSID %d to %s, filter curve %s.\n", unit + 1, (sidType == 1) ? "6581" : "8580", filter_sel[curve]);
+    loadUltiSidFilter(unit, curve);
+    if (unit) {
+        C64_EMUSID2_WAVES = sidType - 1; // 0 = 6581, 1 = 8580
+    } else {
+        C64_EMUSID1_WAVES = sidType - 1;
+    }
+}
+
+/*
+ * SID Player auto configuration
+ *
+ * Physical SID units: 0 = socket 1, 1 = socket 2, 2 = UltiSID 1, 3 = UltiSID 2.
+ * Both UltiSIDs share one range split mode (split_bits), which splits each of
+ * them into up to 4 SIDs: base, base + each split bit and base + both split
+ * bits. That gives at most 8 UltiSIDs. All SIDs of one UltiSID have the same
+ * SID model. A SID chip in a socket that is configured for a second SID (a
+ * dual-SID chip) decodes it at the extra address pin bit (Ext DualSID Range
+ * Split), so the base address of the pair has that bit 0. It can also play
+ * one SID at any address, with the full address decoded.
+ */
+// requested SID i is bit 15 - i in a SID mask, so a higher mask value means lower SID numbers
+#define SID_BIT(i) (1 << (MAX_REQUESTED_SIDS - 1 - (i)))
+
+typedef struct {
+    uint16_t sids;   // SID mask of the requested SIDs that the unit plays
+    uint8_t base;
+    uint8_t mask;
+    uint8_t count;   // number of SIDs
+    uint8_t matched; // number of SIDs with a matching SID type
+} t_sid_unit_option;
+
+#define MAX_SOCKET_OPTIONS (2 * MAX_REQUESTED_SIDS + 1)
+
+static int countBits(uint32_t v)
+{
+    int n = 0;
+    for (; v; v &= v - 1) {
+        n++;
+    }
+    return n;
+}
+
+static void addSocketOption(int count, const t_sid_definition *req, uint8_t socketType,
+                            uint16_t sids, uint8_t base, uint8_t mask, t_sid_unit_option *options, int &n)
+{
+    for (int k = 1; k < n; k++) {
+        if ((options[k].sids == sids) && (options[k].mask == mask)) {
+            return;
+        }
+    }
+    int matched = 0;
+    for (int j = 0; j < count; j++) {
+        if ((sids & SID_BIT(j)) && (socketType & req[j].sidType)) {
+            matched++;
+        }
+    }
+    options[n].sids = sids;
+    options[n].base = base;
+    options[n].mask = mask;
+    options[n].count = countBits(sids);
+    options[n].matched = matched;
+    n++;
+}
+
+// The options for one socket: unused, or requested SIDs that the UltiSIDs don't
+// play. A dual-SID chip plays both SIDs of an address pair, or one SID, which
+// is its second SID when the address has the extra address pin bit set.
+static int getSocketOptions(int count, const t_sid_definition *req, uint8_t socketType, uint8_t pairBit,
+                            uint16_t taken, t_sid_unit_option *options)
+{
+    int n = 0;
+    memset(&options[n], 0, sizeof(t_sid_unit_option));
+    options[n].base = UNMAPPED_BASE;
+    options[n].mask = UNMAPPED_MASK;
+    n++;
+
+    if (!socketType) {
+        return n; // no SID available in the socket
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (taken & SID_BIT(i)) {
             continue;
         }
-        uint8_t actualType = GetSidType(i);
-        if ((actualType & requested->sidType) || (any && actualType)) { //  bit mask != 0
-            if (SetSidAddress(i, (totalCount == 1), actualType, requested->baseAddress)) {
-                mappedSids |= (1 << i);
-                mappedOnSlot[index] = i;
-                printf("Trying to map SID %d (type %s) on logical SID %d (type %s), at address $D%02x0\n", index,
-                        sidTypes[requested->sidType & 3], i, sidTypes[actualType], requested->baseAddress);
-                found = true;
-                if (actualType == 3) {
-                    SetSidType(i, requested->sidType);
+        uint8_t address = req[i].baseAddress;
+        uint8_t base = address & ~pairBit;
+        uint16_t pair = 0;
+        for (int j = 0; j < count; j++) {
+            if ((req[j].baseAddress & ~pairBit) == base) {
+                pair |= SID_BIT(j);
+            }
+        }
+        if (pairBit && !(pair & taken) && (countBits(pair) == 2)) {
+            // both SIDs of the dual-SID chip, the base address has the extra address pin bit 0
+            addSocketOption(count, req, socketType, pair, base, 0xFE & ~pairBit, options, n);
+        }
+        addSocketOption(count, req, socketType, SID_BIT(i), address, 0xFE, options, n); // one SID
+    }
+    return n;
+}
+
+#define SID_SCORES 8
+#define SID_SCORE_PANNING 5 // only determined when needed, it takes the most time
+
+// The panning of a unit that plays the given SIDs (SID file format V5): the panning
+// they share, center when they differ. SID_PAN_NONE when none of them has a panning.
+static uint8_t getUnitPanning(int count, const t_sid_definition *req, uint16_t sids)
+{
+    uint8_t panning = SID_PAN_NONE;
+    for (int i = 0; i < count; i++) {
+        if (!(sids & SID_BIT(i)) || (req[i].panning == SID_PAN_NONE)) {
+            continue;
+        }
+        if (panning == SID_PAN_NONE) {
+            panning = req[i].panning;
+        } else if (panning != req[i].panning) {
+            return SID_PAN_CENTER;
+        }
+    }
+    return panning;
+}
+
+// How well the units follow the panning of the SIDs they play: the SIDs at the
+// center count above all SIDs at the left or right, since playing a SID at the
+// center matters more than playing it at the left or right.
+static int getPanningScore(int count, const t_sid_definition *req, const uint16_t *unitSids)
+{
+    int centered = 0, sides = 0;
+    for (int u = 0; u < SID_UNITS; u++) {
+        uint8_t panning = getUnitPanning(count, req, unitSids[u]);
+        for (int i = 0; i < count; i++) {
+            if ((unitSids[u] & SID_BIT(i)) && (req[i].panning != SID_PAN_NONE) && (req[i].panning == panning)) {
+                if (panning == SID_PAN_CENTER) {
+                    centered++;
+                } else {
+                    sides++;
                 }
-                break;
             }
         }
     }
-    return found;
+    return centered * 16 + sides;
 }
 
-void U64Config :: SetMixerAutoSid(uint8_t *slots, int count)
+// the physical unit per requested SID for the given SID masks of the units
+static void getSidUnits(int count, const uint16_t *unitSids, int8_t *unit)
+{
+    for (int i = 0; i < count; i++) {
+        unit[i] = -1;
+        for (int u = 0; u < SID_UNITS; u++) {
+            if (unitSids[u] & SID_BIT(i)) {
+                unit[i] = u;
+            }
+        }
+    }
+}
+
+// The SID model for an UltiSID that plays the given SIDs: the model most of them
+// need, on a tie the model of the first SID that needs one. 3 when none needs a
+// specific model. Returns the number of SIDs it matches.
+static int getUltiSidType(int count, const t_sid_definition *req, uint16_t sids, uint8_t *type)
+{
+    int n6581 = 0, n8580 = 0, total = 0;
+    uint8_t first = 0;
+    for (int i = 0; i < count; i++) {
+        if (!(sids & SID_BIT(i))) {
+            continue;
+        }
+        uint8_t t = req[i].sidType & 3;
+        total++;
+        n6581 += (t & 1) ? 1 : 0;
+        n8580 += (t & 2) ? 1 : 0;
+        if (!first && (t == 1 || t == 2)) {
+            first = t;
+        }
+    }
+    if (!first) {
+        *type = 3;
+        return total;
+    }
+    *type = (n6581 > n8580) ? 1 : (n8580 > n6581) ? 2 : first;
+    return (*type == 1) ? n6581 : n8580;
+}
+
+/*
+ * Finds the best mapping of the requested SIDs onto the physical SID units.
+ * The requested SID types must be 1 (6581), 2 (8580) or 3 (either).
+ *
+ * In order of importance, the best mapping:
+ * - maps the most requested SIDs, preferring the lower SID numbers
+ * - maps the most SIDs on a unit with a matching SID type
+ * - plays the most SIDs on real SID chips, the UltiSIDs only play the SIDs
+ *   that the sockets can't play
+ * - plays both SIDs on the most dual-SID chips
+ * - follows the panning of the most SIDs (SID file format V5), the SIDs at the
+ *   center first
+ * - uses the most physical units, so each gets its own mixer channel and panning
+ * - uses the fewest UltiSID split bits
+ * - uses the lower physical units for the lower SIDs
+ *
+ * returns the number of mapped SIDs
+ */
+static int planSidMapping(int count, const t_sid_definition *req, const t_sid_resources *res, t_sid_plan *plan)
+{
+    int32_t best[SID_SCORES];
+    uint16_t bestUnitSids[SID_UNITS];
+    bool found = false;
+
+    if (count > MAX_REQUESTED_SIDS) {
+        count = MAX_REQUESTED_SIDS;
+    }
+
+    memset(plan, 0, sizeof(t_sid_plan));
+    for (int u = 0; u < SID_UNITS; u++) {
+        plan->base[u] = UNMAPPED_BASE;
+        plan->mask[u] = UNMAPPED_MASK;
+        plan->sidType[u] = 3;
+    }
+    for (int i = 0; i < MAX_REQUESTED_SIDS; i++) {
+        plan->unit[i] = -1;
+    }
+
+    int socketCapacity = 0; // the most requested SIDs the sockets can play
+    for (int s = 0; s < 2; s++) {
+        if (res->socketType[s]) {
+            socketCapacity += res->socketPairBit[s] ? 2 : 1;
+        }
+    }
+
+    int modes = res->ultiSids ? 8 : 1;
+    for (int mode = 0; mode < modes; mode++) {
+        uint8_t bits = split_bits[mode];
+
+        // group the requested SIDs by the UltiSID base address they need in this split mode
+        uint8_t groupBase[MAX_REQUESTED_SIDS];
+        uint16_t groupSids[MAX_REQUESTED_SIDS];
+        uint8_t groupType[MAX_REQUESTED_SIDS];
+        int groupMatched[MAX_REQUESTED_SIDS];
+        int groups = 0;
+        for (int i = 0; i < count; i++) {
+            uint8_t base = req[i].baseAddress & ~bits;
+            int g;
+            for (g = 0; g < groups; g++) {
+                if (groupBase[g] == base) {
+                    break;
+                }
+            }
+            if (g == groups) {
+                groupBase[groups] = base;
+                groupSids[groups] = 0;
+                groups++;
+            }
+            groupSids[g] |= SID_BIT(i);
+        }
+        for (int g = 0; g < groups; g++) {
+            groupMatched[g] = getUltiSidType(count, req, groupSids[g], &groupType[g]);
+        }
+
+        // UltiSID 1 plays group g1 and UltiSID 2 plays group g2 (-1 = unused)
+        for (int g1 = -1; g1 < groups; g1++) {
+            if ((g1 >= 0) && !res->ultiSids) {
+                break;
+            }
+            if ((g1 < 0) && (mode > 0)) {
+                continue; // without UltiSIDs the split mode doesn't matter
+            }
+            for (int g2 = -1; g2 < groups; g2++) {
+                if ((g2 >= 0) && ((g1 < 0) || (g2 <= g1))) {
+                    continue; // UltiSID 2 is only used together with UltiSID 1, with a later group
+                }
+                uint16_t ultiSids1 = (g1 >= 0) ? groupSids[g1] : 0;
+                uint16_t ultiSids2 = (g2 >= 0) ? groupSids[g2] : 0;
+                uint16_t taken = ultiSids1 | ultiSids2;
+                int takenCount = countBits(taken);
+                int ultiMatched = ((g1 >= 0) ? groupMatched[g1] : 0) + ((g2 >= 0) ? groupMatched[g2] : 0);
+
+                // skip when even full sockets can't map as many SIDs as the best mapping so far
+                if (found && (takenCount + socketCapacity < best[0])) {
+                    continue;
+                }
+
+                t_sid_unit_option options1[MAX_SOCKET_OPTIONS];
+                t_sid_unit_option options2[MAX_SOCKET_OPTIONS];
+                int n1 = getSocketOptions(count, req, res->socketType[0], res->socketPairBit[0], taken, options1);
+                int n2 = getSocketOptions(count, req, res->socketType[1], res->socketPairBit[1], taken, options2);
+
+                for (int s1 = 0; s1 < n1; s1++) {
+                    for (int s2 = 0; s2 < n2; s2++) {
+                        const t_sid_unit_option *o1 = &options1[s1];
+                        const t_sid_unit_option *o2 = &options2[s2];
+                        if (o1->sids & o2->sids) {
+                            continue;
+                        }
+
+                        uint16_t unitSids[SID_UNITS] = {o1->sids, o2->sids, ultiSids1, ultiSids2};
+                        int32_t score[SID_SCORES];
+                        score[0] = takenCount + o1->count + o2->count;               // mapped SIDs
+                        score[1] = taken | o1->sids | o2->sids;                       // the lower SID numbers
+                        score[2] = ultiMatched + o1->matched + o2->matched;           // matching SID type
+                        score[3] = o1->count + o2->count;                             // on real SID chips
+                        score[4] = (o1->count == 2) + (o2->count == 2);               // both SIDs of dual-SID chips
+                        score[5] = 0;                                                 // panning, see below
+                        score[6] = (ultiSids1 != 0) + (ultiSids2 != 0) + (o1->sids != 0) + (o2->sids != 0); // units
+                        score[7] = taken ? -countBits(bits) : 0;                      // fewest split bits
+
+                        int cmp = 0;
+                        bool panned = false;
+                        if (!found) {
+                            cmp = 1;
+                        } else {
+                            for (int k = 0; (k < SID_SCORES) && !cmp; k++) {
+                                if (k == SID_SCORE_PANNING) {
+                                    score[k] = getPanningScore(count, req, unitSids);
+                                    panned = true;
+                                }
+                                cmp = (score[k] > best[k]) ? 1 : (score[k] < best[k]) ? -1 : 0;
+                            }
+                        }
+                        if (!cmp) {
+                            // equal scores: prefer the lower physical units for the lower SIDs
+                            int8_t unitA[MAX_REQUESTED_SIDS], unitB[MAX_REQUESTED_SIDS];
+                            getSidUnits(count, unitSids, unitA);
+                            getSidUnits(count, bestUnitSids, unitB);
+                            for (int i = 0; (i < count) && !cmp; i++) {
+                                int ua = (unitA[i] < 0) ? 99 : unitA[i];
+                                int ub = (unitB[i] < 0) ? 99 : unitB[i];
+                                cmp = (ua < ub) ? 1 : (ua > ub) ? -1 : 0;
+                            }
+                        }
+                        if (cmp <= 0) {
+                            continue;
+                        }
+                        if (!panned) {
+                            score[SID_SCORE_PANNING] = getPanningScore(count, req, unitSids);
+                        }
+
+                        found = true;
+                        memcpy(best, score, sizeof(best));
+                        memcpy(bestUnitSids, unitSids, sizeof(bestUnitSids));
+                        plan->splitMode = taken ? mode : 0;
+                        plan->mapped = score[0];
+                        plan->base[0] = o1->base;
+                        plan->mask[0] = o1->mask;
+                        plan->base[1] = o2->base;
+                        plan->mask[1] = o2->mask;
+                        plan->base[2] = (g1 >= 0) ? groupBase[g1] : UNMAPPED_BASE;
+                        plan->mask[2] = (g1 >= 0) ? (0xFE & ~bits) : UNMAPPED_MASK;
+                        plan->base[3] = (g2 >= 0) ? groupBase[g2] : UNMAPPED_BASE;
+                        plan->mask[3] = (g2 >= 0) ? (0xFE & ~bits) : UNMAPPED_MASK;
+                        plan->sidType[2] = (g1 >= 0) ? groupType[g1] : 3;
+                        plan->sidType[3] = (g2 >= 0) ? groupType[g2] : 3;
+                    }
+                }
+            }
+        }
+    }
+
+    if (found) {
+        for (int u = 0; u < SID_UNITS; u++) {
+            plan->used[u] = (bestUnitSids[u] != 0);
+        }
+        getSidUnits(count, bestUnitSids, plan->unit);
+    }
+
+    // a single SID is mirrored over the whole $D400-$D7FF range
+    if ((count == 1) && (plan->unit[0] >= 0)) {
+        int u = plan->unit[0];
+        plan->base[u] = req[0].baseAddress & ~0x3F;
+        plan->mask[u] = 0xFE & ~0x3F;
+    }
+    return plan->mapped;
+}
+
+/*
+ * The case LEDs show the envelopes of an UltiSID. When the tune only plays on the
+ * SID sockets, the UltiSIDs are mapped on the same addresses as the sockets, while
+ * they stay muted in the mixer. UltiSID 1 follows the socket that plays SID 1 and
+ * UltiSID 2 the other socket, so "UltiSID1-A" shows SID 1. When a socket plays both
+ * SIDs of a dual-SID chip, the range split puts its first SID on A and its second on
+ * B. Without a split mode for the extra address pin bit, the UltiSID only follows
+ * the first SID.
+ */
+static void planLedMirror(int count, const t_sid_definition *req, const t_sid_resources *res, t_sid_plan *plan)
+{
+    if (plan->used[2] || plan->used[3] || !(plan->used[0] || plan->used[1])) {
+        return; // the UltiSIDs play SIDs, or nothing plays on the sockets
+    }
+
+    int first = -1; // the socket that plays the first mapped SID
+    for (int i = 0; (i < count) && (first < 0); i++) {
+        first = plan->unit[i];
+    }
+    if (first < 0) {
+        return;
+    }
+    int order[2] = { first, 1 - first };
+
+    uint8_t bits = 0;
+    int splitMode = 0;
+    for (int s = 0; s < 2; s++) {
+        uint8_t pairBit = res->socketPairBit[s];
+        if (!plan->used[s] || !pairBit || (plan->mask[s] & pairBit)) {
+            continue; // the socket plays one SID
+        }
+        for (int m = 1; m < 5; m++) { // the split modes with one address bit
+            if (split_bits[m] == pairBit) {
+                bits = pairBit;
+                splitMode = m;
+            }
+        }
+    }
+
+    for (int k = 0; k < 2; k++) {
+        int s = order[k];
+        int u = 2 + k;
+        if (!plan->used[s]) {
+            continue;
+        }
+        uint8_t base = plan->base[s];
+        uint8_t mask = plan->mask[s];
+        uint8_t pairBit = res->socketPairBit[s];
+        if (pairBit && !(mask & pairBit) && (pairBit != bits)) {
+            mask |= pairBit; // no split mode for this address bit: follow the first SID only
+        }
+        plan->base[u] = base & ~bits;
+        plan->mask[u] = mask & ~bits;
+        plan->ledMirror[u] = true;
+    }
+    plan->splitMode = splitMode;
+}
+
+// the extra address pin bit that selects the second SID of a dual-SID chip in the socket, 0 = none
+uint8_t U64Config :: getSocketPairBit(int slot)
+{
+    return HasSecondSid(slot) ? stereo_bits[C64_STEREO_ADDRSEL_BAK] : 0;
+}
+
+// the SID units and settings that the SID player auto configuration may use
+int U64Config :: planSids(int count, t_sid_definition *requested, t_sid_plan *plan, bool forceUltiSids)
+{
+    t_sid_resources res;
+    for (int s = 0; s < 2; s++) {
+        res.socketType[s] = GetSidType(s);
+        res.socketPairBit[s] = getSocketPairBit(s);
+    }
+    res.ultiSids = forceUltiSids || (GetSidType(2) != 0); // "Allow Autoconfig uses UltiSid"
+    int mapped = planSidMapping(count, requested, &res, plan);
+    planLedMirror(count, requested, &res, plan);
+    return mapped;
+}
+
+// Sets the SID channels of the mixer for the tune, and keeps them (tuneMixer) for when the
+// mixer is reprogrammed from the settings while the tune plays.
+// fmSockets: bit s set when socket s plays the FM OPL sound of the tune; its channel is
+// opened at the center, also when it plays no SID of the tune
+void U64Config :: SetMixerAutoSid(const int8_t *unitOfSid, int count, const t_sid_definition *requested, uint8_t fmSockets)
+{
+    if (count > MAX_REQUESTED_SIDS) {
+        count = MAX_REQUESTED_SIDS;
+    }
+    tuneMixer.count = count;
+    for (int i = 0; i < count; i++) {
+        tuneMixer.unit[i] = unitOfSid[i];
+        tuneMixer.requested[i] = requested[i];
+    }
+    tuneMixer.fmSockets = fmSockets;
+    tuneMixer.active = true;
+
+    if (!u64_sids_muted && !tune_closes_sid_channels()) {
+        applyTuneMixer(); // otherwise when the freezer opens the SID channels again
+    }
+}
+
+// Programs the SID channels of the mixer for the tune (tuneMixer), with the volumes of the
+// settings: only the units that play the tune are opened.
+void U64Config :: applyTuneMixer(void)
 {
     static const uint8_t channelMap[4] = { 4, 6, 0, 2 };
+
+    int count = tuneMixer.count;
+    const int8_t *unitOfSid = tuneMixer.unit;
+    const t_sid_definition *requested = tuneMixer.requested;
+    uint8_t fmSockets = tuneMixer.fmSockets;
 
     uint8_t selectedSettings[4];
     uint8_t selectedVolumes[4];
@@ -2104,26 +2653,122 @@ void U64Config :: SetMixerAutoSid(uint8_t *slots, int count)
         mixer[i] = 0;
     }
 
-    if (count > 4) {
-        printf("I don't know how to map %d inputs on the mixer.\n", count);
-        count = 4;
+    // Each physical SID unit has one mixer channel, also when it plays more than one SID.
+    // The units are panned in the order of the first SID they play.
+    int order[SID_UNITS];
+    uint16_t unitSids[SID_UNITS] = { 0, 0, 0, 0 };
+    int units = 0;
+    for (int i = 0; i < count; i++) {
+        int unit = unitOfSid[i];
+        if (unit < 0) {
+            continue;
+        }
+        unitSids[unit] |= SID_BIT(i);
+        bool listed = false;
+        for (int k = 0; k < units; k++) {
+            if (order[k] == unit) {
+                listed = true;
+            }
+        }
+        if (!listed) {
+            order[units++] = unit;
+        }
     }
 
     static const int channelPanning[20] = { 0, 0, 0, 0, 5, 0, 0, 0, 3, 7, 0, 0, 5, 2, 8, 0, 3, 7, 1, 9 };
     //                                      -  -  -  -|CNT -  -  - |L2 R2 -  - |CN L3 R3 - |L2 R2 L4 R4
 
-    for (int i=0;i<count;i++) {
-        uint8_t slot = slots[i];
-        uint8_t mixerSlot = slot & 3;
+    // A v5 tune specifies the panning of each SID. A unit is panned to the left, center or
+    // right (PAN_V5_xxx) as its SIDs are, and to the center when its SIDs differ.
+    static const int unitPanning[4] = { PAN_V5_CENTER, PAN_V5_LEFT, PAN_V5_CENTER, PAN_V5_RIGHT }; // SID_PAN_xxx
+    bool v5Panning = (count > 0) && (requested[0].panning != SID_PAN_NONE);
+
+    for (int k = 0; k < units; k++) {
+        uint8_t mixerSlot = order[k];
         uint8_t volume = selectedVolumes[mixerSlot];
         if (!volume && master && !selectedSettings[mixerSlot]) {
             volume = 0x80;
         }
-        int pan = channelPanning[4*count + i];
-        printf("Sid %d was mapped to slot %d, which uses mixer channel %d with volume setting %02x. Setting pan to %s.\n", i, slot, mixerSlot, volume, pannings[pan]);
+        int pan = channelPanning[4*units + k];
+        if (v5Panning) {
+            pan = unitPanning[getUnitPanning(count, requested, unitSids[mixerSlot]) & 3];
+        }
+        printf("SID unit %d uses mixer channel %d with volume setting %02x. Setting pan to %s.\n", mixerSlot, mixerSlot, volume, pannings[pan]);
         mixer[0 + channelMap[mixerSlot]] = (pan_ctrl[10-pan] * volume) >> 8;
         mixer[1 + channelMap[mixerSlot]] = (pan_ctrl[pan] * volume) >> 8;
     }
+
+    // a socket that only plays the FM OPL sound: the SID units keep their panning
+    for (int s = 0; s < 2; s++) {
+        if (!(fmSockets & (1 << s)) || unitSids[s]) {
+            continue; // not playing FM, or already opened as a SID unit
+        }
+        uint8_t volume = selectedVolumes[s];
+        if (!volume && master && !selectedSettings[s]) {
+            volume = 0x80;
+        }
+        int pan = PAN_V5_CENTER;
+        printf("Socket %d plays the FM OPL sound on mixer channel %d with volume setting %02x. Setting pan to %s.\n", s + 1, s, volume, pannings[pan]);
+        mixer[0 + channelMap[s]] = (pan_ctrl[10-pan] * volume) >> 8;
+        mixer[1 + channelMap[s]] = (pan_ctrl[pan] * volume) >> 8;
+    }
+}
+
+// CTRL_CMD_PAUSE_TUNE: the SID player pauses or resumes the tune. Closing the SID channels
+// of the mixer leaves the SIDs as they are, unlike clearing their volume, and also mutes an
+// FM OPL chip on a socket.
+void U64Config :: PauseTune(bool pause)
+{
+    u64_tune_paused = pause;
+    if (!u64_sids_muted) {
+        restoreMixer(); // otherwise when the freezer opens the SID channels again
+    }
+}
+
+// A reset ends the tune of the SID player, before the mixer is programmed from the settings
+// again. A tune that is starting goes on: that reset starts the player.
+void U64Config :: tuneReset(void)
+{
+    tuneMixer.active = false;
+    u64_tune_paused = false;
+    if (u64_tune_state == SID_TUNE_PLAYING) {
+        u64_tune_state = SID_TUNE_STOPPED;
+    }
+}
+
+// SidTuneState in sid_config.h: the drive and tape channels of both mixers are closed while the
+// SID player starts and plays a tune, the SID channels while it starts one
+// (tune_closes_drive_or_tape_channel and tune_closes_sid_channels)
+void U64Config :: SidTuneState(int state)
+{
+    if (state != u64_tune_state) {
+        u64_tune_state = state;
+        restoreMixer();
+    }
+}
+
+// for the SID player, see SidPauseMode in sid_config.h. The SID TAP output carries the sound
+// of the socket chips without the mixer: with "Pause Mutes Via" on Sound Chips, the
+// player mutes the chips itself when a socket plays a SID of the tune, or when the tune uses
+// the FM OPL chip, which may be on a socket or e.g. an FM-YAM cartridge with its own output.
+// Without the auto configuration, any enabled socket may play the tune.
+uint8_t U64Config :: SidPauseMode(bool fmOpl)
+{
+    if (cfg->get_value(CFG_PAUSE_MUTE)) {
+        bool chips = fmOpl;
+        if (tuneMixer.active) {
+            for (int i = 0; i < tuneMixer.count; i++) {
+                if ((tuneMixer.unit[i] == 0) || (tuneMixer.unit[i] == 1)) {
+                    chips = true;
+                }
+            }
+        } else if (C64_SID1_EN_BAK || C64_SID2_EN_BAK) {
+            chips = true;
+        }
+        return chips ? 0 : SID_PAUSE_MIXER;
+    }
+    bool fmInMixer = fmOpl && (IsFmSocket(0) || IsFmSocket(1));
+    return SID_PAUSE_MIXER | (fmInMixer ? SID_PAUSE_FM : 0);
 }
 
 void U64Config :: unmapAllSids(void)
@@ -2138,74 +2783,256 @@ void U64Config :: unmapAllSids(void)
     C64_EMUSID2_MASK = C64_EMUSID2_MASK_BAK = UNMAPPED_MASK;
 }
 
-bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested)
+bool U64Config :: SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl)
 {
-    // the first reset of the machine should not re-initialize the settings from the config
-    skipReset = true;
+    // The player cartridge is already running, its reset has passed. The next reset ends the
+    // tune and restores the settings (run_reset_task).
+    tuneMixer.active = false; // set again by SetMixerAutoSid when the SIDs are configured
+    memset(autoSocketModel, 0, sizeof(autoSocketModel));
+    memset(autoUltiSidModel, 0, sizeof(autoUltiSidModel));
+    memset(autoLedMirror, 0, sizeof(autoLedMirror));
 
     if (!(cfg->get_value(CFG_PLAYER_AUTOCONFIG))) {
         printf("SID Player Autoconfig Disabled, not configuring.\n");
         return true;
     }
 
-    uint16_t mappedSids;
-    uint8_t mappedOnSlot[8];
+    static const char *unitNames[SID_UNITS] = { "Socket 1", "Socket 2", "UltiSID 1", "UltiSID 2" };
+    static const char *sidTypes[] = { "None", "6581", "8580", "Either" };
 
-    if (count > 8) {
-        count = 8;
+    t_sid_plan plan;
+    int mapped = planSids(count, requested, &plan, forceUltiSids);
+    if (forceUltiSids) {
+        printf("The UltiSIDs are used for this tune, chosen by the user.\n");
     }
 
     unmapAllSids();
-    memset(mappedOnSlot, 0, 8);
-    mappedSids = 0;
-    bool failed = false;
-
-    for (int i=0; i < count; i++) {
-        if (!MapSid(i, count, mappedSids, mappedOnSlot, &requested[i], false)) {
-            failed = true;
-        }
-    }
-    if (failed) {
-        unmapAllSids();
-        mappedSids = 0;
-        memset(mappedOnSlot, 0, 8);
-        failed = false;
-        for (int i=count-1; i >= 0; i--) {
-            if (!MapSid(i, count, mappedSids, mappedOnSlot, &requested[i], false)) {
-                failed = true;
-            }
-        }
-    }
-    if (failed) {
-        unmapAllSids();
-        mappedSids = 0;
-        memset(mappedOnSlot, 0, 8);
-        failed = false;
-        for (int i=0; i < count; i++) {
-            if (!MapSid(i, count, mappedSids, mappedOnSlot, &requested[i], true)) {
-                failed = true;
-            }
-        }
-    }
-    if (failed) {
+    if (!mapped) {
         printf("No valid mapping found.\n");
         return false;
     }
 
-    printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s)  Emu1: %02X/%02X  Emu2: %02X/%02X\n",
+    for (int i = 0; i < count; i++) {
+        if (plan.unit[i] < 0) {
+            printf("SID %d at $D%02x0 (type %s) cannot be mapped.\n", i + 1, requested[i].baseAddress, sidTypes[requested[i].sidType & 3]);
+        } else {
+            printf("SID %d at $D%02x0 (type %s) is mapped on %s.\n", i + 1, requested[i].baseAddress, sidTypes[requested[i].sidType & 3], unitNames[plan.unit[i]]);
+        }
+    }
+
+    for (int u = 0; u < SID_UNITS; u++) {
+        if (!plan.used[u] && !plan.ledMirror[u]) {
+            continue;
+        }
+        if (plan.ledMirror[u]) {
+            printf("%s follows a SID socket at %02X/%02X for the case LEDs, muted in the mixer.\n",
+                    unitNames[u], plan.base[u], plan.mask[u]);
+        }
+        switch(u) {
+        case 0:
+            C64_SID1_BASE = C64_SID1_BASE_BAK = plan.base[u];
+            C64_SID1_MASK = C64_SID1_MASK_BAK = plan.mask[u];
+            break;
+        case 1:
+            C64_SID2_BASE = C64_SID2_BASE_BAK = plan.base[u];
+            C64_SID2_MASK = C64_SID2_MASK_BAK = plan.mask[u];
+            break;
+        case 2:
+            C64_EMUSID1_BASE = C64_EMUSID1_BASE_BAK = plan.base[u];
+            C64_EMUSID1_MASK = C64_EMUSID1_MASK_BAK = plan.mask[u];
+            break;
+        case 3:
+            C64_EMUSID2_BASE = C64_EMUSID2_BASE_BAK = plan.base[u];
+            C64_EMUSID2_MASK = C64_EMUSID2_MASK_BAK = plan.mask[u];
+            break;
+        }
+    }
+
+    // a smart SID chip is told which SID type to be, for each SID it plays
+    for (int s = 0; s < 2; s++) {
+        if (!plan.used[s] || (GetSidType(s) != 3)) {
+            continue;
+        }
+        uint8_t pairBit = getSocketPairBit(s);
+        uint8_t socketType = sockets.cfg->get_value((s == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
+        for (int i = 0; i < count; i++) {
+            if (plan.unit[i] != s) {
+                continue;
+            }
+            uint8_t model = (requested[i].sidType == 1) ? 1 : 2; // either model sets the chip to 8580
+            if (requested[i].baseAddress & pairBit) {
+                SetSecondSidType(s, requested[i].sidType);
+                if (socketType != SID_TYPE_ARM2SID) { // the model of its second SID can't be set
+                    autoSocketModel[s][1] = model;
+                }
+            } else {
+                SetSidType(s, requested[i].sidType);
+                autoSocketModel[s][0] = model;
+            }
+        }
+    }
+
+    // each UltiSID is set to the SID model of the SIDs it plays
+    for (int u = 2; u < SID_UNITS; u++) {
+        if (plan.used[u]) {
+            SetUltiSidType(u - 2, plan.sidType[u]);
+            if ((plan.sidType[u] == 1) || (plan.sidType[u] == 2)) {
+                autoUltiSidModel[u - 2] = plan.sidType[u];
+            }
+        }
+        autoLedMirror[u - 2] = plan.ledMirror[u];
+    }
+
+    // both UltiSIDs share the range split, which splits each of them into up to 4 SIDs
+    C64_EMUSID_SPLIT = C64_EMUSID_SPLIT_BAK = plan.splitMode;
+
+    printf("Resulting address map: Slot1: %02X/%02X (%s) Slot2: %02X/%02X (%s)  Emu1: %02X/%02X  Emu2: %02X/%02X  Emu Split: %s\n",
             C64_SID1_BASE_BAK, C64_SID1_MASK_BAK, en_dis[C64_SID1_EN_BAK],
             C64_SID2_BASE_BAK, C64_SID2_MASK_BAK, en_dis[C64_SID2_EN_BAK],
             C64_EMUSID1_BASE_BAK, C64_EMUSID1_MASK_BAK,
-            C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK );
+            C64_EMUSID2_BASE_BAK, C64_EMUSID2_MASK_BAK, sid_split[plan.splitMode] );
 
-    SetMixerAutoSid(mappedOnSlot, count);
-    return true;
+    // the FM OPL sound of the tune comes out of the socket that is configured on the FM OPL chip
+    uint8_t fmSockets = 0;
+    if (fmOpl) {
+        for (int s = 0; s < 2; s++) {
+            if (IsFmSocket(s)) {
+                fmSockets |= (1 << s);
+                printf("%s is configured on the FM OPL chip at $DF40, it plays the FM OPL sound of the tune.\n", unitNames[s]);
+            }
+        }
+        if (!fmSockets) {
+            printf("The tune uses the FM OPL chip, but no socket is configured on it at $DF40.\n");
+        }
+    }
+
+    SetMixerAutoSid(plan.unit, count, requested, fmSockets);
+    return (mapped == count);
 }
 
-// this function overrides the weak function in FiletypeSID.. ;-)
-bool SidAutoConfig(int count, t_sid_definition *requested)
+// returns the number of requested SIDs that the SID player auto configuration can map, and in
+// withUltiSids the number it can map when the UltiSIDs are used, even when they aren't allowed
+int U64Config :: SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids)
 {
-    return u64_configurator->SidAutoConfig(count, requested);
+    if (!(cfg->get_value(CFG_PLAYER_AUTOCONFIG))) {
+        *withUltiSids = count;
+        return count; // the SIDs are configured by the user
+    }
+    t_sid_plan plan;
+    int mapped = planSids(count, requested, &plan, false);
+    *withUltiSids = (mapped < count) ? planSids(count, requested, &plan, true) : mapped;
+    return mapped;
+}
+
+// the name of a SID chip in a socket, without the SID model
+static const char *socketChipName(uint8_t sidType)
+{
+    switch (sidType) {
+    case SID_TYPE_6581:
+    case SID_TYPE_8580:
+        return "MOS";
+    case SID_TYPE_FPGASID:
+    case SID_TYPE_FPGASID_DUKESTAH:
+        return "FPGASID";
+    case SID_TYPE_SWINSID:
+        return "SWINSID";
+    case SID_TYPE_ARMSID:
+        return "ARMSID";
+    case SID_TYPE_ARM2SID:
+        return "ARM2SID";
+    case SID_TYPE_SIDFX:
+        return "SIDFX";
+    case SID_TYPE_PDSID:
+        return "PDSID";
+    case SID_TYPE_SIDKICK:
+        return "SIDKICK";
+    case SID_TYPE_SIDKICK_PICO:
+        return "SKPICO";
+    default:
+        return "SID";
+    }
+}
+
+// the player shows the chip name and the SID model after the space in separate columns
+static void setChipName(char *name, const char *chip, uint8_t model)
+{
+    sprintf(name, "%s %s", chip, (model == 1) ? "6581" : (model == 2) ? "8580" : "????");
+}
+
+/*
+ * The name of the SID chip that plays each requested SID, for the SID player. The chip
+ * is found with the address decoding of the sockets and UltiSIDs, so that it also works
+ * when the SIDs are configured by the user. A socket is checked before the UltiSIDs,
+ * because an UltiSID that decodes the same address is muted or plays along. The SID
+ * model of a replacement chip is only known when the auto configuration set it.
+ */
+void U64Config :: SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    const uint8_t base[SID_UNITS] = { C64_SID1_BASE_BAK, C64_SID2_BASE_BAK, C64_EMUSID1_BASE_BAK, C64_EMUSID2_BASE_BAK };
+    const uint8_t mask[SID_UNITS] = { C64_SID1_MASK_BAK, C64_SID2_MASK_BAK, C64_EMUSID1_MASK_BAK, C64_EMUSID2_MASK_BAK };
+    ConfigStore *sc = sockets.cfg;
+    ConfigStore *uc = ultisids.cfg;
+
+    for (int i = 0; i < count; i++) {
+        uint8_t address = requested[i].baseAddress;
+        strcpy(names[i], "NONE");
+        for (int u = 0; u < SID_UNITS; u++) {
+            if ((address & mask[u]) != base[u]) {
+                continue;
+            }
+            if (u < 2) {
+                uint8_t sidType = sc->get_value((u == 0) ? CFG_SID1_TYPE : CFG_SID2_TYPE);
+                if (!sc->get_value((u == 0) ? CFG_SOCKET1_ENABLE : CFG_SOCKET2_ENABLE) || (sidType == SID_TYPE_NONE)) {
+                    continue; // no SID chip in the socket
+                }
+                uint8_t model;
+                if ((sidType == SID_TYPE_6581) || (sidType == SID_TYPE_8580)) {
+                    model = sidType; // SID_TYPE_6581 = 1, SID_TYPE_8580 = 2
+                } else if (sidType == SID_TYPE_ARM2SID) {
+                    model = autoSocketModel[u][0]; // its second SID plays with the model of the first
+                } else {
+                    model = autoSocketModel[u][(address & getSocketPairBit(u)) ? 1 : 0];
+                }
+                setChipName(names[i], socketChipName(sidType), model);
+            } else {
+                if (autoLedMirror[u - 2]) {
+                    continue; // muted, it only follows a socket for the case LEDs
+                }
+                uint8_t model = autoUltiSidModel[u - 2];
+                if (!model) {
+                    model = uc->get_value((u == 2) ? CFG_EMUSID1_WAVES : CFG_EMUSID2_WAVES) + 1; // 0 = 6581, 1 = 8580
+                }
+                setChipName(names[i], "ULTISID", model);
+            }
+            break;
+        }
+    }
+}
+
+// these functions override the weak functions in FiletypeSID.. ;-)
+bool SidAutoConfig(int count, t_sid_definition *requested, bool forceUltiSids, bool fmOpl)
+{
+    return u64_configurator->SidAutoConfig(count, requested, forceUltiSids, fmOpl);
+}
+
+int SidAutoConfigCheck(int count, t_sid_definition *requested, int *withUltiSids)
+{
+    return u64_configurator->SidAutoConfigCheck(count, requested, withUltiSids);
+}
+
+uint8_t SidPauseMode(bool fmOpl)
+{
+    return u64_configurator->SidPauseMode(fmOpl);
+}
+
+void SidTuneState(int state)
+{
+    u64_configurator->SidTuneState(state);
+}
+
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    u64_configurator->SidChipNames(count, requested, names);
 }
 
 extern "C" {
@@ -3185,6 +4012,10 @@ void U64Config :: setup_config_menu(void)
     grp = ConfigGroupCollection :: getGroup("SID Player Behavior", SORT_ORDER_CFG_SIDPLAY);
     grp->append(cfg->find_item(CFG_PLAYER_AUTOCONFIG));
     grp->append(cfg->find_item(CFG_ALLOW_EMUSID));
+    grp->append(cfg->find_item(CFG_PAUSE_MUTE));
+    grp->append(ConfigItem :: separator());
+    grp->append(ConfigItem :: heading("Set 'Pause Mutes Via' to Sound Chips"));
+    grp->append(ConfigItem :: heading("for SID TAP or FM carts (no mixer)."));
 }
 
 void U64Config :: DetermineOverlaySettings(t_video_mode mode, t_hdmi_mode hdmimode)

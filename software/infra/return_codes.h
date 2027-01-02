@@ -36,6 +36,7 @@ typedef enum {
     SSRET_NO_NETWORK,
     SSRET_NETWORK_RESOLVE_ERROR,
     SSRET_NO_ETHERNET_LINK,
+    SSRET_SID_NO_ROOM_FOR_PLAYER,
 } SubsysResultCode_e;
 
 /*

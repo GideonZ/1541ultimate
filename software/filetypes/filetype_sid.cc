@@ -36,7 +36,31 @@ const uint8_t DEFAULT_SONG_LENGTH_SID = 5; // in minutes
 const uint32_t magic_psid = 0x44495350; // little endian
 const uint32_t magic_rsid = 0x44495352; // little endian
 
-const int string_offsets[4] = {0x16, 0x36, 0x56, 0x76};
+const int METADATA_OFFSET = 0x16;     // start of name, author and released area
+const int METADATA_SIZE = 0x60;       // 96 bytes shared by name, author and released
+const int METADATA_FIELD_SIZE = 0x20; // fixed field size of the v1-v4 layout
+
+// the header for the player: the offsets of author and released, see writePlayerMetadata
+const int PLAYER_AUTHOR_OFFSET = 0x7C;
+const int PLAYER_RELEASED_OFFSET = 0x7D;
+
+const uint8_t FLAGS_HI_EMBEDDED_SONG_LENGTHS = 0x04; // v5: flags bit 10, in the high byte of the flags at +76
+const int V5_SONG_LENGTH_ENTRY_SIZE = 4;              // BCD MM SS, BCD 0H TU (milliseconds)
+const int MAX_SONGS = 256;
+const int MAX_HEADER_VERSION = 5;
+const int MAX_SID_CHIPS = 15;
+const uint16_t FLAGS_FM_OPL = 0x0800; // v5: flags bit 11, $DF00-$DFFF is reserved for the FM OPL chip
+const int FLAGS_PANNING_LAYOUT_SHIFT = 6; // v5: flags bits 6-7, the SID Panning Layout
+const int FLAGS_PANNING_MODE_SHIFT = 8;   // v5: flags bits 8-9, the SID Panning Mode
+const int PANNING_LAYOUT_STANDARD = 0;     // L-R-L-R...
+const int PANNING_LAYOUT_LCR = 1;          // L-C-R-L-C-R...
+const int PANNING_LAYOUT_CENTER_FIRST = 2; // C...-L-R-L-R...
+const int PANNING_LAYOUT_CENTERED = 3;     // C-C-C...
+const int PANNING_MODE_DIRECT = 0;         // the layout as is
+const int PANNING_MODE_REVERSE = 1;        // the layout mirrored across the stereo field
+const int PANNING_MODE_GROUP = 2;          // the SIDs in groups at the same position
+const int PANNING_MODE_SPREAD = 3;         // blocks of left, center and right SIDs
+const uint32_t SID_HEADER_SIZE_V1 = 0x76;
 
 const uint8_t petscii[59] = {'A', 'A', 'A', 'A', 'A', 'A', 'A', 'a', 'a', 'a', 'a', 'a', 'a', 'a', 'E',
                              'E', 'E', 'E', 'e', 'e', 'e', 'e', 'I', 'I', 'I', 'I', 'i', 'i', 'i', 'i',
@@ -61,6 +85,371 @@ cart_def sid_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RA
 cart_def mus_cart; // = { ID_SIDCART, (void *)0, 0x4000, CART_TYPE_16K | CART_RAM };
 
 #define swap(p) (((p) >> 8) | ((p) << 8))
+
+/*
+ * SID file format v5 stores name, author and released as variable length,
+ * null-terminated strings in the shared 96-byte area at +16. When the v5 parse
+ * does not yield three non-empty fields, the area uses the fixed 32-byte layout
+ * of v1-v4 (as required by the spec fallback).
+ *
+ * output: metadata - the complete fields (null-terminated) when the v5 layout was found
+ *         returns true when the v5 layout was found
+ */
+static bool readV5Metadata(const uint8_t *header, char metadata[3][METADATA_SIZE + 1])
+{
+    const uint8_t *area = &header[METADATA_OFFSET];
+    int field_start[3];
+    int field_length[3];
+    int pos = 0;
+
+    for (int f = 0; f < 3; f++) {
+        if (f > 0) {
+            // skip null terminator and padding to locate the next field
+            while ((pos < METADATA_SIZE) && (area[pos] == 0)) {
+                pos++;
+            }
+        }
+        field_start[f] = pos;
+        while ((pos < METADATA_SIZE) && (area[pos] != 0)) {
+            pos++;
+        }
+        field_length[f] = pos - field_start[f];
+
+        if (field_length[f] == 0) {
+            return false; // missing or empty field: fall back to the fixed layout
+        }
+        if ((f < 2) && (pos >= METADATA_SIZE)) {
+            return false; // name and author must be null-terminated: fall back
+        }
+    }
+
+    for (int f = 0; f < 3; f++) {
+        memcpy(metadata[f], &area[field_start[f]], field_length[f]);
+        metadata[f][field_length[f]] = 0;
+    }
+    return true;
+}
+
+/*
+ * Reads name, author and released of the header as null-terminated strings: the variable
+ * length strings of v5, otherwise the fixed 32-byte fields at +16, +36 and +56, which have no
+ * terminator when they hold 32 characters.
+ */
+static void readMetadata(const uint8_t *header, int version, char metadata[3][METADATA_SIZE + 1])
+{
+    if ((version >= 5) && readV5Metadata(header, metadata)) {
+        return;
+    }
+    for (int f = 0; f < 3; f++) {
+        const uint8_t *s = &header[METADATA_OFFSET + f * METADATA_FIELD_SIZE];
+        int len = 0;
+        while ((len < METADATA_FIELD_SIZE) && s[len]) {
+            len++;
+        }
+        memcpy(metadata[f], s, len);
+        metadata[f][len] = 0;
+    }
+}
+
+/*
+ * Writes name, author and released into the header for the player: one after another from +16
+ * without terminators, followed by nulls up to +76, with the offset of author at +7C and of
+ * released at +7D. Every version fits: the v5 strings take at most 94 bytes with their
+ * terminators, the fixed fields 96. The player shows up to 32 characters of name and author,
+ * and of released, or of the publisher when it splits the year off the released field.
+ */
+static void writePlayerMetadata(uint8_t *header, const char metadata[3][METADATA_SIZE + 1])
+{
+    uint8_t *area = &header[METADATA_OFFSET];
+    memset(area, 0, METADATA_SIZE);
+    int pos = 0;
+    for (int f = 0; f < 3; f++) {
+        if (f == 1) {
+            header[PLAYER_AUTHOR_OFFSET] = uint8_t(METADATA_OFFSET + pos);
+        } else if (f == 2) {
+            header[PLAYER_RELEASED_OFFSET] = uint8_t(METADATA_OFFSET + pos);
+        }
+        int len = strlen(metadata[f]);
+        if (len > METADATA_SIZE - pos) {
+            len = METADATA_SIZE - pos;
+        }
+        memcpy(&area[pos], metadata[f], len);
+        pos += len;
+    }
+}
+
+// checks a SID address in $Dxx0 notation (xx): even values in $D420-$D7E0 or $DE00-$DFE0
+static bool isValidSidAddress(uint8_t address)
+{
+    return !(address & 1) && (((address >= 0x42) && (address <= 0x7E)) || (address >= 0xE0));
+}
+
+/*
+ * Generates the SID addresses of a v5 multi-SID configuration (multiSidConfig
+ * at +7A and sidAddressConfigStart at +7B).
+ *
+ * output: addresses - SID #1 at $D400 followed by the addresses of SID #2 and
+ *                     up, in $Dxx0 notation (xx)
+ * returns the number of SID chips, or -1 when the configuration is invalid:
+ *         a reserved configuration, a SID count of 1 or a SID count that
+ *         exceeds the number of addresses the configuration can generate
+ */
+static int getV5SidAddresses(uint8_t multi_sid_config, uint8_t config_start, uint8_t *addresses)
+{
+    // step sizes per configuration, the single-step configurations use the same step twice
+    static const uint16_t steps[7][2] = {{0x020, 0x020}, {0x040, 0x040}, {0x080, 0x080}, {0x100, 0x100},
+                                         {0x020, 0x060}, {0x020, 0x0E0}, {0x100, 0x300}};
+
+    addresses[0] = 0x40; // SID #1 is always at $D400
+    if (multi_sid_config == 0) {
+        return 1; // single SID
+    }
+
+    int count = multi_sid_config & 0x0F;
+    int config = multi_sid_config >> 4;
+    if ((count < 2) || (config > 6)) {
+        return -1;
+    }
+
+    uint32_t address;
+    int step_index;
+    if (isValidSidAddress(config_start)) {
+        address = 0xD000 | (uint32_t(config_start) << 4);
+        step_index = 0; // the first listed step is applied from SID #2 to SID #3
+    } else {
+        address = 0xD400 + steps[config][0]; // standard start address of SID #2
+        step_index = 1;
+    }
+
+    for (int i = 1; i < count; i++) {
+        if (i > 1) {
+            uint32_t next = address + steps[config][step_index];
+            step_index ^= 1;
+            if ((address <= 0xD7E0) && (next > 0xD7E0)) {
+                next += 0xDE00 - 0xD800; // resume at $DE00, preserving the remaining offset of the step
+            }
+            if (next > 0xDFE0) {
+                return -1; // more SID chips specified than the configuration can generate
+            }
+            address = next;
+        }
+        addresses[i] = uint8_t(address >> 4);
+    }
+    return count;
+}
+
+// sets the panning of the next count SIDs, returns the index after them
+static int addPanning(t_sid_definition *sids, int n, uint8_t panning, int count)
+{
+    while (count-- > 0) {
+        sids[n++].panning = panning;
+    }
+    return n;
+}
+
+/*
+ * Sets the panning of each SID of a v5 tune: the SID Panning Layout (flags bits 6-7)
+ * arranged by the SID Panning Mode (flags bits 8-9), as specified by the SID file format.
+ */
+static void setV5Panning(uint16_t flags, int count, t_sid_definition *sids)
+{
+    const uint8_t L = SID_PAN_LEFT, C = SID_PAN_CENTER, R = SID_PAN_RIGHT;
+    int layout = (flags >> FLAGS_PANNING_LAYOUT_SHIFT) & 3;
+    int mode = (flags >> FLAGS_PANNING_MODE_SHIFT) & 3;
+    bool blocks = (mode == PANNING_MODE_GROUP) || (mode == PANNING_MODE_SPREAD);
+    int sides = count / 3; // the SIDs at the left and at the right for L/C/R and center first
+    int n = 0;
+
+    if ((count == 1) || (layout == PANNING_LAYOUT_CENTERED)) {
+        addPanning(sids, 0, C, count);
+    } else if ((layout == PANNING_LAYOUT_LCR) && blocks) {
+        // blocks of left, center and right SIDs, the group mode uses 2 groups from 10 SIDs on
+        for (int group, first = 0; first < count; first += group) {
+            group = ((mode == PANNING_MODE_GROUP) && (count >= 10) && !first) ? 6 : count - first;
+            int s = (mode == PANNING_MODE_GROUP) ? (group + 1) / 3 : group / 3;
+            n = addPanning(sids, n, L, s);
+            n = addPanning(sids, n, C, group - 2 * s);
+            n = addPanning(sids, n, R, s);
+        }
+    } else if ((layout == PANNING_LAYOUT_CENTER_FIRST) && blocks) {
+        // the centered SIDs, then blocks of left and right SIDs: one for the spread mode, for the
+        // group mode a first block of 3 when the number is odd, then blocks of 2
+        n = addPanning(sids, 0, C, count - 2 * sides);
+        int block = ((mode == PANNING_MODE_SPREAD) || (sides <= 3)) ? sides : (sides & 1) ? 3 : 2;
+        for (int left = sides; left > 0; left -= block, block = 2) {
+            n = addPanning(sids, n, L, block);
+            n = addPanning(sids, n, R, block);
+        }
+    } else {
+        // alternating left and right (in blocks for the group and spread modes of the standard
+        // layout), or left, center and right; the reverse mode swaps left and right and puts
+        // the centered SIDs of center first at the end
+        bool reverse = (mode == PANNING_MODE_REVERSE);
+        int centered = (layout == PANNING_LAYOUT_CENTER_FIRST) ? count - 2 * sides : 0;
+        int block = (mode == PANNING_MODE_SPREAD) ? (count + 1) / 2 : ((mode == PANNING_MODE_GROUP) && (count > 2)) ? 2 : 1;
+        if (!reverse) {
+            n = addPanning(sids, 0, C, centered);
+        }
+        for (int i = 0; i < count - centered; i++) {
+            uint8_t p = (layout == PANNING_LAYOUT_LCR) ? ((i % 3 == 0) ? L : (i % 3 == 1) ? C : R) : ((i / block) & 1) ? R : L;
+            sids[n++].panning = !reverse ? p : (p == L) ? R : (p == R) ? L : C;
+        }
+        if (reverse) {
+            addPanning(sids, n, C, centered);
+        }
+    }
+}
+
+/*
+ * Determines the SID chips that the tune needs from the SID header: SID #1 at
+ * $D400 and the additional SID chips of v3/v4 (+7A/+7B) or v5 (multiSidConfig).
+ * Invalid v3/v4 addresses mean that the SID chip is not used.
+ *
+ * output: sids - per SID chip the address in $Dxx0 notation (xx) and the SID
+ *                model from the header flags (0 = unknown, 1 = 6581, 2 = 8580,
+ *                3 = 6581 and 8580), and for v5 the panning (SID_PAN_NONE before v5)
+ * returns the number of SID chips (1-15), or -1 when the v5 multi-SID
+ *         configuration is invalid
+ */
+static int getSidConfig(const uint8_t *header, int version, t_sid_definition *sids)
+{
+    uint16_t flags = (uint16_t(header[0x76]) << 8) | header[0x77];
+    uint8_t sid1_model = (version >= 2) ? ((flags >> 4) & 3) : 0;
+    int count = 1;
+
+    sids[0].baseAddress = 0x40;
+    sids[0].sidType = sid1_model;
+    sids[0].panning = SID_PAN_NONE;
+
+    if (version == 5) {
+        // +7A/+7B are the multi-SID configuration and the SID address configuration start
+        uint8_t addresses[MAX_SID_CHIPS];
+        count = getV5SidAddresses(header[0x7A], header[0x7B], addresses);
+        if (count < 0) {
+            return -1;
+        }
+        for (int i = 0; i < count; i++) {
+            if ((flags & FLAGS_FM_OPL) && (addresses[i] >= 0xF0)) {
+                return -1; // a SID chip within the FM OPL range $DF00-$DFFF is an invalid configuration
+            }
+            sids[i].baseAddress = addresses[i];
+            sids[i].sidType = sid1_model; // v5: all SID chips use the SID model of SID #1
+        }
+        setV5Panning(flags, count, sids);
+        return count;
+    }
+
+    // v3/v4: +7A is the address of SID #2 and +7B (v4 only) the address of SID #3
+    if (((version == 3) || (version == 4)) && isValidSidAddress(header[0x7A])) {
+        sids[count].baseAddress = header[0x7A];
+        sids[count].sidType = (flags >> 6) & 3;
+        sids[count].panning = SID_PAN_NONE;
+        count++;
+    }
+    if ((version == 4) && isValidSidAddress(header[0x7B]) && (header[0x7B] != header[0x7A])) {
+        sids[count].baseAddress = header[0x7B];
+        sids[count].sidType = (flags >> 8) & 3;
+        sids[count].panning = SID_PAN_NONE;
+        count++;
+    }
+    return count;
+}
+
+// The RAM that the code of the SID player can run in: the CPU sees it also with the BASIC and
+// KERNAL ROM and I/O banked in, $0400-$9FFF and $C000-$CFFF.
+static bool isPlayerPage(int page)
+{
+    return ((page >= 0x04) && (page < 0xA0)) || ((page >= 0xC0) && (page < 0xD0));
+}
+
+// Checks the free pages for the player, which needs two pages for its code, where the player
+// cartridge looks for them (calculateLocations in sidcrt.asm):
+// - in the free page range of the header (startPage +78, pageLength +79, from 2 pages). The
+//   player goes inside it, at its start when nothing else fits, also when that is in ROM or
+//   I/O, so the range is cut down to its largest part in the RAM of the player;
+// - otherwise outside the load range [start, end). The variables of a BASIC tune don't change
+//   that: a tune that ends below $CE00 leaves $CE00-$CFFF free.
+// Returns false when there is no room for the player.
+static bool checkPlayerPages(uint8_t *header, int start, int end)
+{
+    int base = header[0x78];
+    int length = header[0x79];
+
+    if ((base != 0x00) && (base != 0xFF) && (length >= 2)) {
+        int best = 0;
+        int best_length = 0;
+        for (int page = base; page < base + length; ) {
+            int run = page;
+            while ((run < base + length) && isPlayerPage(run)) {
+                run++;
+            }
+            if (run - page > best_length) {
+                best = page;
+                best_length = run - page;
+            }
+            page = run + 1;
+        }
+        if (best_length < 2) {
+            return false;
+        }
+        header[0x78] = uint8_t(best);
+        header[0x79] = uint8_t(best_length);
+        return true;
+    }
+
+    int first = start >> 8;
+    int last = (end > start) ? ((end - 1) >> 8) : first - 1;
+    for (int page = 0x04; page < 0xCF; page++) {
+        bool free = (page + 1 < first) || (page > last);
+        if (free && isPlayerPage(page) && isPlayerPage(page + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool isBcd(uint8_t b) { return ((b >> 4) <= 9) && ((b & 0x0F) <= 9); }
+
+static int bcdToBin(uint8_t b) { return (b >> 4) * 10 + (b & 0x0F); }
+
+static uint8_t binToBcd(int v) { return uint8_t(((v / 10) << 4) | (v % 10)); }
+
+/*
+ * Converts one v5 song length entry (BCD minutes, BCD seconds, BCD milliseconds
+ * as a big-endian word) into the SSL format (BCD minutes, BCD seconds). The
+ * number of seconds is rounded up when the milliseconds are 500 or more, and
+ * songs longer than 0 but shorter than 1 second are set to 1 second.
+ * Invalid entries are written as 0:00, which selects the default song length.
+ */
+static void convertV5SongLength(const uint8_t *entry, uint8_t *ssl)
+{
+    ssl[0] = 0;
+    ssl[1] = 0;
+
+    if (!isBcd(entry[0]) || !isBcd(entry[1]) || (entry[1] > 0x59) || (entry[2] > 0x09) || !isBcd(entry[3])) {
+        return;
+    }
+
+    int minutes = bcdToBin(entry[0]);
+    int seconds = bcdToBin(entry[1]);
+    int milliseconds = entry[2] * 100 + bcdToBin(entry[3]);
+
+    if ((milliseconds >= 500) || ((minutes == 0) && (seconds == 0) && (milliseconds > 0))) {
+        // round up at 500 ms, and play songs shorter than 1 second for 1 second,
+        // since 0:00 selects the default song length
+        seconds++;
+        if (seconds == 60) {
+            seconds = 0;
+            minutes++;
+            if (minutes > 99) { // 99:59 is the maximum that fits
+                minutes = 99;
+                seconds = 59;
+            }
+        }
+    }
+    ssl[0] = binToBcd(minutes);
+    ssl[1] = binToBcd(seconds);
+}
 
 static void initSidCart(void *object, void *param)
 {
@@ -92,45 +481,187 @@ InitFunction sidCart_initializer("SID Cart", initSidCart, NULL, NULL);
 
 // on U64, this function will fall through in the audio configurator. On other platforms, the function below (empty)
 // will be called.
-bool SidAutoConfig(int count, t_sid_definition *requests) __attribute__((weak));
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bool fmOpl) __attribute__((weak));
 
-bool SidAutoConfig(int count, t_sid_definition *requests) { return true; }
+bool SidAutoConfig(int count, t_sid_definition *requests, bool forceUltiSids, bool fmOpl) { return true; }
 
-bool FileTypeSID ::ConfigSIDs(void)
+// without a mixer, the player mutes the chips itself during a pause
+uint8_t SidPauseMode(bool fmOpl) __attribute__((weak));
+
+uint8_t SidPauseMode(bool fmOpl) { return 0; }
+
+// without a mixer, the drives and the tape are heard as they are
+void SidTuneState(int state) __attribute__((weak));
+
+void SidTuneState(int state) { }
+
+int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids) __attribute__((weak));
+
+int SidAutoConfigCheck(int count, t_sid_definition *requests, int *withUltiSids)
 {
-    t_sid_definition requests[3]; // SID tunes never ask for more than 3 sids
-    int count = 1;
-    requests[0].baseAddress = 0x40; // D400
-    requests[0].sidType = 3;        // not specified
+    *withUltiSids = count;
+    return count;
+}
 
-    if (header_version >= 2) {
-        if ((flags >> 4) & 3) { // if the SID file specifies the type, we'll copy it
-            requests[0].sidType = (flags >> 4) & 3;
-        }
-        if ((header_version >= 3) && (sid_header[0x7A])) {
-            requests[1].baseAddress = sid_header[0x7A];
-            requests[1].sidType = 3; // not specified
-            count = 2;
+// without knowledge of the SID chips, the player detects the SID model of each SID
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1]) __attribute__((weak));
 
-            if ((flags >> 6) & 3) { // if the SID file specifies the type, we'll copy it
-                requests[1].sidType = (flags >> 6) & 3;
-            } else {
-                requests[1].sidType = requests[0].sidType;
+void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
+{
+    for (int i = 0; i < count; i++) {
+        names[i][0] = 0;
+    }
+}
+
+/*
+ * Information for the player about the SID chips that play the tune, at $B200 of the
+ * player cartridge (after the song lengths at $B000):
+ *   $B200      version, SID_INFO_VERSION (otherwise the player has no information)
+ *   $B201      number of SIDs of the tune
+ *   $B202      how the firmware mutes the tune in the mixer while the player pauses it
+ *              (SidPauseMode, CTRL_CMD_PAUSE_TUNE), 0: the player mutes the chips itself
+ *   $B210-$B21F address of each SID, e.g. $42 for $D420
+ *   $B220-$B22F index of the chip that plays each SID
+ *   $B230-     a 16 byte record per chip: the name in upper case ASCII, terminated by $00.
+ *              An empty name means that the player detects the SID model.
+ */
+#define SID_INFO_OFFSET    0x3200
+#define SID_INFO_VERSION   1
+#define SID_INFO_PAUSE     0x02
+#define SID_INFO_ADDRESSES 0x10
+#define SID_INFO_CHIPS     0x20
+#define SID_INFO_RECORDS   0x30
+#define SID_INFO_RECORD_SIZE 16
+#define SID_INFO_MAX_RECORDS ((256 - SID_INFO_RECORDS) / SID_INFO_RECORD_SIZE)
+
+static void writeSidChipInfo(uint8_t *info, int count, const t_sid_definition *requests, uint8_t pauseMode)
+{
+    char names[MAX_SID_CHIPS][SID_CHIP_NAME_LENGTH + 1];
+    memset(names, 0, sizeof(names));
+    SidChipNames(count, requests, names);
+
+    memset(info, 0, 256);
+    info[1] = (uint8_t)count;
+    info[SID_INFO_PAUSE] = pauseMode;
+    int records = 0;
+    for (int i = 0; i < count; i++) {
+        names[i][SID_CHIP_NAME_LENGTH] = 0;
+        int r;
+        for (r = 0; r < records; r++) {
+            if (!strcmp((char *)&info[SID_INFO_RECORDS + r * SID_INFO_RECORD_SIZE], names[i])) {
+                break;
             }
         }
-        if ((header_version >= 4) && (sid_header[0x7B])) {
-            requests[2].baseAddress = sid_header[0x7B];
-            requests[2].sidType = 3; // not specified
-            count = 3;
-
-            if ((flags >> 8) & 3) { // if the SID file specifies the type, we'll copy it
-                requests[2].sidType = (flags >> 8) & 3;
+        if (r == records) {
+            if (records == SID_INFO_MAX_RECORDS) {
+                r = records - 1; // can't happen, there are fewer chips
             } else {
-                requests[2].sidType = requests[0].sidType;
+                strcpy((char *)&info[SID_INFO_RECORDS + r * SID_INFO_RECORD_SIZE], names[i]);
+                records++;
             }
+        }
+        info[SID_INFO_ADDRESSES + i] = requests[i].baseAddress;
+        info[SID_INFO_CHIPS + i] = (uint8_t)r;
+        printf("SID %d at $D%02X0 plays on '%s'\n", i + 1, requests[i].baseAddress, names[i][0] ? names[i] : "(detect)");
+    }
+    info[0] = SID_INFO_VERSION;
+}
+
+// an unknown SID model accepts any SID, additional SID chips default to the model of SID #1
+static void setRequestedSidTypes(t_sid_definition *requests, int count)
+{
+    if (!requests[0].sidType) {
+        requests[0].sidType = 3;
+    }
+    for (int i = 1; i < count; i++) {
+        if (!requests[i].sidType) {
+            requests[i].sidType = requests[0].sidType;
         }
     }
-    return SidAutoConfig(count, requests);
+}
+
+/*
+ * Configures the SID chips the tune needs and prepares the SID header for the
+ * player cartridge, which only knows the v3/v4 layout: the addresses of SID #2
+ * and #3 at +7A/+7B and their SID models in flags bits 6-9.
+ */
+bool FileTypeSID ::ConfigSIDs(void)
+{
+    t_sid_definition requests[MAX_SID_CHIPS];
+    int count = getSidConfig(sid_header, header_version, requests);
+    if (count < 1) { // can't happen, the configuration is validated in processHeader
+        count = 1;
+        requests[0].baseAddress = 0x40;
+        requests[0].sidType = 0;
+        requests[0].panning = SID_PAN_NONE;
+    }
+
+    // read before the flags are rewritten for the player below
+    uint16_t flags = (uint16_t(sid_header[0x76]) << 8) | sid_header[0x77];
+    bool fmOpl = (header_version == 5) && (flags & FLAGS_FM_OPL);
+
+    // header for the player: invalid v3/v4 addresses, the v2 song length hack and the
+    // v5 multi-SID configuration and panning bits are replaced by the v3/v4 layout
+    sid_header[0x7A] = (count > 1) ? requests[1].baseAddress : 0;
+    sid_header[0x7B] = (count > 2) ? requests[2].baseAddress : 0;
+    if (header_version >= 3) {
+        sid_header[0x77] = (sid_header[0x77] & 0x3F) | ((count > 1) ? (requests[1].sidType << 6) : 0);
+        sid_header[0x76] = (sid_header[0x76] & 0xFC) | ((count > 2) ? requests[2].sidType : 0);
+    }
+
+    setRequestedSidTypes(requests, count);
+    bool configured = SidAutoConfig(count, requests, force_ulti_sids, fmOpl);
+
+    // the cartridge is already running, it reads the information after the handshake
+    writeSidChipInfo(C64 ::get_cartridge_rom_addr() + SID_INFO_OFFSET, count, requests, SidPauseMode(fmOpl));
+    return configured;
+}
+
+/*
+ * Checks if the SID chips the tune needs can be configured. When the UltiSIDs
+ * are not allowed but would play more of them, the user is asked to use the
+ * UltiSIDs for this tune only. Otherwise the user is warned when not all of
+ * them can be configured. Without a user interface the setting is kept.
+ */
+void FileTypeSID ::checkSidConfig(void)
+{
+    force_ulti_sids = false;
+
+    t_sid_definition requests[MAX_SID_CHIPS];
+    int count = getSidConfig(sid_header, header_version, requests);
+    if (count < 1) {
+        return;
+    }
+    setRequestedSidTypes(requests, count);
+
+    int withUltiSids = count;
+    int available = SidAutoConfigCheck(count, requests, &withUltiSids);
+    if (available >= count) {
+        return;
+    }
+
+    bool ask = (withUltiSids > available);
+    char message[128];
+    int len = sprintf(message, "This tune needs %d SID chip%s.\n", count, (count == 1) ? "" : "s");
+    if (ask) {
+        len += sprintf(message + len, "The sockets can play %d.\n", available);
+        if (withUltiSids < count) {
+            len += sprintf(message + len, "With UltiSID, %d can be played.\n", withUltiSids);
+        }
+        sprintf(message + len, "Use UltiSID for this tune?");
+    } else {
+        sprintf(message + len, "Only %d can be configured.", available);
+    }
+    printf("Warning: %s\n", message);
+
+    if (!cmd || !cmd->user_interface) {
+        return; // nobody to ask, keep the setting
+    }
+    if (ask) {
+        force_ulti_sids = (cmd->user_interface->popup(message, BUTTON_YES | BUTTON_NO) == BUTTON_YES);
+    } else {
+        cmd->user_interface->popup(message, BUTTON_OK);
+    }
 }
 
 /*************************************************************/
@@ -156,6 +687,11 @@ FileTypeSID ::FileTypeSID(BrowsableDirEntry *node)
     header_valid = false;
     number_of_songs = 0;
     cmd = NULL;
+    load_length = 0;
+    song_length_entries = 0;
+    has_embedded_song_lengths = false;
+    memset(metadata, 0, sizeof(metadata));
+    force_ulti_sids = false;
 
     path_string = node->getPath()->get_path();
     file_string = node->getName();
@@ -177,6 +713,11 @@ FileTypeSID ::FileTypeSID(const char *filename, const char *sslfile, bool mus)
     header_valid = false;
     number_of_songs = 0;
     cmd = NULL;
+    load_length = 0;
+    song_length_entries = 0;
+    has_embedded_song_lengths = false;
+    memset(metadata, 0, sizeof(metadata));
+    force_ulti_sids = false;
 
     file_string = filename;
     ssl_filename = sslfile;
@@ -236,32 +777,92 @@ int FileTypeSID ::readHeader(void)
     return 0;
 }
 
-void FileTypeSID ::processHeader(void)
+SubsysResultCode_e FileTypeSID ::processHeader(void)
 {
     header_version = ((int)sid_header[0x04]) << 8;
     header_version |= (int)sid_header[0x05];
+    file_version = header_version;
 
     data_offset = uint32_t(sid_header[0x06]) << 8;
     data_offset |= sid_header[0x07];
 
-    if (data_offset < 0x7C) {
-        // convert header to V2 header
-        for (int i = data_offset; i < 0x7C; i++) {
+    if ((header_version < 1) || (header_version > MAX_HEADER_VERSION)) {
+        printf("Unsupported SID file version: %d\n", header_version);
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
+    if (data_offset < SID_HEADER_SIZE_V1) {
+        printf("Invalid data offset in SID header: %04x\n", data_offset);
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
+
+    if ((header_version == 1) || (data_offset < 0x7C)) {
+        // convert header to V2 header: v1 has no fields after the strings, so +76-+7B are C64
+        // data or garbage, also when the data offset is not $76
+        for (int i = SID_HEADER_SIZE_V1; i < 0x7C; i++) {
             sid_header[i] = 0;
         }
         sid_header[0x04] = 0;
         sid_header[0x05] = 2;
         header_version = 2;
-        // only update data offset in header
-        sid_header[0x07] = 0x7C;
+    }
+
+    // clear the flags that this version does not define, so that neither the firmware nor the
+    // player interprets them: bits 6-7 are the model of SID #2 (v3-v4), bits 8-9 the model of
+    // SID #3 (v4), bits 10-11 are defined in v5 only and bits 12-15 are reserved
+    static const uint16_t defined_flags[MAX_HEADER_VERSION + 1] = {0, 0, 0x003F, 0x00FF, 0x03FF, 0x0FFF};
+    sid_header[0x76] &= uint8_t(defined_flags[header_version] >> 8);
+    sid_header[0x77] &= uint8_t(defined_flags[header_version]);
+
+    // pageLength must be 0 when startPage is 0 (the memory outside the load range is free) or
+    // $FF (no free page). The player reads it in both cases: with startPage $FF and a pageLength
+    // from 2 it would place itself at $FF00.
+    if ((sid_header[0x78] == 0x00) || (sid_header[0x78] == 0xFF)) {
+        sid_header[0x79] = 0;
+    }
+
+    // must happen before createMusHeader, which keeps the title
+    readMetadata(sid_header, header_version, metadata);
+
+    t_sid_definition sids[MAX_SID_CHIPS];
+    if (getSidConfig(sid_header, header_version, sids) < 0) {
+        printf("Invalid multi-SID configuration: %02x %02x\n", sid_header[0x7A], sid_header[0x7B]);
+        return SSRET_ERROR_IN_FILE_FORMAT;
     }
 
     number_of_songs = ((int)sid_header[0x0e]) << 8;
     number_of_songs |= (int)sid_header[0x0f];
 
+    bool valid_number_of_songs = (number_of_songs >= 1) && (number_of_songs <= MAX_SONGS);
+    if (!valid_number_of_songs) {
+        printf("Invalid number of songs: %d, using 1\n", number_of_songs);
+        number_of_songs = 1;
+        sid_header[0x0e] = 0;
+        sid_header[0x0f] = 1;
+    }
+
+    // a start song of 0 or beyond the number of songs selects the first song
+    int start_song = ((int)sid_header[0x10]) << 8;
+    start_song |= (int)sid_header[0x11];
+    if ((start_song < 1) || (start_song > number_of_songs)) {
+        sid_header[0x10] = 0;
+        sid_header[0x11] = 1;
+    }
+
+    // must be determined before createMusHeader, which clears the flags
+    song_length_entries = 0;
+    if ((header_version >= 5) && (sid_header[0x76] & FLAGS_HI_EMBEDDED_SONG_LENGTHS)) {
+        if (valid_number_of_songs) {
+            song_length_entries = number_of_songs;
+        } else {
+            // the size of the song length table is unknown when the number of songs is invalid
+            printf("Embedded song lengths ignored.\n");
+        }
+    }
+
     if ((sid_header[0x77] & 1) == 1) {
         createMusHeader();
     }
+    return SSRET_OK;
 }
 
 int FileTypeSID ::createMusHeader(void)
@@ -271,19 +872,13 @@ int FileTypeSID ::createMusHeader(void)
     number_of_songs = 1;
     song = 1;
 
-    if (mus_file && !sid_file) {
-        for (int b = 0; b < 0x80; b++) {
-            sid_header[b] = 0;
-        }
-    } else {
-        for (int b = 0; b < 0x16; b++) {
-            sid_header[b] = 0;
-        }
-
-        for (int b = 0x36; b < 0x80; b++) {
-            sid_header[b] = 0;
-        }
+    // the MUS player shows only the title: of the SID file, or else the file name
+    if (!sid_file) {
+        metadata[0][0] = 0;
     }
+    metadata[1][0] = 0;
+    metadata[2][0] = 0;
+    memset(sid_header, 0, sizeof(sid_header));
 
     sid_header[0x00] = 'P';
     sid_header[0x01] = 'S';
@@ -303,24 +898,9 @@ int FileTypeSID ::createMusHeader(void)
 
     sid_header[0x15] = 0x01; // play at CIA speed
 
-    sid_header[0x36] = 0x3C; // default author unknown
-    sid_header[0x37] = 0x3F;
-    sid_header[0x38] = 0x3E;
-
-    sid_header[0x56] = 0x31; // default release year unknown
-    sid_header[0x57] = 0x39;
-    sid_header[0x58] = 0x3F;
-    sid_header[0x59] = 0x3F;
-
-    sid_header[0x5A] = 0x20;
-
-    sid_header[0x5B] = 0x3C; // default publisher unknown
-    sid_header[0x5C] = 0x3F;
-    sid_header[0x5D] = 0x3E;
-
     sid_header[0x77] = 0x29; // default flags set for 8580, NTSC and MUS data only
 
-    if (sid_header[0x16] == 0) {
+    if (metadata[0][0] == 0) {
         // set filename as title, without the path runners:sidplay passes in
         const char *filename = file_string.c_str();
         const char *slash = strrchr(filename, '/');
@@ -332,40 +912,51 @@ int FileTypeSID ::createMusHeader(void)
         // truncate filename where extension begins
         for (int i = size - 1; i > 0; i--) {
             if (filename[i] == '.') {
-                if (i > 0x20) {
-                    size = 0x20;
-                } else {
-                    size = i;
-                }
+                size = i;
                 break;
             }
+        }
+        if (size > METADATA_SIZE) {
+            size = METADATA_SIZE;
         }
 
         for (int b = 0; b < size; b++) {
             char c = filename[b];
-            if (c == 0) {
-                break;
-            }
             if (c == 0x5f) {
                 c = 0x20; // convert underscore to space
             }
-            sid_header[0x16 + b] = c;
+            metadata[0][b] = c;
         }
+        metadata[0][size] = 0;
     }
 
     header_valid = true;
     return number_of_songs;
 }
 
+// the clock of the header flags, bits 2-3
+static const char *clockName(int clock)
+{
+    static const char *names[4] = {"unknown", "PAL", "NTSC", "PAL and NTSC"};
+    return names[clock & 3];
+}
+
+// a SID model of the header flags
+static const char *sidModelName(int model)
+{
+    static const char *names[4] = {"unknown", "6581", "8580", "6581 and 8580"};
+    return names[model & 3];
+}
+
 void FileTypeSID ::showInfo()
 {
     StreamTextLog stream(1024);
 
-    char new_name[36];
+    char new_name[METADATA_SIZE + 1];
     for (int b = 0; b < 3; b++) {
-        int len = string_offsets[b + 1] - string_offsets[b];
-        memcpy(new_name, &sid_header[string_offsets[b]], len);
-        new_name[len] = 0;
+        // the complete field, not limited to the 32 characters of the player screen
+        int len = strlen(metadata[b]);
+        memcpy(new_name, metadata[b], len + 1);
 
         // convert special characters not in petscii to their equivalent
         for (int j = 0; j < len; j++) {
@@ -384,14 +975,98 @@ void FileTypeSID ::showInfo()
         }
     }
 
+    // the player shows none of this: the clock and SID model it shows are the ones it detects
+    uint16_t flags = (uint16_t(sid_header[0x76]) << 8) | sid_header[0x77];
+    bool rsid = (sid_header[0] == 'R');
     if (!mus_file) {
-        stream.format("\nSID version: %d\n", header_version);
+        stream.format("\nFormat: %s V%d\n", rsid ? "RSID" : "PSID", file_version);
+        stream.format("Clock: %s\n", clockName((flags >> 2) & 3));
+        if (!rsid && (flags & 2)) {
+            stream.format("PlaySID specific\n");
+        }
+
+        // the player screen shows at most 3 SID chips, so list all of them here
+        t_sid_definition sids[MAX_SID_CHIPS];
+        int sid_count = getSidConfig(sid_header, header_version, sids);
+        bool same_model = true;
+        for (int i = 1; i < sid_count; i++) {
+            same_model &= (sids[i].sidType == sids[0].sidType);
+        }
+        if (same_model) {
+            stream.format("SID model: %s\n", sidModelName(sids[0].sidType));
+        }
+        if (sid_count > 1) {
+            stream.format("SID chips: %d\n", sid_count);
+            for (int i = 0; i < sid_count; i++) {
+                if (same_model) {
+                    // six addresses per line
+                    bool last = (i % 6 == 5) || (i == sid_count - 1);
+                    stream.format("$D%02X0%s", sids[i].baseAddress, last ? "\n" : " ");
+                } else {
+                    stream.format("$D%02X0 %s\n", sids[i].baseAddress, sidModelName(sids[i].sidType));
+                }
+            }
+        }
+        if (flags & FLAGS_FM_OPL) {
+            stream.format("FM OPL chip: yes\n");
+        }
+    }
+
+    uint16_t loadAddress = 0;
+    int length;
+    bool loaded = (readLoadRange(&loadAddress, &length) == SSRET_OK);
+    stream.format("\n");
+    if (loaded && length) {
+        stream.format("Load: $%04X-$%04X (%d bytes)\n", loadAddress, loadAddress + length - 1, length);
+    } else if (loaded) {
+        stream.format("Load: $%04X (no data)\n", loadAddress);
+    }
+
+    if (!mus_file) {
+        uint16_t init = (uint16_t(sid_header[0x0A]) << 8) | sid_header[0x0B];
+        uint16_t play = (uint16_t(sid_header[0x0C]) << 8) | sid_header[0x0D];
+        if (rsid && (flags & 2)) {
+            stream.format("Init: BASIC\n"); // the tune is started with RUN
+        } else if (init || loaded) {
+            stream.format("Init: $%04X\n", init ? init : loadAddress); // 0 is the load address
+        }
+        if (play) {
+            stream.format("Play: $%04X\n", play);
+        } else {
+            stream.format("Play: set up by init\n"); // the tune installs its own interrupt
+        }
+
+        // startPage +78 and pageLength +79, not in a v1 header
+        int page = sid_header[0x78];
+        int pages = sid_header[0x79];
+        if (file_version >= 2) {
+            if (page == 0x00) {
+                stream.format("Free pages: outside load range\n");
+            } else if ((page == 0xFF) || (pages == 0)) {
+                stream.format("Free pages: none\n");
+            } else {
+                stream.format("Free pages: $%02X00-$%04X\n", page, (page + pages) * 256 - 1);
+            }
+        }
     }
 
     stream.format("\nNumber of songs: %d\n", number_of_songs);
     uint16_t sng = ((uint16_t)sid_header[0x10]) << 8;
     sng |= sid_header[0x11];
     stream.format("Default song: %d\n", sng);
+
+    if (!mus_file && !rsid) {
+        // a bit per song from bit 0 for song 1, the songs from 32 on use bit 31; RSID tunes
+        // set up their own timing
+        uint32_t speed = (uint32_t(sid_header[0x12]) << 24) | (uint32_t(sid_header[0x13]) << 16) |
+                         (uint32_t(sid_header[0x14]) << 8) | sid_header[0x15];
+        uint32_t songs = (number_of_songs >= 32) ? 0xFFFFFFFF : ((1UL << number_of_songs) - 1);
+        speed &= songs;
+        stream.format("Speed: %s\n", (speed == 0) ? "VBI" : (speed == songs) ? "CIA" : "VBI and CIA");
+    }
+    if (song_length_entries) {
+        stream.format("Song lengths: embedded\n");
+    }
 
     cmd->user_interface->run_editor(stream.getText(), stream.getLength());
     // stream gets out of scope.
@@ -402,9 +1077,9 @@ int FileTypeSID ::fetch_context_items(IndexedList<Action *> &list)
     if (!header_valid) {
         if (mus_file && !sid_file) {
             createMusHeader();
-        } else {
-            readHeader();
-            processHeader();
+        } else if ((readHeader() != 0) || (processHeader() != SSRET_OK)) {
+            // don't process or offer to play a header that could not be read or is invalid
+            header_valid = false;
         }
 
         if (!header_valid) {
@@ -510,7 +1185,11 @@ void FileTypeSID ::readSongLengths(void)
     memset(sid_rom + 0x3000, 0, 512);
 
     uint32_t songLengthsArrayLength = 0;
-    if (fm->fopen(path_string.c_str(), ssl_filename.c_str(), FA_READ, &sslFile) == FR_OK) {
+    if (has_embedded_song_lengths) {
+        // song lengths embedded in the SID file take precedence over an external SSL file
+        memcpy(sid_rom + 0x3000, embedded_song_lengths, number_of_songs * 2);
+        printf("Embedded song lengths used for %d songs.\n", number_of_songs);
+    } else if (fm->fopen(path_string.c_str(), ssl_filename.c_str(), FA_READ, &sslFile) == FR_OK) {
         sslFile->read(sid_rom + 0x3000, 512, &songLengthsArrayLength);
         printf("Song length array loaded. %d bytes\n", songLengthsArrayLength);
         fm->fclose(sslFile);
@@ -554,6 +1233,34 @@ void FileTypeSID ::readSongLengths(void)
     }
 }
 
+// reads the v5 song length table at the end of the SID file and converts it to the SSL format
+SubsysResultCode_e FileTypeSID ::readEmbeddedSongLengths(uint32_t table_offset)
+{
+    uint8_t buffer[64 * V5_SONG_LENGTH_ENTRY_SIZE];
+    uint32_t bytes_read;
+
+    if (file->seek(table_offset) != FR_OK) {
+        return SSRET_FILE_SEEK_FAILED;
+    }
+
+    memset(embedded_song_lengths, 0, sizeof(embedded_song_lengths));
+    for (int song_index = 0; song_index < song_length_entries;) {
+        int count = song_length_entries - song_index;
+        if (count > 64) {
+            count = 64;
+        }
+        uint32_t size = count * V5_SONG_LENGTH_ENTRY_SIZE;
+        if ((file->read(buffer, size, &bytes_read) != FR_OK) || (bytes_read != size)) {
+            return SSRET_FILE_READ_FAILED;
+        }
+        for (int i = 0; i < count; i++, song_index++) {
+            convertV5SongLength(&buffer[i * V5_SONG_LENGTH_ENTRY_SIZE], &embedded_song_lengths[song_index * 2]);
+        }
+    }
+    has_embedded_song_lengths = true;
+    return SSRET_OK;
+}
+
 bool FileTypeSID ::tryLoadStereoMus(int offset)
 {
     if (mus_file) {
@@ -568,7 +1275,7 @@ bool FileTypeSID ::tryLoadStereoMus(int offset)
                 return false;
             }
 
-            int offsetEnd = loadFile(strFile, offset);
+            int offsetEnd = loadFile(strFile, offset, 65536);
             if (offsetEnd > offset) {
                 end = offsetEnd;
                 return true;
@@ -576,6 +1283,82 @@ bool FileTypeSID ::tryLoadStereoMus(int offset)
         }
     }
     return false;
+}
+
+// The file with the C64 data: for a selected .str file, the .mus file that goes with it.
+void FileTypeSID ::getDataFileName(mstring &filename)
+{
+    if (mus_file && !sid_file) {
+        with_extension(file_string.c_str(), ".mus", filename);
+    } else {
+        filename = file_string;
+    }
+}
+
+/*
+ * Positions the file at the first byte of the C64 data, after the processed header.
+ * input:  dataOffset - where the data starts in the file: the data offset of the processed
+ *                      header, 0 for a MUS file
+ * output: loadAddress - $1000 for MUS data, which follows its own load address, otherwise
+ *                       the load address of the header, or when that is 0 the one in front of
+ *                       the data, stored little-endian and not loaded
+ *         bytesToSkip - the number of bytes in front of the C64 data
+ */
+SubsysResultCode_e FileTypeSID ::seekC64Data(File *f, uint32_t dataOffset, uint16_t *loadAddress, int *bytesToSkip)
+{
+    uint16_t address;
+    *bytesToSkip = 0;
+    if (sid_header[0x77] & 1) {
+        address = 0x1000; // sidplayer music data at $1000
+        *bytesToSkip = 2;
+    } else {
+        address = uint16_t(sid_header[0x08]) << 8;
+        address |= sid_header[0x09];
+    }
+
+    if (f->seek(dataOffset + *bytesToSkip) != FR_OK) {
+        return SSRET_FILE_SEEK_FAILED;
+    }
+
+    if (address == 0) {
+        uint32_t bytes_read;
+        if (f->read(&address, 2, &bytes_read) != FR_OK) {
+            return SSRET_FILE_READ_FAILED;
+        }
+        address = le2cpu(address);
+        *bytesToSkip = 2;
+    }
+    *loadAddress = address;
+    return SSRET_OK;
+}
+
+/*
+ * Reads where the C64 data loads, as prepare loads it, for the processed header: without the
+ * load address in front of the data and the v5 song length table at the end of the file. Leaves
+ * the members that prepare sets (start, data_offset) as they are.
+ * output: loadAddress - the load address
+ *         length - the number of bytes to load
+ */
+SubsysResultCode_e FileTypeSID ::readLoadRange(uint16_t *loadAddress, int *length)
+{
+    mstring filename;
+    getDataFileName(filename);
+
+    File *f;
+    if (fm->fopen(path_string.c_str(), filename.c_str(), FA_READ, &f) != FR_OK) {
+        return SSRET_CANNOT_OPEN_FILE;
+    }
+    uint32_t dataOffset = (mus_file && !sid_file) ? 0 : data_offset;
+    int size = int(f->get_size()) - song_length_entries * V5_SONG_LENGTH_ENTRY_SIZE;
+    int bytesToSkip;
+    SubsysResultCode_e result = seekC64Data(f, dataOffset, loadAddress, &bytesToSkip);
+    fm->fclose(f);
+
+    *length = size - int(dataOffset) - bytesToSkip;
+    if (*length < 0) {
+        *length = 0;
+    }
+    return result;
 }
 
 SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
@@ -591,12 +1374,8 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     int error = 0;
     int length;
 
-    mstring filename(file_string);
-
-    if (mus_file && !sid_file) {
-        // when .str file is selected, first load the .mus file
-        with_extension(file_string.c_str(), ".mus", filename);
-    }
+    mstring filename;
+    getDataFileName(filename);
 
     // reload header, reset state of file
     uint32_t *magic = (uint32_t *)sid_header;
@@ -612,53 +1391,63 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     }
 
     int bytesToSkip = 0;
+    uint32_t file_size = file->get_size();
+    has_embedded_song_lengths = false;
 
     if (mus_file && !sid_file) {
         createMusHeader();
-
         data_offset = 0;
-        start = 0x1000; // sidplayer music data at $1000
-        bytesToSkip = 2;
-
-        if (file->seek(data_offset + bytesToSkip) != FR_OK) {
-            return SSRET_FILE_SEEK_FAILED;
-        }
     } else {
         if (file->read(sid_header, 0x7E, &bytes_read) != FR_OK) {
             return SSRET_FILE_READ_FAILED;
         }
-        if ((*magic != magic_rsid) && (*magic != magic_psid)) {
+        if ((cpu_to_32le(*magic) != magic_rsid) && (cpu_to_32le(*magic) != magic_psid)) {
             printf("Filetype not as expected. (%08x)\n", *magic);
             return SSRET_ERROR_IN_FILE_FORMAT;
         }
 
-        processHeader();
+        SubsysResultCode_e result = processHeader();
+        if (result != SSRET_OK) {
+            return result;
+        }
 
-        if ((sid_header[0x77] & 1) == 1) {
-            start = 0x1000; // sidplayer music data at $1000
-            bytesToSkip = 2;
+        if (song_length_entries) {
+            // v5: the song length table occupies the final bytes of the file and is not part of the C64 data
+            uint32_t table_size = song_length_entries * V5_SONG_LENGTH_ENTRY_SIZE;
+            if (file_size < data_offset + 2 + table_size) {
+                printf("Invalid song length table.\n");
+                return SSRET_ERROR_IN_FILE_FORMAT;
+            }
+            file_size -= table_size;
 
-            if (file->seek(data_offset + bytesToSkip) != FR_OK) {
-                return SSRET_FILE_SEEK_FAILED;
+            result = readEmbeddedSongLengths(file_size);
+            if (result != SSRET_OK) {
+                return result;
             }
-        } else {
-            if (file->seek(data_offset) != FR_OK) {
-                return SSRET_FILE_SEEK_FAILED;
-            }
-            start = uint16_t(sid_header[0x08]) << 8;
-            start |= sid_header[0x09];
-
-            if (start == 0) {
-                if (file->read(&start, 2, &bytes_read) != FR_OK) {
-                    return SSRET_FILE_READ_FAILED;
-                }
-            }
-            bytesToSkip = 2;
-            start = le2cpu(start);
         }
     }
 
-    length = (file->get_size() - data_offset - bytesToSkip);
+    SubsysResultCode_e seek_result = seekC64Data(file, data_offset, &start, &bytesToSkip);
+    if (seek_result != SSRET_OK) {
+        return seek_result;
+    }
+
+    // the player reads the load address at +08, also for the load address that was in front
+    // of the C64 data, and places its code and screen using it. Big endian like the file: the
+    // header is converted to little endian below. The data offset is $7C for the player, whose
+    // header ends with the offsets of author and released and the load end address.
+    sid_header[0x06] = 0;
+    sid_header[0x07] = 0x7C;
+    sid_header[0x08] = uint8_t(start >> 8);
+    sid_header[0x09] = uint8_t(start & 0xFF);
+    writePlayerMetadata(sid_header, metadata);
+
+    length = int(file_size) - int(data_offset) - bytesToSkip;
+    if (length <= 0) {
+        printf("No C64 data after the header.\n");
+        return SSRET_ERROR_IN_FILE_FORMAT;
+    }
+    load_length = length;
     end = start + length;
 
     sid_header[0x7e] = uint8_t(end & 0xFF);
@@ -671,13 +1460,21 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
         return SSRET_SID_ROLLOVER;
     }
 
+    // Refuse a tune that leaves no room for the SID player, which would otherwise copy itself
+    // over the zero page and the stack. MUS files are not checked: the MUS player uses fixed
+    // memory locations.
+    if (!mus_file && !checkPlayerPages(sid_header, start, load_end)) {
+        printf("No room for the SID player: no two free pages at $0400-$9FFF or $C000-$CFFF.\n");
+        return SSRET_SID_NO_ROOM_FOR_PLAYER;
+    }
+
     if (start >= 0x03c0) {
         header_location = 0x0340;
     } else if (load_end < 0xff70) {
         header_location = 0xff70;
     } else {
         printf("Space for header too small.\n");
-        return SSRET_OUT_OF_MEMORY; // FIXME
+        return SSRET_SID_NO_ROOM_FOR_PLAYER;
     }
 
     printf("SID header address: %04x.\n", header_location);
@@ -712,6 +1509,12 @@ SubsysResultCode_e FileTypeSID ::prepare(bool use_default)
     header_valid = false;
 
     readSongLengths();
+
+    // warn while the menu is still shown, before the C64 is taken over
+    checkSidConfig();
+
+    // before the reset that starts the player, which the drives and the tape react to
+    SidTuneState(SID_TUNE_STARTING);
 
     // Now, start to access the C64..
     SubsysCommand *c64_command = new SubsysCommand(cmd->user_interface, SUBSYSID_C64, C64_STOP_COMMAND, (int)0, "", "");
@@ -764,17 +1567,20 @@ void FileTypeSID ::load(void)
             fm->fclose(file);
             file = NULL;
             machine->init_cartridge();
+            SidTuneState(SID_TUNE_STOPPED);
             return;
         }
         wait_ms(25);
         printf("/");
         machine->stop(false);
     }
+    // the reset that started the player has passed, the next one ends the tune
+    SidTuneState(SID_TUNE_PLAYING);
 
     // clear the entire memory
     memset((void *)(C64_MEMORY_BASE + 0x0340), 0x00, 0xFCC0);
 
-    int offsetLoadEnd = loadFile(file, start);
+    int offsetLoadEnd = loadFile(file, start, load_length);
     file = NULL;
 
     if (mus_file) {
@@ -818,11 +1624,11 @@ void FileTypeSID ::load(void)
     return;
 }
 
-int FileTypeSID ::loadFile(File *file, int offset)
+// loads at most max_length bytes from the current file position into C64 memory
+int FileTypeSID ::loadFile(File *file, int offset, int max_length)
 {
     // load file in C64 memory
     int total_trans = 0;
-    int max_length = 65536;
     uint32_t bytes_read;
 
     int block = (8192 - offset) & 0x1FF;
@@ -831,6 +1637,9 @@ int FileTypeSID ::loadFile(File *file, int offset)
     uint8_t *dest = (uint8_t *)(C64_MEMORY_BASE);
 
     while (max_length > 0) {
+        if (block > max_length) {
+            block = max_length; // don't load beyond the C64 data
+        }
         file->read(dma_load_buffer, block, &bytes_read);
         total_trans += bytes_read;
         if ((bytes_read + offset) > 65535) {
