@@ -5,6 +5,7 @@
 #include "usb_device.h"
 #include "network_interface.h"
 #include "fifo.h"
+#include "ax88772_rx.h"
 
 #define NUM_AX_BUFFERS 64
 
@@ -38,6 +39,10 @@ class UsbAx88772Driver : public UsbDriver
     struct t_pipe bulk_out_pipe;
 
     bool link_up;
+    Ax88772Rx<UsbAx88772Driver> rx;
+    volatile bool rx_stalled; // no buffer was free, so nothing is received
+
+    void resume_receive(void);
     uint16_t prodID;
 
     void read_srom();
@@ -67,6 +72,10 @@ public:
     void interrupt_handler();
     void bulk_handler();
     void free_buffer(uint8_t *b);
+
+    // for Ax88772Rx
+    uint8_t *ax_get_buffer(void) { return freeBuffers.pop(); }
+    bool ax_frame(uint8_t *buffer, int length);
 };
 
 #endif

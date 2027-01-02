@@ -34,6 +34,10 @@ class SidDeviceSidKick: public SidDevice {
     };
 
     SidKickConfig *config;
+    bool pico;
+
+    void select_config(volatile uint8_t *base);
+    void write_mode(volatile uint8_t *base, uint8_t mode);
 public:
     SidDeviceSidKick(int socket, volatile uint8_t *base, int subtype);
     virtual ~SidDeviceSidKick();

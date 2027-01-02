@@ -2114,6 +2114,307 @@ static void test_bodyless_responses(HttpTarget *target)
     }
 }
 
+// A command that ends before the bytes its format requires. The C64 writes the command into
+// a buffer that is not cleared, so what follows it there is left over from earlier commands.
+struct ShortCommand {
+    const char *name;
+    const char *bytes;        // the command at its shortest valid length
+    int length;               // that length
+    const char *status;       // status at that length
+};
+
+static const ShortCommand short_commands[] = {
+    { "identify",      "\x06\x01",                   2, status_ok },
+    { "free all",      "\x06\x10",                   2, status_ok },
+    { "header create", "\x06\x11\x01""host",         7, status_ok },
+    { "header free",   "\x06\x12\x00",               3, status_ok },
+    { "header add",    "\x06\x13\x00""b: c",         7, status_ok },
+    { "header query",  "\x06\x14\x00""a",            4, status_ok },
+    { "header list",   "\x06\x15\x00\x00",           4, status_ok },
+    { "body create",   "\x06\x21\x02",               3, status_ok },
+    { "body free",     "\x06\x22\x00",               3, status_ok },
+    { "add int",       "\x06\x23\x00\x01""k\x05",    6, status_ok },
+    { "add bool",      "\x06\x24\x00\x01""k\x01",    6, status_ok },
+    { "add string",    "\x06\x25\x00\x01""k\x02""vw", 8, status_ok },
+    { "add object",    "\x06\x26\x00\x01""k",        5, status_ok },
+    { "add array",     "\x06\x27\x00\x01""k",        5, status_ok },
+    { "body up",       "\x06\x28\x00",               3, status_ok },
+    { "body remove",   "\x06\x29\x00",               3, status_ok },
+    { "body query",    "\x06\x2A\x00",               3, status_ok },
+    { "body move",     "\x06\x2B\x00",               3, status_ok },
+    { "add binary",    "\x06\x2C\x01",               3, status_ok },
+    // Four bytes reach the decoder, but no value is that short.
+    { "body add",      "\x06\x2D\x02\x02\x01",       5, status_ok },
+    { "body clear",    "\x06\x2E\x00",               3, status_ok },
+    // Nothing listens on port 1, so an exchange that is accepted ends in 503.
+    { "exchange",      "\x06\x31\x00\xFF",           4, "503 SERVICE UNAVAILABLE" },
+    { "exchange raw",  "\x06\x32\x00\xFF",           4, "503 SERVICE UNAVAILABLE" },
+};
+
+static void send_bytes(HttpTarget *target, const char *bytes, int length, Message **reply, Message **status)
+{
+    static uint8_t buffer[CMD_MAX_COMMAND_LEN];
+    memcpy(buffer, bytes, length);
+    Message command = make_msg(buffer, length);
+    quiet_begin();
+    run_command(target, &command, reply, status);
+    quiet_end();
+}
+
+// Header 0; body 0 an object with the editing position one level down; body 1 binary;
+// body 2 an array.
+static void short_command_fixture(HttpTarget *target)
+{
+    static const struct { const char *bytes; int length; } setup[] = {
+        { "\x06\x11\x01""127.0.0.1:1", 14 },
+        { "\x06\x13\x00""a: b", 7 },
+        { "\x06\x21\x02", 3 },
+        { "\x06\x26\x00\x01""o", 5 },
+        { "\x06\x23\x00\x01""x\x01", 6 },
+        { "\x06\x21\x01", 3 },
+        { "\x06\x21\x03", 3 },
+    };
+    Message *reply;
+    Message *status;
+
+    for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
+        send_bytes(target, setup[i].bytes, setup[i].length, &reply, &status);
+    }
+}
+
+// Everything a command could have changed that the target can report: header 0, and body 0
+// after one more value is added at the editing position.
+static int short_command_state(HttpTarget *target, uint8_t *state)
+{
+    static const struct { const char *bytes; int length; } probes[] = {
+        { "\x06\x15\x00\x00", 4 },
+        { "\x06\x23\x00\x01""m\x07", 6 },
+        { "\x06\x2A\x00", 3 },
+    };
+    Message *reply;
+    Message *status;
+    int used = 0;
+
+    for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+        send_bytes(target, probes[i].bytes, probes[i].length, &reply, &status);
+        memcpy(state + used, status->message, status->length);
+        used += status->length;
+        memcpy(state + used, reply->message, reply->length);
+        used += reply->length;
+    }
+    return used;
+}
+
+// Runs one case in a child, so that a memory error fails that case only.
+// stale: the rest of the shortest valid command follows in the buffer, as left over bytes
+// would. Otherwise the buffer ends with the command, so that a read behind it is caught.
+static void run_short_command(HttpTarget *target, const ShortCommand& c, int length, bool stale,
+                              const char *expected_status, bool unchanged)
+{
+    checks++;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(10);
+        failures = 0;
+        uint8_t before[2 * CMD_MAX_REPLY_LEN];
+        uint8_t after[2 * CMD_MAX_REPLY_LEN];
+        short_command_fixture(target);
+        int before_len = unchanged ? short_command_state(target, before) : 0;
+        if (unchanged) {
+            // The probe added a value, so start again from the fixture.
+            Message *reply;
+            Message *status;
+            send_bytes(target, "\x06\x10", 2, &reply, &status);
+            short_command_fixture(target);
+        }
+
+        uint8_t *buffer = new uint8_t[stale ? c.length : length];
+        memcpy(buffer, c.bytes, stale ? c.length : length);
+        Message command = make_msg(buffer, length);
+        Message *reply;
+        Message *status;
+        quiet_begin();
+        run_command(target, &command, &reply, &status);
+        quiet_end();
+        expect_text(c.name, "status", status, expected_status);
+        if (unchanged) {
+            expect_empty(c.name, "reply", reply);
+            int after_len = short_command_state(target, after);
+            checks++;
+            if (!same_bytes(before, before_len, after, after_len)) {
+                failures++;
+                printf("FAIL %s changed the headers or a body\n", c.name);
+            }
+        }
+        fflush(stdout);
+        _exit(failures ? 1 : 0);
+    }
+    int result = 0;
+    if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL %s, length %d, %s buffer\n", c.name, length, stale ? "stale" : "exact");
+    }
+}
+
+static void test_short_commands(HttpTarget *target)
+{
+    for (unsigned i = 0; i < sizeof(short_commands) / sizeof(short_commands[0]); i++) {
+        const ShortCommand& c = short_commands[i];
+        // "body add" at four bytes is refused by its decoder, with a text of its own.
+        int refused_below = (c.bytes[1] == HTTP_CMD_BODY_ADD) ? c.length - 1 : c.length;
+        for (int length = 1; length < refused_below; length++) {
+            run_short_command(target, c, length, true, status_bad_cmd, true);
+            run_short_command(target, c, length, false, status_bad_cmd, true);
+        }
+        run_short_command(target, c, c.length, false, c.status, false);
+    }
+}
+
+// BODY_REMOVE, BODY_QUERY and BODY_MOVE take a path, which the status of a failed look up
+// quotes. The status holds 255 characters; a command holds a path of up to 892 bytes.
+#define MAX_PATH_BYTES (CMD_MAX_COMMAND_LEN - 1 - 3)
+
+// Body 0: { "a" : 1, "l" : [ 10, 20, 30 ] }
+static void path_fixture(HttpTarget *target)
+{
+    static const struct { const char *bytes; int length; } setup[] = {
+        { "\x06\x21\x02", 3 },
+        { "\x06\x23\x00\x01""a\x01", 6 },
+        { "\x06\x27\x00\x01""l", 5 },
+        { "\x06\x23\x00\x00\x0A", 5 },
+        { "\x06\x23\x00\x00\x14", 5 },
+        { "\x06\x23\x00\x00\x1E", 5 },
+        { "\x06\x28\x00", 3 },
+    };
+    Message *reply;
+    Message *status;
+
+    for (unsigned i = 0; i < sizeof(setup) / sizeof(setup[0]); i++) {
+        send_bytes(target, setup[i].bytes, setup[i].length, &reply, &status);
+    }
+}
+
+static int path_state(HttpTarget *target, uint8_t *state)
+{
+    Message *reply;
+    Message *status;
+
+    send_bytes(target, "\x06\x2A\x00", 3, &reply, &status);
+    memcpy(state, reply->message, reply->length);
+    return reply->length;
+}
+
+// Runs one path command in a child, so that a memory error fails that case only. A path
+// that is refused must leave the body as it was.
+static void run_path_case(HttpTarget *target, const char *name, uint8_t cmd, const char *path,
+                          const char *expected_status)
+{
+    int path_length = strlen(path);
+    checks++;
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(10);
+        failures = 0;
+        uint8_t before[CMD_MAX_REPLY_LEN];
+        uint8_t after[CMD_MAX_REPLY_LEN];
+        path_fixture(target);
+        int before_len = path_state(target, before);
+
+        uint8_t *buffer = new uint8_t[3 + path_length];
+        buffer[0] = 0x06;
+        buffer[1] = cmd;
+        buffer[2] = 0x00;
+        memcpy(buffer + 3, path, path_length);
+        Message command = make_msg(buffer, 3 + path_length);
+        Message *reply;
+        Message *status;
+        quiet_begin();
+        run_command(target, &command, &reply, &status);
+        quiet_end();
+        expect_text(name, "status", status, expected_status);
+        if (strcmp(expected_status, status_ok) != 0) {
+            expect_empty(name, "reply", reply);
+            int after_len = path_state(target, after);
+            checks++;
+            if (!same_bytes(before, before_len, after, after_len)) {
+                failures++;
+                printf("FAIL %s changed the body\n", name);
+            }
+        } else if (cmd == HTTP_CMD_BODY_QUERY) {
+            static const uint8_t twenty[] = { HTTP_DATA_INTEGER, 20, 0, 0, 0 };
+            expect_bytes(name, "reply", reply, twenty, sizeof(twenty));
+        }
+        fflush(stdout);
+        _exit(failures ? 1 : 0);
+    }
+    int result = 0;
+    if (pid < 0 || waitpid(pid, &result, 0) != pid || !WIFEXITED(result) || WEXITSTATUS(result)) {
+        failures++;
+        printf("FAIL %s, command %02x, path of %d bytes\n", name, cmd, path_length);
+    }
+}
+
+static void test_path_limits(HttpTarget *target)
+{
+    static const uint8_t commands[] = { HTTP_CMD_BODY_REMOVE, HTTP_CMD_BODY_QUERY, HTTP_CMD_BODY_MOVE };
+
+    // A look up that fails at a name of 'x' characters, once for each status that quotes it.
+    static const struct {
+        const char *name;
+        const char *before, *after;               // the path around the name
+        const char *status_before, *status_after; // the status around the name
+    } quoted[] = {
+        { "missing entry",    "",   "%0", "400 BAD FORMAT: ENTRY ",   " NOT FOUND" },
+        { "missing element",  "",   "",   "400 BAD FORMAT: ELEMENT ", " NOT FOUND" },
+        { "index on a value", "a/", "%0", "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (", ")" },
+        { "name on a value",  "a/", "",   "400 BAD FORMAT: ELEMENT IS NOT AN OBJECT (", ")" },
+    };
+    // Indexes, as digits. An int holds at most 2147483647.
+    static char many_digits[801];
+    memset(many_digits, '1', sizeof(many_digits) - 1);
+    static const struct { const char *digits; const char *status; } indexes[] = {
+        { "000000000000001", status_ok },
+        { "999999999",   "400 BAD FORMAT: INDEX 999999999 OUT OF BOUNDS" },
+        { "2147483647",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "2147483648",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "4294967296",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "4294967297",  "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { "99999999999", "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+        { many_digits,   "400 BAD FORMAT: INDEX 2147483647 OUT OF BOUNDS" },
+    };
+    char path[MAX_PATH_BYTES + 1];
+    char name[MAX_PATH_BYTES + 1];
+    char text[2 * CMD_MAX_COMMAND_LEN];
+
+    for (unsigned c = 0; c < sizeof(commands); c++) {
+        for (unsigned q = 0; q < sizeof(quoted) / sizeof(quoted[0]); q++) {
+            // The longest name whose status is not cut, one less, one more, and the
+            // longest that a command can carry.
+            int fits = HTTP_MAX_STATUS_BYTES - strlen(quoted[q].status_before) - strlen(quoted[q].status_after);
+            int longest = MAX_PATH_BYTES - strlen(quoted[q].before) - strlen(quoted[q].after);
+            const int lengths[] = { fits - 1, fits, fits + 1, longest };
+            for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l++) {
+                memset(name, 'x', lengths[l]);
+                name[lengths[l]] = 0;
+                snprintf(path, sizeof(path), "%s%s%s", quoted[q].before, name, quoted[q].after);
+                snprintf(text, sizeof(text), "%s%s%s", quoted[q].status_before, name, quoted[q].status_after);
+                text[HTTP_MAX_STATUS_BYTES] = 0;
+                run_path_case(target, quoted[q].name, commands[c], path, text);
+            }
+        }
+        for (unsigned i = 0; i < sizeof(indexes) / sizeof(indexes[0]); i++) {
+            snprintf(path, sizeof(path), "l%s%s", "%", indexes[i].digits);
+            run_path_case(target, "index after %", commands[c], path, indexes[i].status);
+            snprintf(path, sizeof(path), "l[%s]", indexes[i].digits);
+            run_path_case(target, "index in brackets", commands[c], path, indexes[i].status);
+        }
+        run_path_case(target, "index on an integer", commands[c], "a%4294967296",
+                      "400 BAD FORMAT: ELEMENT IS NOT INDEXABLE (2147483647)");
+    }
+}
+
 int main(int argc, char **argv)
 {
     if ((argc > 1) && (strcmp(argv[1], "--slow-server") == 0)) {
@@ -2161,6 +2462,18 @@ int main(int argc, char **argv)
             printf("FAIL %d sockets were closed by the UCI Server task\n", uci_socket_closes);
         }
         printf("Worker: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--short-commands") == 0)) {
+        test_short_commands(target);
+        printf("Short commands: %d checks, %d failures\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
+    if ((argc > 1) && (strcmp(argv[1], "--path-limits") == 0)) {
+        test_path_limits(target);
+        printf("Path limits: %d checks, %d failures\n", checks, failures);
         return failures ? 1 : 0;
     }
 

@@ -356,8 +356,8 @@ class RestInputSession:
             if connection is not None:
                 teardown_step("close the HTTP connection", connection.close)
 
-    def put(self, command: str) -> None:
-        self.request("PUT", f"/v1/machine:{command}")
+    def put(self, command: str, observe: bool = False) -> None:
+        self.request("PUT", f"/v1/machine:{command}", observe=observe)
 
     def start_video_stream(self, ip: str = MULTICAST_GROUP, port: int = VIDEO_PORT) -> None:
         self.request("PUT", "/v1/streams/video:start", params={"ip": f"{ip}:{port}"})
@@ -382,11 +382,13 @@ class RestInputSession:
     def close_menu_from_anywhere(self) -> None:
         self.api.machine.close_menu_from_anywhere()
 
+    # The machine that read_memory asks must also be the one that pauses: a C64 Ultimate
+    # stops answering when it reads memory while a cartridge holds the C64.
     def pause(self) -> None:
-        self.put("pause")
+        self.put("pause", observe=True)
 
     def resume(self) -> None:
-        self.put("resume")
+        self.put("resume", observe=True)
 
     def read_memory(self, address: int, length: int) -> bytes:
         # Through the machine the keys go to. A cartridge serves readmem by
@@ -712,17 +714,30 @@ def assert_input_state(
         raise Failure(f"Joystick state mismatch; expected {joystick1}/{joystick2}, got {state}")
 
 
-def read_joystick_cia(session: RestInputSession) -> tuple[int, int]:
+@contextlib.contextmanager
+def cia1_port_a_direction(session: RestInputSession, direction: int):
+    """Pause the machine with `direction` in $DC02, and undo both afterwards.
+
+    Left running, the KERNAL's keyboard-scan IRQ overwrites $DC00 within ~20ms
+    and races whatever the body selects there.
+    """
     try:
         session.pause()
-        session.write_memory(0xDC02, b"\x00")
+        session.write_memory(0xDC02, bytes([direction]))
+        yield
+    finally:
+        try:
+            # The KERNAL sets this once, at reset, and its keyboard scan needs it.
+            session.write_memory(0xDC02, b"\xFF")
+        finally:
+            session.resume()
+
+
+def read_joystick_cia(session: RestInputSession) -> tuple[int, int]:
+    with cia1_port_a_direction(session, 0x00):
         session.write_memory(0xDC03, b"\x00")
         regs = session.read_memory(0xDC00, 2)
-        port_a = regs[0]
-        port_b = regs[1]
-    finally:
-        session.resume()
-    return port_a, port_b
+        return regs[0], regs[1]
 
 
 def read_keyboard_row(session: RestInputSession, row: int) -> int:
@@ -747,24 +762,13 @@ def _select_and_read_pot(session: RestInputSession, port: int) -> tuple[int, int
 def read_joystick_pots(session: RestInputSession, port: int) -> tuple[int, int]:
     if port not in (1, 2):
         raise Failure(f"Invalid joystick port for POT read: {port}")
-    # Select the paddle group on CIA1, then read SID POTX/POTY. Must pause
-    # like read_joystick_cia/read_keyboard_row: left running, the KERNAL's
-    # keyboard-scan IRQ overwrites $DC00 within ~20ms and races this write.
-    try:
-        session.pause()
-        session.write_memory(0xDC02, b"\xC0")
+    with cia1_port_a_direction(session, 0xC0):  # select the paddle group
         return _select_and_read_pot(session, port)
-    finally:
-        session.resume()
 
 
 def read_joystick_pots_both(session: RestInputSession) -> dict[int, tuple[int, int]]:
-    try:
-        session.pause()
-        session.write_memory(0xDC02, b"\xC0")
+    with cia1_port_a_direction(session, 0xC0):  # select the paddle group
         return {1: _select_and_read_pot(session, 1), 2: _select_and_read_pot(session, 2)}
-    finally:
-        session.resume()
 
 
 def assert_joystick_pots(session: RestInputSession, port: int, potx: int, poty: int) -> None:

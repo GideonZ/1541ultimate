@@ -73,6 +73,22 @@ test-body-removal:
 	# ASan must precede any libraries preloaded by the build environment.
 	@LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/body-removal/$(PRJ) --body-removal
 
+# Commands that end before the bytes their format requires.
+.PHONY: test-short-commands
+test-short-commands:
+	@$(MAKE) OUTPUT=output/short-commands RESULT=result/short-commands \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/short-commands/$(PRJ) --short-commands
+
+# Paths and indexes longer than the status text or an int can hold.
+.PHONY: test-path-limits
+test-path-limits:
+	@$(MAKE) OUTPUT=output/path-limits RESULT=result/path-limits \
+	    CC="$(CC) -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	    CPP="$(CPP) -fsanitize=address,undefined -fno-sanitize-recover=all" all
+	@timeout 120s env LD_PRELOAD="$$($(CPP) -print-file-name=libasan.so)$${LD_PRELOAD:+:$$LD_PRELOAD}" result/path-limits/$(PRJ) --path-limits
+
 # Exercise real refused connections on loopback without an external service.
 .PHONY: test-connect-cleanup
 test-connect-cleanup:
