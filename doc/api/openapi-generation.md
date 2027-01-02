@@ -265,7 +265,7 @@ The objcopy rule renames the symbols objcopy would otherwise derive from the ful
 path, so `rest_api_openapi_u64.yaml` becomes `_rest_api_openapi_u64_yaml_start`
 and `_end` - exactly what the updater sources declare `extern`.
 
-Seven leaf makefiles then name the document their image carries, three lines
+Six leaf makefiles then name the document their image carries, three lines
 each:
 
 ```make
@@ -277,7 +277,6 @@ SRCS_YAML  = rest_api_openapi_u64.yaml    # or _u2
 | makefile | image | document |
 | --- | --- | --- |
 | `target/u2/riscv/updater/Makefile` | `update.u2r` | u2 |
-| `target/u2/microblaze/mb_update_to_rv/Makefile` | MicroBlaze to RISC-V migration updater | u2 |
 | `target/u2plus/nios/updater/Makefile` | `update.u2p` | u2 |
 | `target/u2plus_L/riscv/updater/Makefile` | `update.u2l` | u2 |
 | `target/u64/nios2/updater/Makefile` | `update.u64` | u64 |

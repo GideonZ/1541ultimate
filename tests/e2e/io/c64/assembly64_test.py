@@ -38,6 +38,7 @@ import bootstrap  # noqa: E402,F401
 from api import UltimateApi
 from backend import innermost_frames
 from browser import Browser
+import profiles
 import rest as rest_lib
 import targets
 from report import (
@@ -904,6 +905,8 @@ def main() -> int:
     selected = args.test or ["all"]
     scenarios = {**SCENARIOS, "jumpman-reload": scenario_jumpman_reload}
     names = list(SCENARIOS) if "all" in selected else [n for n in scenarios if n in selected]
+    if not args.test and not profiles.includes(profiles.STANDARD):
+        names = ["open-and-leave", "query"]
 
     password = args.password or None
     if not device_is_alive(args.host, password, args.timeout):

@@ -1791,9 +1791,8 @@ The device's log reaches the network by exactly one route: remote syslog.
 `software/network/syslog.cc` opens a UDP socket to an address taken from
 `CFG_NETWORK_REMOTE_SYSLOG_SERVER`, which appears in the configuration tree as
 the store `Network Settings`, item `Log to Syslog Server`
-(`software/network/network_config.cc`). `syslog.cc` is built by six of the seven
-ultimate makefiles; only `target/u2/zpu/ultimate/Makefile` omits it, so this
-works on a U2 as well as on a U64.
+(`software/network/network_config.cc`). `syslog.cc` is built by every
+ultimate makefile, so this works on a U2 as well as on a U64.
 
 There is no HTTP endpoint that returns a log, and no alternative log-retrieval
 mechanism is in scope; see section 10.

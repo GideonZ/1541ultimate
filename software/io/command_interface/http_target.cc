@@ -317,6 +317,10 @@ void HttpTarget::parse_command(Message *command, Message **reply, Message **stat
     *reply = &c_message_empty;
     *status = &c_status_bad_cmd;
 
+    if (command->length < 2) {
+        return;
+    }
+
     switch(command->message[1]) {
         case HTTP_CMD_IDENTIFY:
             *reply = &c_http_identification;
@@ -333,6 +337,9 @@ void HttpTarget::parse_command(Message *command, Message **reply, Message **stat
             break;
 
         case HTTP_CMD_HEADER_FREE:
+            if (command->length < 3) {
+                break;
+            }
             if (command->message[2] < MAX_HTTP_HANDLES) {
                 if (headers[command->message[2]]) {
                     delete headers[command->message[2]];
@@ -359,6 +366,9 @@ void HttpTarget::parse_command(Message *command, Message **reply, Message **stat
             break;
 
         case HTTP_CMD_BODY_FREE:
+            if (command->length < 3) {
+                break;
+            }
             if (command->message[2] < MAX_HTTP_HANDLES) {
                 if (bodies[command->message[2]]) {
                     delete bodies[command->message[2]];
@@ -402,6 +412,9 @@ void HttpTarget::parse_command(Message *command, Message **reply, Message **stat
 
         case HTTP_CMD_BODY_CLEAR:
             {
+                if (command->length < 3) {
+                    break;
+                }
                 uint8_t handle = command->message[2];
                 if (handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
                     *status = &c_status_bad_req;
@@ -635,6 +648,19 @@ void HttpTarget::cmd_body_add(Message *command, Message **reply, Message **statu
 
 void HttpTarget::cmd_body_add_primitive(Message *command, Message **reply, Message **status, uint8_t type)
 {
+    // ``$06 $23 <HANDLE> <KEYLEN> <KEY> <VALUE>``; objects and arrays take no value
+    int min_length = (command->length < 4) ? 4 : 4 + command->message[3];
+    if ((type != HTTP_CMD_BODY_ADD_OBJECT) && (type != HTTP_CMD_BODY_ADD_ARRAY)) {
+        min_length++; // the value, or the length byte of a string
+        if ((type == HTTP_CMD_BODY_ADD_STRING) && (command->length >= min_length)) {
+            min_length += command->message[min_length - 1];
+        }
+    }
+    if (command->length < min_length) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_cmd;
@@ -700,6 +726,11 @@ void HttpTarget::cmd_body_add_primitive(Message *command, Message **reply, Messa
 
 void HttpTarget::cmd_body_add_binary(Message *command, Message **reply, Message **status)
 {
+    if (command->length < 3) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_cmd;
@@ -716,6 +747,11 @@ void HttpTarget::cmd_body_add_binary(Message *command, Message **reply, Message 
 
 void HttpTarget::cmd_body_up(Message *command, Message **reply, Message **status)
 {
+    if (command->length < 3) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_cmd;
@@ -728,6 +764,11 @@ void HttpTarget::cmd_body_up(Message *command, Message **reply, Message **status
 
 void HttpTarget::cmd_body_remove(Message *command, Message **reply, Message **status)
 {
+    if (command->length < 3) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_req;
@@ -748,6 +789,11 @@ void HttpTarget::cmd_body_remove(Message *command, Message **reply, Message **st
 
 void HttpTarget::cmd_body_move(Message *command, Message **reply, Message **status)
 {
+    if (command->length < 3) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_req;
@@ -767,6 +813,11 @@ void HttpTarget::cmd_body_move(Message *command, Message **reply, Message **stat
 
 void HttpTarget::cmd_body_query(Message *command, Message **reply, Message **status)
 {
+    if (command->length < 3) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t handle = command->message[2];
     if(handle >= MAX_HTTP_HANDLES || !bodies[handle]) {
         *status = &c_status_bad_req;
@@ -952,6 +1003,11 @@ void HttpTarget::drop_job(void)
 
 void HttpTarget::cmd_exchange(Message *command, Message **reply, Message **status, bool raw)
 {
+    if (command->length < 4) {
+        *status = &c_status_bad_cmd;
+        return;
+    }
+
     uint8_t hdr_handle = command->message[2];
     uint8_t body_handle = command->message[3];
     HttpBodySlot *bdy = NULL;

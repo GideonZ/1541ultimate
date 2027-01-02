@@ -295,6 +295,36 @@ leave it dirty.
     configuration and what belongs in a `# noqa` comment at the site; both
     need the reason written next to them.
 
+12. Choose the profile by what a failure would mean, then by cost.
+
+   - `smoke` holds one short check for each function a user cannot do without.
+     A suite belongs there when its failure means the build is unusable, not
+     because it is quick or because it was written recently.
+   - `quick` adds the next most used functions. A regression test for one title,
+     one image format or one setting starts at `standard`.
+   - Measure the suite under the profile you choose, with
+     `./run-tests --profile <name> -o <dir>`. A suite can run fewer scenarios in
+     a shallow profile, so its duration in a `standard` run does not show what it
+     costs in `smoke`.
+   - When only part of a slow suite is essential, tag its scenarios so that the
+     essential part runs early and the rest runs from a deeper profile.
+
+13. Do not run near-identical scenarios below `deep`. One representative of each
+    code path runs early, and the full sweep runs from `deep`. Two scenarios are
+    near-identical only when the firmware source shows that they take the same
+    path. The following are not duplicates:
+
+   - operations with a handler of their own, such as `create_d71` and
+     `create_d81`, however similar their labels look;
+   - the same operations in another order, when the order decides which state is
+     cached or locked;
+   - repeated rounds, random sizes and swept delays that exist to hit a timing
+     fault. Fewer rounds find the fault less often.
+
+   Moving a scenario deeper must not remove the last check of a code path from
+   the merge gate. Name the check that still covers it in a comment next to the
+   tag.
+
 Before submitting a structural or test-only change:
 
 ```sh

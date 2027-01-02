@@ -2,7 +2,8 @@
  * Host test of wifi_cmd.cc with stubs for the UART and the RTOS: what a request
  * answers when the UART has no free TX buffer. The RPCs answer 0 for success, so
  * they must answer -1; wifi_detect answers a success flag, so pdFALSE. And how a
- * request ends whose reply comes in time, as the wait times out, late, or never.
+ * request ends whose reply comes in time, as the wait times out, late, or never,
+ * and which replies wifi_detect takes as the identity of the module.
  */
 #include <stdio.h>
 #include "wifi_cmd.h"
@@ -20,6 +21,10 @@ static int waits;
 enum reply_time { NEVER, ON_TIME, AT_TIMEOUT, AFTER_RELEASE };
 static reply_time reply_at;
 static bool timed_out;
+TickType_t delayed;
+static const uint8_t *frame;        // answers the request instead of the power mode
+static int frame_size;
+static bool own_tag;                // the frame keeps its tag, as a stray one does
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
@@ -45,12 +50,24 @@ BaseType_t wifi_rx_isr(command_buf_context_t *context, command_buf_t *buf, BaseT
 // The module answers the request with this header
 static void answer(rpc_header_t hdr)
 {
+    BaseType_t w;
+    if (frame) {
+        memset(rxbuf.data, 0x55, 64); // what an earlier frame left behind the end
+        memcpy(rxbuf.data, frame, frame_size);
+        rxbuf.size = frame_size;
+        if (!own_tag) {
+            rpc_header_t *h = (rpc_header_t *)rxbuf.data;
+            h->thread = hdr.thread;
+            h->sequence = hdr.sequence;
+        }
+        wifi_rx_isr(NULL, &rxbuf, &w);
+        return;
+    }
     rpc_get_power_mode_resp *resp = (rpc_get_power_mode_resp *)rxbuf.data;
     resp->hdr = hdr;
     resp->esp_err = 0;
     resp->mode = 3;
     resp->last_state = 1;
-    BaseType_t w;
     wifi_rx_isr(NULL, &rxbuf, &w);
 }
 
@@ -188,9 +205,95 @@ static void test_reply_after_release(void)
     CHECK(all_slots_free());
 }
 
+// Asks for the identity; the module answers with this frame
+static BaseType_t detect(const uint8_t *f, int size, uint16_t *major, uint16_t *minor, char *str, int maxlen)
+{
+    frame = f;
+    frame_size = size;
+    uart.buffers_free = 1;
+    uart.transmitted = 0;
+    queued = 0;
+    waits = 0;
+    delayed = 0;
+    reply_at = ON_TIME;
+    BaseType_t ret = wifi_detect(major, minor, str, maxlen);
+    frame = NULL;
+    CHECK(uart.transmitted == 1);
+    CHECK(uart.buffers_free == 1);
+    CHECK(queued == 0);
+    CHECK(!notify_pending);
+    return ret;
+}
+
+// A reply that is no identity: nothing is taken from it, and the caller, who asks
+// again, is held back as long as a missing reply would hold it
+static void rejected(const char *name, const uint8_t *f, int size)
+{
+    uint16_t major = 111, minor = 222;
+    char str[32] = "untouched";
+    int before = failures;
+    CHECK(detect(f, size, &major, &minor, str, sizeof(str)) == pdFALSE);
+    CHECK(major == 111 && minor == 222);
+    CHECK(!strcmp(str, "untouched"));
+    CHECK(delayed == pdMS_TO_TICKS(500));
+    CHECK(all_slots_free());
+    if (failures != before) {
+        printf("  in case '%s': major %d minor %d name '%s'\n", name, major, minor, str);
+    }
+}
+
+static void accepted(const uint8_t *f, int size, int maj, int min, const char *name)
+{
+    uint16_t major = 0, minor = 0;
+    char str[32] = "";
+    CHECK(detect(f, size, &major, &minor, str, sizeof(str)) == pdTRUE);
+    CHECK(major == maj && minor == min);
+    CHECK(!strcmp(str, name));
+    CHECK(delayed == 0);
+    CHECK(all_slots_free());
+}
+
+// header: command, thread, sequence; then what follows it
+static const uint8_t identity[] = { CMD_IDENTIFY, 0, 0, 0, 1, 0, 38, 0, 'C', '6', '4', 0, 0 };
+static const uint8_t no_name[] = { CMD_IDENTIFY, 0, 0, 0, 1, 0, 2, 0, 0, 0 };
+// cmd_not_implemented() of the module keeps the header: ESP_ERR_NOT_SUPPORTED
+static const uint8_t zero_frame[] = { 0, 0, 0, 0, 0x06, 0x01, 0, 0 };
+// CMD_SET_BAUD: another command, with the identify bit set
+static const uint8_t other_command[] = { CMD_SET_BAUD, 0, 0, 0, 1, 0, 38, 0, 'C', '6', '4', 0, 0 };
+static const uint8_t short_reply[] = { CMD_IDENTIFY, 0, 0, 0, 1, 0, 38, 0, 0 };
+static const uint8_t error_reply[] = { CMD_IDENTIFY, 0, 0, 0, 0x02, 0x01, 0, 0 };
+
+// The first request of a boot has slot 0, sequence 0. The module answers a frame
+// of zeros, made of what its receiver still held, with that tag too
+static void test_identify_stray_zero_frame(void)
+{
+    own_tag = true;
+    rejected("stray frame with tag 0/0", zero_frame, sizeof(zero_frame));
+    CHECK(txbuf.data[1] == 0 && txbuf.data[2] == 0 && txbuf.data[3] == 0);
+    own_tag = false;
+    accepted(identity, sizeof(identity), 1, 38, "C64"); // asked again
+}
+
+static void test_identify_replies(void)
+{
+    rejected("not implemented, 8 bytes, esp_err 0x106", zero_frame, sizeof(zero_frame));
+    rejected("reply to another command", other_command, sizeof(other_command));
+    rejected("short reply", short_reply, sizeof(short_reply));
+    rejected("error reply to the identify", error_reply, sizeof(error_reply));
+    accepted(identity, sizeof(identity), 1, 38, "C64");
+    accepted(no_name, sizeof(no_name), 1, 2, "");
+    // a name longer than the caller's buffer is cut and terminated
+    uint16_t major, minor;
+    char str[8] = "xxxxxxx";
+    CHECK(detect(identity, sizeof(identity), &major, &minor, str, 3) == pdTRUE);
+    CHECK(!strcmp(str, "C6"));
+}
+
 int main(void)
 {
     esp32.uart = &uart;
+    test_identify_stray_zero_frame(); // first: it needs the first tag of a boot
+    test_identify_replies();
     test_no_tx_buffer();
     test_no_tx_buffer_keeps_slots();
     test_no_reply();
