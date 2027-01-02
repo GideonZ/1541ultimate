@@ -150,6 +150,9 @@ SUITES: Sequence[Suite] = (
     # of Mozilla's root list, because ESP-IDF 5.3.1's own still holds three roots
     # Mozilla removed. A regenerated sdkconfig would drop back to it without a word.
     Suite("e2e", "u64ctrl-ca", "tests/lib/u64ctrl_ca_test.py", "", profile=profiles.QUICK),
+    # Needs no device either: the emulator workflow skips suites that passed before with
+    # the same content, so a file missing from that key would hand back an old pass.
+    Suite("e2e", "emulator-plan", "tests/lib/emulator_plan_test.py", "", profile=profiles.QUICK),
     # Needs no device either: machine:input has an event limit and a body-size
     # limit, and a request that breaks either is refused. Splitting on the
     # count alone sent a 64-keypress field clear as one 4110-byte request and

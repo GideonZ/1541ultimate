@@ -10,6 +10,7 @@ unit tests live next to their owning code, such as `software/api/tests/`,
 | [`perf/`](perf/) | Timing and throughput benchmarks that measure a number rather than assert a pass/fail outcome. Not the gate. |
 | [`soak/`](soak/) | Time- and load-based checks for leaks, exhaustion, races and transport degradation. Not the gate. |
 | [`lib/`](lib/) | Support code shared by all three categories, plus the gate checks that need no device at all. |
+| [`emulator/`](emulator/) | Runs some of the E2E suites in an emulator on GitHub's runners, without a device |
 
 `./run-tests <target>` runs the E2E gate. Add `--perf`, `--soak` or `--all`
 to run more, and `-m` to repeat the E2E suites in more than one UI mode:
@@ -319,6 +320,7 @@ e2e:
   dma-round-trip                    .      .      x      x      x
   doom-release                      .      .      .      x      x
   easyflash-cartridge               .      x      x      x      x
+  emulator-plan                     .      x      x      x      x
   esp-depends                       .      x      x      x      x
   fast-reset                        .      .      x      x      x
   freeze-menu                       .      .      x      x      x
