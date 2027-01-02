@@ -290,9 +290,11 @@ void AudioConfig :: effectuate_settings()
 
 /*
  * The name of the SID chip that plays each requested SID, for the SID player. The
- * cartridge knows its own UltiSIDs. The other SIDs play on chips in the C64, which the
- * cartridge can't see: the SID chip of the C64, its mirrors, or e.g. the second SID of
- * a SIDFX at $DE00. The player detects the SID model of those.
+ * cartridge knows its own UltiSIDs, but at $D400-$D7FF an UltiSID only follows the
+ * writes to the SID chip of the C64 (snoop mode): the chip in the SID socket of the C64,
+ * or its mirrors, is read and heard through the C64. So only an UltiSID at $DE00-$DFFF
+ * plays a SID. The SIDs in the C64 can't be seen by the cartridge, also e.g. the second
+ * SID of a SIDFX at $DE00: the player detects the SID model of those.
  */
 void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SID_CHIP_NAME_LENGTH + 1])
 {
@@ -301,7 +303,9 @@ void SidChipNames(int count, const t_sid_definition *requested, char (*names)[SI
 
     for (int i = 0; i < count; i++) {
         uint8_t address = requested[i].baseAddress;
-        if (ultiSids && cfg->get_value(CFG_AUDIO_SID_ENABLE_L) && (sid_offsets[cfg->get_value(CFG_AUDIO_SID_BASE_LEFT)] == address)) {
+        if (!(address & 0x80)) {
+            names[i][0] = 0; // $D400-$D7FF, the SID chip in the C64
+        } else if (ultiSids && cfg->get_value(CFG_AUDIO_SID_ENABLE_L) && (sid_offsets[cfg->get_value(CFG_AUDIO_SID_BASE_LEFT)] == address)) {
             sprintf(names[i], "ULTISID %s", cfg->get_value(CFG_AUDIO_SID_WAVE_LEFT) ? "8580" : "6581");
         } else if (ultiSids && cfg->get_value(CFG_AUDIO_SID_ENABLE_R) && (sid_offsets[cfg->get_value(CFG_AUDIO_SID_BASE_RIGHT)] == address)) {
             sprintf(names[i], "ULTISID %s", cfg->get_value(CFG_AUDIO_SID_WAVE_RIGHT) ? "8580" : "6581");

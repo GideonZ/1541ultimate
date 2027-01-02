@@ -886,8 +886,9 @@ printSidInfo    jsr detection.detectSystem
                 jsr startInfoLine
                 ldy #OFFSET_SYSTEM_SCREEN_LOCATION
                 jsr setScreenPosVariable
-                jsr getScreenLocationLastHi         ; the extra player writes the SID model behind the visible
-                tax                                 ; screen, unless printUses moves it to the detected SID 1
+                jsr getScreenLocationLastHi         ; the extra player writes the name and SID model of SID 1
+                tax                                 ; behind the visible screen, unless printUses moves it to
+                                                    ; the detected SID 1
                 lda #$e8
                 ldy #OFFSET_MODEL_SCREEN_LOCATION
                 jsr setVariableWord
@@ -1069,7 +1070,8 @@ nextDetect      ldx $a5
                 rts
 
 ; USES: a table of the chips that play the tune, with the SID model and the addresses of
-; the SIDs that each chip plays. A detected chip is named SID. The table ends before the
+; the SIDs that each chip plays. A detected chip is named MOS when its SID model is 6581 or
+; 8580, otherwise SID (an unknown model is shown as ????). The table ends before the
 ; data of the time bar sprite, which is in the screen memory from row 22.
 USES_MODEL_COLUMN = 16
 USES_ADDRESS_COLUMN = 22
@@ -1109,15 +1111,19 @@ usesLoop        ldx $a5
                 jsr addToScreenPos
                 lda $a9
                 bpl chipName
-                lda #LBL_SID        ; detected SID model
-                jsr writeLabel
-                lda #USES_MODEL_COLUMN - 8
-                jsr addToScreenPos
                 lda $a5
                 bne +
-                ldy #OFFSET_MODEL_SCREEN_LOCATION   ; the extra player detects the SID model of SID 1 again
-                jsr setScreenPosVariable
+                ldy #OFFSET_MODEL_SCREEN_LOCATION   ; the extra player detects the SID model of SID 1
+                jsr setScreenPosVariable            ; again, and writes the name and the model
 +               lda $a9
+                cmp #$81            ; a detected chip with a known model, 6581 or 8580, is a MOS
+                lda #LBL_SID        ; chip, otherwise SID
+                bcc +
+                lda #LBL_MOS
++               jsr writeLabel
+                lda #USES_MODEL_COLUMN - 8
+                jsr addToScreenPos
+                lda $a9
                 and #$7f
                 jsr writeLabel
                 jmp printAddresses
@@ -1576,6 +1582,7 @@ QuestionLbl     .text '????', 0
 PALLbl          .text 'PAL', 0
 S6581Lbl        .text '6581', 0
 SIDLbl          .text 'SID', 0
+MOSLbl          .text 'MOS', 0
 SeparatorLbl    .byte $5d, 0        ; vertical line
 UsesHeaderLbl   .text 'NAME    MODEL ADDRESSES', 0
 SystemLbl       .text 'SYSTEM:', 0
@@ -1593,10 +1600,12 @@ LBL_SID = 12
 LBL_UNKNOWN = 13
 LBL_SEPARATOR = 14
 LBL_USES_HEADER = 15
+LBL_MOS = 16
 labelOffsets    .byte QuestionLbl - labels, S6581Lbl - labels, S8580Lbl - labels, S65818580Lbl - labels
                 .byte ClockUnknownLbl - labels, PALLbl - labels, NTSCLbl - labels, PALNTSCLbl - labels
                 .byte SystemLbl - labels, NeedsLbl - labels, UsesLbl - labels, SongLbl - labels
                 .byte SIDLbl - labels, UnknownLbl - labels, SeparatorLbl - labels, UsesHeaderLbl - labels
+                .byte MOSLbl - labels
 
                 ; Replacement of accented characters (Windows-1252), indexed by the low five
                 ; bits so upper and lower case share one entry:

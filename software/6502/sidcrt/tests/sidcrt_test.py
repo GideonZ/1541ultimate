@@ -72,9 +72,10 @@ def read_labels(path):
     labels = {}
     with open(path) as f:
         for line in f:
-            m = re.match(r"\s*([A-Za-z_][\w.]*)\s*=\s*\$([0-9a-fA-F]+)", line)
+            # 64tass writes a value as $hex, or in decimal when it is calculated, e.g. SID_COUNT
+            m = re.match(r"\s*([A-Za-z_][\w.]*)\s*=\s*(?:\$([0-9a-fA-F]+)|([0-9]+))\s*$", line)
             if m:
-                labels[m.group(1)] = int(m.group(2), 16)
+                labels[m.group(1)] = int(m.group(2), 16) if m.group(2) else int(m.group(3))
     return labels
 
 
@@ -536,6 +537,92 @@ class MetadataTest(unittest.TestCase):
         header = metadata_header(title, author, "1987", bytes([0x00, 0x00, 0x10, 0x20]))
         self.assertEqual(0x72, header[0x7D])
         self.check(header, title[:32], author[:32], "1987", "", 7)
+
+
+# --------------------------------------------------------------------------------------------
+# the USES table of the screen: the chips that play the tune
+
+USES_LINE = 12      # the USES label and the header of the table, the chips from 2 lines below
+NAME_COLUMN = 8
+MODEL_COLUMN = 16   # USES_MODEL_COLUMN
+ADDRESS_COLUMN = 22 # USES_ADDRESS_COLUMN
+HIDDEN = SCREEN + 0x03E8    # where the extra player writes SID 1 when it is no detected chip
+
+
+def print_uses(sids, records=()):
+    """Runs printUses for the SIDs, as (address, chip) with chip the index of a firmware record
+    or $80 + the label of a detected model (0 = unknown, 1 = 6581, 2 = 8580). Returns the rows of
+    the chips as (name, model, first address) and where the extra player writes SID 1."""
+    cart = Cartridge()
+    start, end = LABELS["screenWriteBegin"], LABELS["screenWriteEnd"]
+    cart.mem[0x0100:0x0100 + end - start] = cart.mem[start:end]
+    cart.mem[LABELS["screenWriteAddress"] + 1] = 0xFE
+    cart.mem[LABELS["SCREEN_LOCATION"]] = SCREEN >> 8
+    cart.mem[SCREEN:SCREEN + 1000] = bytes([0x20]) * 1000
+    variable = SCREEN + 0x0300 + LABELS["OFFSET_MODEL_SCREEN_LOCATION"]
+    cart.mem[variable] = HIDDEN & 0xFF
+    cart.mem[variable + 1] = HIDDEN >> 8
+    cart["SID_COUNT"] = len(sids)
+    for i, (address, chip) in enumerate(sids):
+        cart.mem[LABELS["SIDS_ADDRESS"] + i] = address
+        cart.mem[LABELS["SIDS_CHIP"] + i] = chip
+    for i, name in enumerate(records):
+        at = LABELS["SID_INFO_RECORDS"] + i * 16
+        cart.mem[at:at + len(name) + 1] = name.encode("ascii") + b"\0"
+    cart["CURRENT_LINE"] = USES_LINE
+    cart.call("printUses")
+
+    def text(at, length):
+        return "".join(chr(c + 0x40) if 1 <= c <= 0x1A else chr(c) for c in cart.mem[at:at + length]).rstrip()
+
+    rows = []
+    for line in range(USES_LINE + 2, cart["CURRENT_LINE"]):
+        at = SCREEN + line * 40
+        rows.append((text(at + NAME_COLUMN, MODEL_COLUMN - NAME_COLUMN),
+                     text(at + MODEL_COLUMN, ADDRESS_COLUMN - MODEL_COLUMN),
+                     text(at + ADDRESS_COLUMN, 5)))
+    return rows, cart.mem[variable] | cart.mem[variable + 1] << 8
+
+
+def row_address(row):
+    return SCREEN + (USES_LINE + 2 + row) * 40 + NAME_COLUMN
+
+
+class UsesTest(unittest.TestCase):
+
+    def test_a_detected_6581_or_8580_is_a_mos_chip(self):
+        rows, _ = print_uses([(0x40, 0x81), (0x42, 0x82)])
+        self.assertEqual([("MOS", "6581", "$D400"), ("MOS", "8580", "$D420")], rows)
+
+    def test_a_detected_chip_of_an_unknown_model_is_a_sid(self):
+        rows, _ = print_uses([(0x40, 0x80)])
+        self.assertEqual([("SID", "????", "$D400")], rows)
+
+    def test_a_chip_of_the_firmware_keeps_its_name(self):
+        rows, _ = print_uses([(0x40, 0x81), (0xE0, 0x00)], ["ULTISID 8580"])
+        self.assertEqual([("MOS", "6581", "$D400"), ("ULTISID", "8580", "$DE00")], rows)
+
+    def test_the_extra_player_writes_the_name_and_model_of_a_detected_sid_1(self):
+        _, location = print_uses([(0x40, 0x80)])
+        self.assertEqual(row_address(0), location)
+
+    def test_the_extra_player_writes_sid_1_behind_the_screen_when_the_firmware_names_it(self):
+        _, location = print_uses([(0x40, 0x00), (0x42, 0x81)], ["ULTISID 8580"])
+        self.assertEqual(HIDDEN, location)
+
+    def test_the_texts_of_the_extra_player_fit_the_columns_of_the_table(self):
+        # the extra player writes them from the name column of SID 1 when it detects the SID
+        # model again, as printUses shows a detected chip
+        with open(os.path.join(SIDCRT, "player", "advanced", "advancedplayer.asm")) as f:
+            line = next(l for l in f if l.startswith("sidModelDesc"))
+        texts = re.findall(r"'([^']*)'", line.split(";")[0])
+        width = MODEL_COLUMN - NAME_COLUMN
+        expected = {"8580": "MOS", "6581": "MOS", "????": "SID"}
+        self.assertEqual(sorted(expected), sorted(t[width:] for t in texts))
+        for t in texts:
+            self.assertEqual(expected[t[width:]], t[:width].rstrip())
+            self.assertLessEqual(len(t), ADDRESS_COLUMN - NAME_COLUMN)
+            self.assertLessEqual(HIDDEN + len(t), SCREEN + 0x03F8, "over the sprite pointers")
 
 
 # --------------------------------------------------------------------------------------------

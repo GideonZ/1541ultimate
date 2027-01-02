@@ -32,7 +32,7 @@ songLenLoc2     .word songLengthDigit2 + 2          ; offset of address of scree
 
 songNumLoc      .word songDigit + 1                 ; offset of address of screen location for song number
 
-sidModelLoc     .word sidModelWrite + 1             ; offset of address of screen location for system SID model
+sidModelLoc     .word sidModelWrite + 1             ; offset of address of screen location for the name and SID model of SID 1
 c64ModelLoc     .word c64ModelWrite + 1             ; offset of address of screen location for system C64 model
 
 sidBases        .word sidBase2 + 1                  ; offset of address where the base address of SID 2 is set, followed by SID 3 and up every 3 bytes
@@ -414,9 +414,11 @@ sidC64Model     .byte 0   ; 0 = PAL, 1 = NTSC
 
                 .enc 'screen'
 c64ModelDesc    .text 'PAL', 0, 'NTSC', 0
-sidModelDesc    .text '8580', 0, '6581', 0, '????'  ; not needed to end with zero, since sidModelIndex starts with a zero
+                ; the name and the model of a detected SID 1 in the USES table of sidcommon.asm,
+                ; with the model in its MODEL column
+sidModelDesc    .text 'MOS     8580', 0, 'MOS     6581', 0, 'SID     ????'  ; not needed to end with zero, since sidModelIndex starts with a zero
                 .enc 'none'
-sidModelIndex   .byte 0, 5, 10
+sidModelIndex   .byte 0, 13, 26
 
 extraPlayLoc    .byte 0
 
