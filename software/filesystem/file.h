@@ -48,6 +48,14 @@ public:
     virtual FRESULT seek(uint32_t pos) { return FR_NO_FILESYSTEM; }
     virtual uint32_t get_inode() { return 0; }
     virtual uint32_t get_size(void) { return 0; }
+
+    // The same for files of 4 GB and more, which only exFAT can hold
+    virtual FRESULT seek64(uint64_t pos) { return (pos >> 32) ? FR_INVALID_PARAMETER : seek((uint32_t)pos); }
+    virtual uint64_t get_size64(void) { return get_size(); }
+
+    // For a large file that is read and written all over the place: look up once where its
+    // parts are. The file can't grow after this.
+    virtual void prepare_random_access(void) { }
 };
 
 #endif

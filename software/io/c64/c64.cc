@@ -1519,6 +1519,9 @@ void C64::set_cartridge(cart_def *cart)
     printf("Prohibited: %4x\n", def->prohibit);
 
     C64_CARTRIDGE_TYPE = (uint8_t) def->type;
+#if U64
+    set_bus_mode(); // depends on the cartridge type
+#endif
 
     set_emulation_flags();
 
@@ -1752,9 +1755,33 @@ void C64::checkButton(void)
 }
 
 #if U64
+/*
+ * Sets the configured bus operation mode, for the cartridge type that is set now.
+ *
+ * IDE64 and Blackbox V9 pull GAME low in one half of each clock cycle only. That
+ * does not work in the modes "Quiet" and "Writes": the C64 stops as soon as such a
+ * cartridge switches on its upper ROM. These two get the matching dynamic mode.
+ * extra: mode bits to set on top of that (1 = writes go out to the port).
+ */
+void C64 :: set_bus_mode(uint8_t extra)
+{
+    if (!cfg) {
+        return;
+    }
+    uint8_t mode = bus_mode_values[cfg->get_value(CFG_BUS_MODE)];
+    uint8_t type = C64_CARTRIDGE_TYPE & 0x1F; // without the variant
+
+    if ((type == CART_TYPE_IDE64) || (type == CART_TYPE_BLACKBOX_V9)) {
+        if (!(mode & 0x06)) { // Quiet -> Dynamic, Writes -> Dyn. & Writes
+            mode |= 0x02;
+        }
+    }
+    C64_BUS_BRIDGE = mode | extra;
+}
+
 bool C64 :: ConfigureU64SystemBus(void)
 {
-    C64_BUS_BRIDGE   = bus_mode_values[cfg->get_value(CFG_BUS_MODE)];
+    set_bus_mode();
     uint8_t internal = 0;
     uint8_t external = 0;
     bool ext_cart = ((U64_CART_DETECT & 3) != 3); // true when external cartridge is present
@@ -1843,7 +1870,7 @@ bool C64 :: ConfigureU64SystemBus(void)
 
 void C64 :: EnableWriteMirroring(void)
 {
-    C64_BUS_BRIDGE = 0x01 | bus_mode_values[cfg->get_value(CFG_BUS_MODE)];
+    set_bus_mode(0x01);
 }
 #endif
 

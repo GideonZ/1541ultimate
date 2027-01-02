@@ -44,8 +44,13 @@
 /* This option switches f_mkfs() function. (0:Disable or 1:Enable) */
 
 
+#ifdef U2
 #define FF_USE_FASTSEEK	0
-/* This option switches fast seek function. (0:Disable or 1:Enable) */
+#else
+#define FF_USE_FASTSEEK	1
+#endif
+/* This option switches fast seek function. (0:Disable or 1:Enable)
+/  Only the IDE64 drive uses it, which the U2 does not have. */
 
 
 #define FF_USE_EXPAND	0

@@ -218,13 +218,14 @@ FRESULT FileSystemFAT :: file_attrib(const TCHAR *path, uint8_t attrib, uint8_t 
 #endif
 }
 
-FileFAT :: FileFAT(FileSystemFAT *fs) : File(fs), owner(fs)
+FileFAT :: FileFAT(FileSystemFAT *fs) : File(fs), link_map(NULL), owner(fs)
 {
     fs->openFiles.append(this);
 }
 
 FileFAT :: ~FileFAT()
 {
+    delete[] link_map;
     if (owner) {
         owner->openFiles.remove(this);
     }
@@ -267,6 +268,11 @@ FRESULT FileFAT :: write(const void *buffer, uint32_t len, uint32_t *transferred
 
 FRESULT FileFAT :: seek(uint32_t pos)
 {
+    return seek64(pos);
+}
+
+FRESULT FileFAT :: seek64(uint64_t pos)
+{
 #if	FF_FS_MINIMIZE >= 3
 	return FR_NOT_ENABLED;
 #else
@@ -302,6 +308,39 @@ FRESULT FileFAT :: close(void)
 uint32_t FileFAT :: get_size(void)
 {
     return getFIL()->obj.objsize;
+}
+
+uint64_t FileFAT :: get_size64(void)
+{
+    return getFIL()->obj.objsize;
+}
+
+// Without the map FatFs follows the cluster chain for every seek, from the start of the
+// file when it goes back. In a file of 8 GB that takes seconds.
+void FileFAT :: prepare_random_access(void)
+{
+#if FF_USE_FASTSEEK
+    if (link_map || !get_file_system()) {
+        return;
+    }
+    DWORD entries = 512; // room for 255 fragments, enough for most files
+    for (int i = 0; i < 2; i++) {
+        link_map = new DWORD[entries];
+        link_map[0] = entries;
+        getFIL()->cltbl = link_map;
+        FRESULT fres = f_lseek(getFIL(), CREATE_LINKMAP);
+        if (fres == FR_OK) {
+            return;
+        }
+        entries = link_map[0]; // what it needs
+        getFIL()->cltbl = NULL;
+        delete[] link_map;
+        link_map = NULL;
+        if ((fres != FR_NOT_ENOUGH_CORE) || (entries > 16384)) {
+            break;
+        }
+    }
+#endif
 }
 
 uint32_t FileFAT :: get_inode(void)

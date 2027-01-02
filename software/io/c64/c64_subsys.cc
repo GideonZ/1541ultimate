@@ -18,6 +18,9 @@
 #include "endianness.h"
 #include "monitor_init.h"
 #include "launch_path_policy.h"
+#if U64
+#include "ide64.h"
+#endif
 #if U64 == 2
 #include "wifi.h"
 #endif
@@ -784,6 +787,12 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
     // read that asks for the stop, and every write, take the copy below. The ITU timer that
     // wait_10us uses is shared with other tasks: the scheduler is suspended around each pause and
     // the timer is put back afterwards.
+    // Not with the IDE64: a stolen cycle can repeat what the 6510 does to its registers, which
+    // hangs the C64 in the middle of a disk transfer.
+    Ide64 *ide64 = Ide64 :: getIde64();
+    if (ide64 && ide64->is_active()) {
+        stop_cpu = true;
+    }
     if (rw && !stop_cpu && !c64->isFrozen && !c64->is_stopped()) {
         volatile uint8_t *src = (volatile uint8_t *)(C64_MEMORY_BASE + offset);
         for (int i = 0; i < length; i++) {
