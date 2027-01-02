@@ -1,6 +1,12 @@
 #include <stdio.h>
 #include "i2c_drv.h"
 
+// I2C_Driver creates a mutex, but this program runs without RTOS and never locks the bus.
+extern "C" QueueHandle_t xQueueCreateMutex(const uint8_t ucQueueType)
+{
+    return NULL;
+}
+
 #define MAXADC         0x6A
 #define SETUP          0x82
 #define SU_SEL         0x50 // 101 = Internal Reference, Always On, A11 = Analog input
