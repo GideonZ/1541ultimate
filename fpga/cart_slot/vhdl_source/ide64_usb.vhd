@@ -4,7 +4,7 @@
 -- Description: The FT245 USB FIFO of the IDE64 V4.x cartridge, used by PCLink.
 --              $DE5D read:  next received byte (bus left open when there is none)
 --              $DE5D write: byte to send (dropped when full or not connected)
---              $DE5E read:  bit 7 = cannot send (TX full or no link),
+--              $DE5E read:  bit 7 = cannot send (TX almost full or no link),
 --                           bit 6 = nothing received (RX empty or no link)
 --              Follows VICE src/c64/cart/ide64.c (ide64_ft245_*).
 --
@@ -65,6 +65,8 @@ architecture gideon of ide64_usb is
 
     signal rx_empty     : std_logic;
     signal tx_full      : std_logic;
+    signal tx_used      : unsigned(7 downto 0);
+    signal tx_busy      : std_logic;
 
     signal c64_rd_data  : std_logic;
     signal c64_wr_data  : std_logic;
@@ -80,7 +82,12 @@ begin
     rx_empty <= '1' when rx_head = rx_tail else '0';
     tx_full  <= '1' when tx_head + 1 = tx_tail else '0';
 
-    process(slot_req, active, rx_empty, tx_full, connected, rx_rdata)
+    -- IDEDOS 0.91 looks at bit 7 of $DE5E once and then sends two bytes. So 'cannot send'
+    -- comes while there is still room for 15 bytes.
+    tx_used  <= tx_head - tx_tail;
+    tx_busy  <= '1' when tx_used(7 downto 4) = "1111" else '0';
+
+    process(slot_req, active, rx_empty, tx_busy, connected, rx_rdata)
     begin
         slot_resp <= c_slot_resp_init;
         if active = '1' then
@@ -88,7 +95,7 @@ begin
                 slot_resp.data <= rx_rdata;
                 slot_resp.reg_output <= '1';
             elsif slot_req.bus_address(8 downto 0) = "001011110" then -- DE5E
-                slot_resp.data <= (tx_full or not connected) & (rx_empty or not connected) & "000000";
+                slot_resp.data <= (tx_busy or not connected) & (rx_empty or not connected) & "000000";
                 slot_resp.reg_output <= '1';
             end if;
         end if;
