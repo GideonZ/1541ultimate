@@ -163,6 +163,14 @@ SECTIONS
 
     . = ALIGN(4);
     __BSS_END__ = .;
+  } > memory
+
+  /* Large buffers that the start-up code does not clear */
+  .noinit (NOLOAD):
+  {
+    . = ALIGN(8);
+    *(.noinit .noinit.*)
+    . = ALIGN(4);
     _end = .; PROVIDE (end = .);
   } > memory
 

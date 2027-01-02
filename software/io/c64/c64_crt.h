@@ -101,6 +101,7 @@ class C64_CRT
     e_known_cart local_type;
     uint8_t      max_bank;
     uint8_t      highest_bank;
+    uint32_t     cleared;       // cart memory up to here is cleared for this image
     uint32_t     total_read;
 
     // CRT File Structure
@@ -120,7 +121,7 @@ class C64_CRT
 
     SubsysResultCode_e check_header(File *f, cart_def *def);
     SubsysResultCode_e read_chip_packet(File *f, t_crt_chip_chunk *chunk);
-    void clear_cart_mem(void);
+    void clear_cart_mem(uint32_t end);
     void patch_easyflash_eapi();
     void regenerate_easyflash_chunks();
     SubsysResultCode_e read_crt(File *file, cart_def *def);
